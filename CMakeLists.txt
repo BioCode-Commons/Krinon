@@ -1,0 +1,119 @@
+cmake_minimum_required(VERSION 3.20)
+project(KrinonRefactored VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+# The recursive stitching hot path crosses translation-unit boundaries.
+# Release IPO lets the compiler optimize those calls while retaining a
+# portable non-IPO build when the selected toolchain does not support it.
+option(KRINON_ENABLE_RELEASE_IPO "Enable interprocedural optimization in Release" ON)
+if(KRINON_ENABLE_RELEASE_IPO)
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT KRINON_IPO_SUPPORTED OUTPUT KRINON_IPO_ERROR
+        LANGUAGES CXX)
+    if(KRINON_IPO_SUPPORTED)
+        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+    else()
+        message(STATUS "Release IPO unavailable: ${KRINON_IPO_ERROR}")
+    endif()
+endif()
+
+include(CTest)
+find_package(Threads REQUIRED)
+find_package(OpenMP QUIET COMPONENTS C CXX)
+
+# Third-party implementation is isolated from the index adapters.
+add_library(krinon_libsais STATIC third_party/libsais/libsais.c third_party/libsais/libsais64.c)
+set_target_properties(krinon_libsais PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON)
+target_include_directories(krinon_libsais PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/third_party/libsais)
+if(OpenMP_C_FOUND)
+    target_compile_definitions(krinon_libsais PUBLIC LIBSAIS_OPENMP)
+    target_link_libraries(krinon_libsais PUBLIC OpenMP::OpenMP_C)
+endif()
+
+add_library(krinon_contracts INTERFACE)
+target_compile_features(krinon_contracts INTERFACE cxx_std_20)
+target_include_directories(krinon_contracts INTERFACE
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>)
+
+add_library(krinon_utils STATIC common/sha256.cpp common/file_identity.cpp)
+target_link_libraries(krinon_utils PUBLIC krinon_contracts)
+add_library(krinon_timing STATIC profiling/stage_progress.cpp)
+target_link_libraries(krinon_timing PUBLIC krinon_contracts)
+
+add_library(krinon_reference STATIC reference/genome.cpp reference/synthetic_junction.cpp)
+target_link_libraries(krinon_reference PUBLIC krinon_utils Threads::Threads)
+add_library(krinon_annotation STATIC annotation/gtf_loader.cpp
+    annotation/table_writer.cpp annotation/junction_database.cpp)
+target_link_libraries(krinon_annotation PUBLIC krinon_contracts)
+add_library(krinon_reference_service STATIC runtime/reference_service.cpp)
+target_link_libraries(krinon_reference_service PUBLIC krinon_reference krinon_annotation)
+
+add_library(krinon_genomegenerate STATIC index/sais.cpp
+    index/wide_suffix_array.cpp index/star_rank.cpp)
+target_link_libraries(krinon_genomegenerate PUBLIC krinon_contracts krinon_libsais)
+if(OpenMP_CXX_FOUND)
+    target_link_libraries(krinon_genomegenerate PUBLIC OpenMP::OpenMP_CXX)
+endif()
+add_library(krinon_sa_index STATIC index/suffix_array_index.cpp
+    index/packed_suffix_array.cpp index/star_prefix.cpp index/physical_sequence.cpp index/extension.cpp index/krinon_extension.cpp)
+target_link_libraries(krinon_sa_index PUBLIC krinon_reference krinon_genomegenerate)
+
+add_library(krinon_seed STATIC seed_search/star_search.cpp seed_search/sa_delivery.cpp seed_search/krinon_search.cpp)
+target_link_libraries(krinon_seed PUBLIC krinon_sa_index)
+add_library(krinon_window STATIC window/star_window.cpp window/krinon_window.cpp)
+target_link_libraries(krinon_window PUBLIC krinon_contracts)
+add_library(krinon_stitching STATIC stitching/single_stitch.cpp stitching/paired_stitch.cpp
+    stitching/extend_alignment.cpp stitching/blocks_overlap.cpp
+    stitching/stitch_segments.cpp stitching/stitch_window.cpp
+    stitching/krinon_stitch.cpp stitching/krinon_transition.cpp stitching/krinon_bound.cpp)
+target_link_libraries(krinon_stitching PUBLIC krinon_reference)
+add_library(krinon_selection STATIC selection/star_select.cpp)
+target_link_libraries(krinon_selection PUBLIC krinon_contracts)
+
+add_library(krinon_input STATIC reads/dispatch.cpp reads/fastq.cpp reads/fastq_prepare.cpp)
+target_link_libraries(krinon_input PUBLIC krinon_contracts)
+add_library(krinon_sam STATIC sam/encode.cpp sam/star_single.cpp sam/star_paired.cpp)
+target_link_libraries(krinon_sam PUBLIC krinon_contracts)
+add_library(krinon_sj STATIC splice_junction/star_junction.cpp splice_junction/table_writer.cpp)
+target_link_libraries(krinon_sj PUBLIC krinon_contracts)
+add_library(krinon_stats STATIC statistics/star_statistics.cpp)
+target_link_libraries(krinon_stats PUBLIC krinon_contracts)
+add_library(krinon_output STATIC output/file_sink.cpp)
+target_link_libraries(krinon_output PUBLIC krinon_sam krinon_stats)
+
+add_library(krinon_single_mapping STATIC pipeline/single_end/mapping_composition.cpp)
+target_link_libraries(krinon_single_mapping PUBLIC krinon_seed krinon_window krinon_stitching)
+add_library(krinon_paired_mapping STATIC pipeline/paired_end/mapping_composition.cpp)
+target_link_libraries(krinon_paired_mapping PUBLIC krinon_seed krinon_window krinon_stitching)
+add_library(krinon_single_pipeline STATIC pipeline/single_end/pipeline.cpp)
+target_link_libraries(krinon_single_pipeline PUBLIC krinon_single_mapping
+    krinon_selection krinon_sam krinon_sj krinon_stats)
+add_library(krinon_paired_pipeline STATIC pipeline/paired_end/pipeline.cpp)
+target_link_libraries(krinon_paired_pipeline PUBLIC krinon_paired_mapping krinon_single_mapping
+    krinon_selection krinon_sam krinon_sj krinon_stats)
+
+add_library(krinon_parallel STATIC runtime/alignment_scheduler.cpp)
+target_link_libraries(krinon_parallel PUBLIC krinon_input krinon_output
+    krinon_sj krinon_stats Threads::Threads)
+add_library(krinon_defaults STATIC runtime/defaults.cpp)
+target_link_libraries(krinon_defaults PUBLIC krinon_contracts)
+# Keep the established product entry libraries and command-line interfaces.
+add_library(krinon_backend_selection STATIC runtime/mapping_backends.cpp)
+target_link_libraries(krinon_backend_selection PUBLIC krinon_seed krinon_window krinon_stitching)
+add_library(krinon_se STATIC runtime/single_runner.cpp runtime/single_alignment.cpp)
+target_link_libraries(krinon_se PUBLIC krinon_backend_selection krinon_single_pipeline krinon_defaults krinon_parallel)
+add_library(krinon_pe STATIC runtime/paired_runner.cpp runtime/paired_alignment.cpp)
+target_link_libraries(krinon_pe PUBLIC krinon_backend_selection krinon_paired_pipeline krinon_defaults krinon_parallel)
+add_library(krinon_runtime STATIC runtime/planner.cpp)
+target_link_libraries(krinon_runtime PUBLIC krinon_se krinon_pe krinon_reference_service)
+
+add_executable(krinon-refactored cli/main.cpp cli/genome_generate.cpp
+    cli/align_single.cpp cli/align_paired.cpp cli/align_reads.cpp)
+target_link_libraries(krinon-refactored PRIVATE krinon_runtime krinon_sa_index)
+
+include(tools/CMakeLists.txt)
+include(tests/CMakeLists.txt)
+
+add_executable(mapping-stage-profile tools/trace/mapping_stage_profile.cpp)
+target_link_libraries(mapping-stage-profile PRIVATE krinon_backend_selection krinon_defaults krinon_input krinon_parallel)

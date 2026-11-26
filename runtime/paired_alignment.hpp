@@ -1,0 +1,34 @@
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <optional>
+#include "../common/types.hpp"
+#include "mapping_backends.hpp"
+
+namespace krinon::star2711b {
+
+struct PairedSamOptions {
+    std::filesystem::path genome_dir;
+    std::filesystem::path mate1_fastq, mate2_fastq;
+    std::filesystem::path output_sam;
+    std::string command_line;
+    std::uint32_t threads = 1;
+    std::string io_backend = "pread";
+    // Empty preserves the legacy explicit-SAM-path API's auxiliary filenames.
+    std::optional<std::string> outFileNamePrefix;
+    bool outSAMunmappedWithin = true;
+    std::string outSAMorder = "Paired";
+    MappingBackendOptions mapping_backends;
+};
+
+struct PairedSamReport {
+    std::uint64_t pairs = 0;
+    std::uint64_t records = 0;
+    double initialization_seconds = 0, mapping_wall_seconds = 0;
+};
+
+Result<PairedSamReport> runPairedSam(const PairedSamOptions&);
+
+} // namespace krinon::star2711b

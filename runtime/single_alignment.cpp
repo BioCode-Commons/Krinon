@@ -1,0 +1,315 @@
+#include "defaults.hpp"
+#include "../reads/fastq_prepare.hpp"
+#include "../splice_junction/table_writer.hpp"
+#include "single_alignment.hpp"
+#include "../seed_search/star_search.hpp"
+#include "../window/star_window.hpp"
+#include "../stitching/single_stitch.hpp"
+#include "../pipeline/single_end/mapping_interface.hpp"
+#include "../selection/star_select.hpp"
+#include "../sam/star_single.hpp"
+#include "../pipeline/single_end/pipeline.hpp"
+#include "../output/sink.hpp"
+#include "../splice_junction/star_junction.hpp"
+#include "../statistics/interface.hpp"
+#include "alignment_scheduler.hpp"
+
+#include <algorithm>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <chrono>
+#include <atomic>
+#include <mutex>
+#include <thread>
+#include <utility>
+
+namespace krinon::star2711b {
+namespace {
+
+// Workers update these counters on every read. Do not let adjacent workers
+// invalidate each other's cache line merely because profiling is enabled.
+struct alignas(64) WorkerTiming { SingleSamReport values; };
+
+template<class T> T checked(Result<T> value) {
+    if (std::holds_alternative<Failure>(value))
+        throw std::runtime_error(std::get<Failure>(value).message);
+    return std::get<T>(std::move(value));
+}
+
+void checked(Status value) {
+    if (std::holds_alternative<Failure>(value))
+        throw std::runtime_error(std::get<Failure>(value).message);
+}
+
+} // namespace
+
+Result<SingleSamReport> runSingleSam(const SingleSamOptions& options) {
+    try {
+        if (options.threads == 0 || options.threads > 256)
+            throw std::runtime_error("invalid worker count");
+        if (options.outSAMorder != "Paired")
+            throw std::runtime_error("input-order output has been removed; use Paired");
+        checked(requireAvailableStitchBackend(options.mapping_backends.stitch));
+        const auto job_started = std::chrono::system_clock::now();
+        const bool profile = options.profile_stages;
+        using Clock = std::chrono::steady_clock;
+        const auto elapsed = [](Clock::time_point start) {
+            return std::chrono::duration<double>(Clock::now()-start).count();
+        };
+        SingleSamReport report{};
+        auto initialization_started=Clock::now();
+        auto reference=checked(loadGenomeReference(options.genome_dir));
+        report.reference_load_seconds=elapsed(initialization_started);
+        SuffixArrayIndexBackend backend({}, options.mapping_backends.seed != "krinon");
+        SearchIndexRequest request{"krinon-sa",options.genome_dir/"index.sa",{}};
+        initialization_started=Clock::now();
+        auto index = checked(backend.load(request, reference));
+        report.index_load_seconds = elapsed(initialization_started);
+        const SeedDeliveryContract delivery{SeedContract::Star2711bEquivalent,
+            HitOrder::Star2711b, true, true, true, 1,
+            std::string(star_seed_search_domain)};
+        const auto seed_config = defaultStarSeedConfig();
+        auto seed_plan = std::make_shared<SeedSearchPlan>(
+            SeedSearchPlan{delivery, {}, seed_config, {}});
+        initialization_started = Clock::now();
+        auto finder = checked(bindSeedBackend(options.mapping_backends.seed, options.genome_dir, index, reference, seed_plan));
+        report.seed_bind_seconds = elapsed(initialization_started);
+        initialization_started = Clock::now();
+        auto builder = checked(bindWindowBackend(options.mapping_backends.window, reference));
+        auto stitcher = checked(bindSingleStitchBackend(options.mapping_backends.stitch, reference));
+        const auto& storage = reference->storage();
+        const auto win_bits = std::min<std::uint32_t>(16, storage.chromosome_bin_bits);
+        const WindowConfig window_config{50, win_bits,
+            storage.chromosome_bin_bits-win_bits,
+            (storage.forward.size()+reference->synthetic().size())/(1ULL<<win_bits)+1,
+            9, 4, 50, 10, 10000, 0, 0};
+        const auto stitch_config = defaultStarSingleStitchConfig();
+        const auto score = defaultStarScoreConfig();
+        const CompatibilityLimits limits{650, 1024, 20, 10000, 255};
+        const WorkspaceBudget budget{std::numeric_limits<std::uint64_t>::max(), 128};
+        const SingleCandidateMappingConfig candidate_config{
+            window_config, stitch_config, score, limits};
+        auto mapper = checked(composeSingleCandidateMapper(reference, finder,
+            builder, stitcher, candidate_config));
+        auto selector = makeStarAlignmentSelector();
+        const auto selection = defaultStarSelectionConfig();
+        const auto filter = defaultStarReadFilterConfig();
+        auto sam = defaultStarSamConfig();
+        sam.unmapped_within = options.outSAMunmappedWithin;
+        sam.outSAMorder = options.outSAMorder;
+        auto projector = makeStarSingleSamProjector();
+        const auto sj_config = defaultStarSjOutputConfig();
+        const SinglePipelineConfig pipeline_config{selection, filter, sj_config,
+            sam, stitch_config, limits};
+        auto pipeline = checked(composeSinglePipeline(reference,
+            SingleKernelBundle{mapper, selector, projector}, pipeline_config));
+        sam.command_line_full = options.command_line;
+        sam.command_line_user = sam.command_line_full;
+        const BaselineIdentity baseline{"2.7.11b", {}, {}, {}, {}, {}};
+        const auto sam_header = checked(encodeSamHeader(
+            *reference->view().metadata, sam, baseline));
+        report.pipeline_setup_seconds = elapsed(initialization_started);
+        if (!profile) {
+            InputSpec input_spec{Layout::SE, {}, {}, {}};
+            input_spec.groups.push_back(InputGroup{{options.reads_fastq, {}}});
+            const auto& input_backend = fastqSourceBackend();
+            if (options.io_backend != "pread" && options.io_backend != "mmap" && options.io_backend != "buffered")
+                throw std::runtime_error("unknown FASTQ IO backend");
+            auto source = checked(input_backend.open(input_spec));
+            const auto mapping_started = std::chrono::system_clock::now();
+            auto sink = checked(bufferedSamSinkBackend().open(
+                OutputFiles{options.output_sam, job_started, mapping_started, options.outFileNamePrefix}));
+            const auto coarse_started=Clock::now();
+            auto aligned = checked(runParallelAlignment(*source, *sink, sam_header,
+                sj_config, *reference->view().metadata, options.threads, 1ULL<<20,
+                [pipeline, budget] { return pipeline->createWorkspace(budget); },
+                [pipeline](RawFragment&& raw, StageWorkspace& workspace,
+                           LegacyRandomState& rng) -> Result<FragmentEffects> {
+                    if (raw.layout != Layout::SE || !raw.mates[0] || raw.mates[1])
+                        return Failure{ErrorKind::Input, Stage::Input, raw.id, 1,
+                                       "invalid single-end FASTQ fragment"};
+                    auto& mate = *raw.mates[0];
+                    auto read = prepareSingleFastq(std::move(mate.header), std::move(mate.sequence),
+                                        std::move(*mate.quality), raw.id.ordinal);
+                    return pipeline->computeSingle(std::move(read), workspace, rng);
+                }));
+            report.reads=aligned.fragments; report.records=aligned.sam_records;
+            report.mapping_wall_seconds=elapsed(coarse_started);
+            return report;
+        }
+        InputSpec input_spec{Layout::SE, {}, {}, {}};
+        input_spec.groups.push_back(InputGroup{{options.reads_fastq, {}}});
+        if (options.io_backend != "pread" && options.io_backend != "mmap" && options.io_backend != "buffered")
+            throw std::runtime_error("unknown FASTQ IO backend");
+        const auto& input_backend = fastqSourceBackend();
+        auto source = checked(input_backend.open(input_spec));
+        const auto mapping_started = std::chrono::system_clock::now();
+        auto sink = checked(bufferedSamSinkBackend().open(
+            OutputFiles{options.output_sam, job_started, mapping_started, options.outFileNamePrefix}));
+        const auto mapping_wall_started = Clock::now();
+        checked(sink->begin(sam_header));
+        const bool concurrent_output = sink->concurrentWrites();
+        checked(source->prepareParallel(1ULL << 20, options.threads));
+        const bool concurrent_input = source->concurrentReads();
+        std::vector<WorkerAlignmentReduction> reductions(options.threads);
+        // Each worker owns its workspaces, RNG and reductions. Completed
+        // batches submit immediately; only non-concurrent sinks need a lock.
+        std::vector<WorkerTiming> timings(options.threads);
+        std::mutex input_mutex, output_mutex, failure_mutex;
+        std::atomic<bool> stopped{false};
+        std::string error;
+        const auto fail = [&](const std::exception& failure) {
+            {
+                std::lock_guard lock(failure_mutex);
+                if (error.empty())
+                    error = failure.what();
+                stopped.store(true);
+                if (concurrent_input) source->cancel();
+            }
+        };
+        std::vector<std::jthread> workers;
+        try {
+            workers.reserve(options.threads);
+            for (std::uint32_t worker = 0; worker < options.threads; ++worker) {
+                workers.emplace_back([&, worker] {
+                    try {
+                        auto seed_workspace = checked(finder->createWorkspace(limits, budget));
+                        auto window_workspace = checked(builder->createWorkspace(
+                            window_config, reference->view(), limits, budget));
+                        auto stitch_workspace = checked(stitcher->createWorkspace(
+                            stitch_config, score, reference->view(), limits, budget));
+                        auto sam_workspace =
+                            checked(projector->createWorkspace(sam, limits, budget));
+                        LegacyRandomState random{};
+                        random.engine.seed(777);
+                        auto& timing = timings[worker].values;
+                        SeedBatch seeds{};
+                        WindowBatch windows{};
+                        while (!stopped.load()) {
+                            std::optional<ReadBatch> task;
+                            if (concurrent_input) {
+                                const auto reading = Clock::now();
+                                task = checked(source->next(1ULL << 20));
+                                timing.input_read_seconds += elapsed(reading);
+                            } else {
+                                const auto waiting = Clock::now();
+                                std::lock_guard lock(input_mutex);
+                                timing.input_wait_seconds += elapsed(waiting);
+                                if (stopped.load())
+                                    break;
+                                const auto reading = Clock::now();
+                                task = checked(source->next(1ULL << 20));
+                                timing.input_read_seconds += elapsed(reading);
+                            }
+                            if (!task)
+                                break;
+                            const auto previous_records = timing.records;
+                            OutputBatch output{task->id, {}};
+                            std::vector<FragmentJunctions> batch_junctions;
+                            std::vector<StatsDelta> batch_statistics;
+                            output.fragments.reserve(task->fragments.size());
+                            batch_junctions.reserve(task->fragments.size());
+                            batch_statistics.reserve(task->fragments.size());
+                            for (auto& raw : task->fragments) {
+                                if (stopped.load()) return;
+                                if (raw.layout != Layout::SE || !raw.mates[0] || raw.mates[1] ||
+                                    !raw.mates[0]->quality)
+                                    throw std::runtime_error("invalid single-end FASTQ fragment");
+                                auto& mate = *raw.mates[0];
+                                const auto preparing = Clock::now();
+                                auto read = prepareSingleFastq(std::move(mate.header), std::move(mate.sequence),
+                                                    std::move(*mate.quality), raw.id.ordinal);
+                                timing.prepare_seconds += elapsed(preparing);
+                                CandidateSet candidates{};
+                                auto started = Clock::now();
+                                checked(finder->find(read.mapping.view(), *seed_workspace, seeds));
+                                timing.seed_seconds += elapsed(started);
+                                if (seeds.markers.normal_early_stop) {
+                                    candidates.generation = reference->view().generation;
+                                    candidates.markers = seeds.markers;
+                                } else {
+                                    started = Clock::now();
+                                    checked(builder->build(read.mapping.view(), seeds, reference->view(),
+                                        window_config, *window_workspace, windows));
+                                    timing.window_seconds += elapsed(started);
+                                    if (windows.markers.normal_early_stop) {
+                                        candidates.generation = windows.generation;
+                                        candidates.markers = windows.markers;
+                                    } else {
+                                        started = Clock::now();
+                                        checked(stitcher->stitchSingle(read.mapping, windows,
+                                            reference->view(), stitch_config, score, *stitch_workspace, candidates));
+                                        timing.stitch_seconds += elapsed(started);
+                                    }
+                                }
+                                SelectionResult selected{};
+                                started = Clock::now();
+                                checked(selector->select(read.mapping.view(), candidates, selection, random, selected));
+                                const auto decision = checked(filterRead(read.mapping.view(), candidates, selected, filter));
+                                batch_junctions.push_back(checked(collectJunctions(read.mapping.view(),
+                                    candidates, selected, decision, sj_config)));
+                                timing.selection_seconds += elapsed(started);
+                                started = Clock::now();
+                                auto projected = checked(projector->projectSingle(read, candidates, selected,
+                                    decision, reference->view(), sam, selection, stitch_config, *sam_workspace));
+                                batch_statistics.push_back(checked(deriveStatistics(read.mapping.view(),
+                                    candidates, selected, decision, projected.disposition)));
+                                output.fragments.push_back(checked(encodeSam(read.original.id, projected)));
+                                ++timing.reads;
+                                timing.records += projected.records.size();
+                                timing.sam_seconds += elapsed(started);
+                            }
+                            const auto writing = Clock::now();
+                            if (concurrent_output) {
+                                checked(sink->submit(std::move(output)));
+                            } else {
+                                const auto waiting = Clock::now();
+                                std::unique_lock lock(output_mutex);
+                                timing.commit_wait_seconds += elapsed(waiting);
+                                checked(sink->submit(std::move(output)));
+                            }
+                            reductions[worker].add(task->id, batch_junctions, batch_statistics,
+                                                   timing.records - previous_records);
+                            timing.sam_seconds += elapsed(writing);
+                        }
+                    } catch (const std::exception& failure) {
+                        fail(failure);
+                    }
+                });
+            }
+        } catch (const std::exception& failure) {
+            fail(failure);
+        }
+        for (auto& worker : workers)
+            worker.join();
+        if (stopped.load()) {
+            source->cancel();
+            sink->cancel();
+            throw std::runtime_error(error);
+        }
+        auto finished = finishConcurrentAlignment(reductions, *sink, sj_config, *reference->view().metadata);
+        if (std::holds_alternative<Failure>(finished)) { source->cancel(); sink->cancel(); }
+        checked(std::move(finished));
+        report.mapping_wall_seconds = elapsed(mapping_wall_started);
+        for (const auto& worker_timing : timings) {
+            const auto& timing = worker_timing.values;
+            report.reads += timing.reads;
+            report.records += timing.records;
+            report.seed_seconds += timing.seed_seconds;
+            report.window_seconds += timing.window_seconds;
+            report.stitch_seconds += timing.stitch_seconds;
+            report.selection_seconds += timing.selection_seconds;
+            report.sam_seconds += timing.sam_seconds;
+            report.input_wait_seconds += timing.input_wait_seconds;
+            report.commit_wait_seconds += timing.commit_wait_seconds;
+            report.prepare_seconds += timing.prepare_seconds;
+            report.input_read_seconds += timing.input_read_seconds;
+        }
+        return report;
+    } catch (const std::exception& error) {
+        return Failure{ErrorKind::Internal, Stage::Finish, {}, 1, error.what()};
+    }
+}
+
+} // namespace krinon::star2711b

@@ -1,0 +1,354 @@
+#include "krinon_extension.hpp"
+#include "mapped_index_file.hpp"
+#include "suffix_text.hpp"
+#include "../common/binary.hpp"
+#include "../common/sha256.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <fstream>
+
+namespace krinon::star2711b {
+namespace {
+
+Failure extensionError(std::string message) {
+    return {ErrorKind::Index, Stage::Reference, {}, 1, std::move(message)};
+}
+
+void writePacked(std::ostream& out, const PackedSuffixArray& values) {
+    binary::put32(out, values.bitWidth());
+    binary::put64(out, values.size());
+    const auto bytes = values.packedBytes();
+    out.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+}
+
+bool readPacked(std::istream& in, PackedSuffixArray& values,
+                const std::shared_ptr<MappedIndexFile>& mapping) {
+    std::uint32_t width;
+    std::uint64_t count;
+    if (!binary::get32(in, width) || !binary::get64(in, count) || width == 0 || width > 64)
+        return false;
+    const auto payload = PackedSuffixArray::requiredBytes(count, width);
+    if (mapping) {
+        const auto offset = static_cast<std::size_t>(in.tellg());
+        if (offset > mapping->size || mapping->size - offset < payload + 7) return false;
+        // Each packed table is followed by at least eight metadata bytes. They
+        // supply the readable guard required by the packed word accessor;
+        // masking discards their bits without requiring zero-filled padding.
+        values = PackedSuffixArray::fromView(width, count,
+            std::span(mapping->data, mapping->size).subspan(offset), mapping);
+        in.seekg(payload, std::ios::cur);
+        return bool(in);
+    }
+    std::vector<std::uint8_t> bytes;
+    bytes.reserve(payload + 7);
+    bytes.resize(payload);
+    if (!in.read(reinterpret_cast<char*>(bytes.data()), bytes.size())) return false;
+    values = PackedSuffixArray::fromBytes(width, count, std::move(bytes));
+    return true;
+}
+
+} // namespace
+
+KrinonKmerDirectory KrinonKmerDirectory::fromWords(unsigned rank_bits, unsigned count_bits,
+    PackedSuffixArray words) {
+    KrinonKmerDirectory result;
+    result.rank_bits_ = rank_bits;
+    result.count_bits_ = count_bits;
+    result.count_offset_ = 4 + rank_bits;
+    result.stride_ = (4 + rank_bits + count_bits + 63) / 64;
+    result.rank_mask_ = ~std::uint64_t{0} >> (64 - rank_bits);
+    result.count_mask_ = ~std::uint64_t{0} >> (64 - count_bits);
+    result.words_ = std::move(words);
+    return result;
+}
+
+KrinonKmerDirectory KrinonKmerDirectory::zeroed(std::size_t count, unsigned rank_bits, unsigned count_bits) {
+    return fromWords(rank_bits, count_bits,
+        PackedSuffixArray::zeroed(count * ((4 + rank_bits + count_bits + 63) / 64), 64));
+}
+
+void KrinonKmerDirectory::set(std::uint64_t code, KrinonKmerEntry entry) {
+    const auto position = code * stride_;
+    if (stride_ == 1) {
+        words_.set(position, entry.prefix | (entry.begin << 4) | (entry.count << count_offset_));
+        return;
+    }
+    const auto field = [&](unsigned offset, unsigned width, std::uint64_t mask, std::uint64_t value) {
+        const auto shift = offset % 64;
+        const auto target = position + offset / 64;
+        words_.set(target, (words_[target] & ~(mask << shift)) | (value << shift));
+        if (width + shift > 64)
+            words_.set(target + 1, (words_[target + 1] & ~(mask >> (64 - shift))) | (value >> (64 - shift)));
+    };
+    field(0, 4, 15, entry.prefix);
+    field(4, rank_bits_, rank_mask_, entry.begin);
+    field(count_offset_, count_bits_, count_mask_, entry.count);
+}
+
+KrinonKmerDirectory KrinonKmerDirectory::pack(const PackedSuffixArray& starts,
+    const PackedSuffixArray& counts, const PackedSuffixArray& lengths) {
+    std::uint64_t maximum = 0;
+    for (auto count : counts) maximum = std::max(maximum, count);
+    auto result = zeroed(starts.size(), starts.bitWidth(), std::max(1u, unsigned(std::bit_width(maximum))));
+    for (std::uint64_t code = 0; code < starts.size(); ++code)
+        result.set(code, {starts[code], counts[code], unsigned(lengths[code])});
+    return result;
+}
+
+void KrinonExtensionBackend::identify(KrinonSearchExtension& out) {
+    Sha256 payload;
+    payload.update(std::to_string(out.directory_.rankBits()) + ":" + std::to_string(out.directory_.countBits()) + ":");
+    payload.update(std::as_bytes(out.directory_.words().packedBytes()));
+    payload.update(std::as_bytes(out.samples_.packedBytes()));
+    payload.update(std::as_bytes(out.lcp_));
+    out.identity_.format_version = 3;
+    out.identity_.artifact_sha256 = payload.finish();
+}
+
+void KrinonExtensionBackend::buildDirectory(KrinonSearchExtension& out,
+    const SuffixArrayIndex& index, const GenomeReferenceData& genome) {
+    const auto& sa = index.suffixArray();
+    const auto buckets = 1ULL << (2 * out.config_.kmer_bases);
+    const auto width = std::max(1u, static_cast<unsigned>(std::bit_width(sa.size())));
+    auto starts = PackedSuffixArray::zeroed(buckets, width);
+    auto counts = PackedSuffixArray::zeroed(buckets, width);
+    auto lengths = PackedSuffixArray::zeroed(buckets, 4);
+    std::uint64_t previous_code = 0;
+    std::uint64_t active_code = 0, active_begin = 0, active_count = 0;
+    const auto flush = [&] {
+        if (active_count) {
+            starts.set(active_code, active_begin);
+            counts.set(active_code, active_count);
+            lengths.set(active_code, out.config_.kmer_bases);
+            active_count = 0;
+        }
+    };
+    for (std::uint64_t rank = 0; rank < sa.size(); ++rank) {
+        const auto common = out.lcp_[rank];
+        auto code = previous_code;
+        auto length = out.config_.kmer_bases;
+        if (common < out.config_.kmer_bases) {
+            const auto text = suffixText(genome, sa[rank]);
+            code = 0;
+            length = 0;
+            while (length < out.config_.kmer_bases && text[length] < 4) {
+                code = (code << 2) | text[length];
+                ++length;
+            }
+        }
+        if (length != out.config_.kmer_bases) {
+            flush();
+            const auto first = code << (2 * (out.config_.kmer_bases - length));
+            if (length > lengths[first]) {
+                lengths.set(first, length);
+                starts.set(first, rank);
+            }
+            continue;
+        }
+        previous_code = code;
+        if (active_count && code != active_code) flush();
+        if (active_count == 0) { active_code = code; active_begin = rank; }
+        ++active_count;
+    }
+    flush();
+    // Empty buckets retain the first rank of their longest matching prefix.
+    // Include partial suffixes ending at N/padding, not only full k-mers.
+    for (std::uint64_t code = 1; code < buckets; ++code) {
+        const auto common = out.config_.kmer_bases - (unsigned(std::bit_width(code ^ (code-1))) + 1) / 2;
+        const auto prefix = std::min<std::uint64_t>(lengths[code-1], common);
+        if (prefix > lengths[code] || (prefix && prefix == lengths[code] && starts[code-1] < starts[code])) {
+            lengths.set(code, prefix);
+            starts.set(code, starts[code-1]);
+        }
+    }
+    for (std::uint64_t code = buckets - 1; code; --code) {
+        const auto common = out.config_.kmer_bases - (unsigned(std::bit_width(code ^ (code-1))) + 1) / 2;
+        const auto prefix = std::min<std::uint64_t>(lengths[code], common);
+        if (prefix > lengths[code-1] || (prefix && prefix == lengths[code-1] && starts[code] < starts[code-1])) {
+            lengths.set(code-1, prefix);
+            starts.set(code-1, starts[code]);
+        }
+    }
+    // Propagation finds a witness for the best prefix. Normalize empty entries
+    // to that prefix's first completion, so their stored rank is its left edge.
+    for (std::uint64_t code = 0; code < buckets; ++code) {
+        if (counts[code] == 0 && lengths[code]) {
+            const auto shift = 2 * (out.config_.kmer_bases - lengths[code]);
+            starts.set(code, starts[(code >> shift) << shift]);
+        }
+    }
+    out.directory_ = KrinonKmerDirectory::pack(starts, counts, lengths);
+}
+
+Result<IndexExtensionLease> KrinonExtensionBackend::build(
+    const IndexExtensionRequest&, SearchIndexLease core, ReferenceLease reference) {
+    const auto& index = static_cast<const SuffixArrayIndex&>(*core);
+    const auto& genome = static_cast<const GenomeReferenceData&>(*reference);
+    const auto& sa = index.suffixArray();
+    auto extension = std::make_shared<KrinonSearchExtension>();
+    auto& out = *extension;
+    out.config_ = config_;
+    const auto buckets = 1ULL << (2 * config_.kmer_bases);
+    out.samples_ = PackedSuffixArray::zeroed(buckets * config_.samples_per_bucket, 32);
+    auto lcp = std::make_shared<std::vector<std::uint8_t>>(sa.size() + 1);
+    out.lcp_owner_ = lcp;
+    out.lcp_ = *lcp;
+    SuffixText previous{};
+    for (std::uint64_t rank = 0; rank < sa.size(); ++rank) {
+        const auto text = suffixText(genome, sa[rank]);
+        unsigned common = 0;
+        if (rank)
+            while (common < 255 && text[common] < 4 && text[common] == previous[common]) ++common;
+        (*lcp)[rank] = common;
+        previous = text;
+    }
+    buildDirectory(out, index, genome);
+    for (std::uint64_t code = 0; code < buckets; ++code) {
+        const auto range = out.bucket(code);
+        const auto count = range.end - range.begin;
+        if (count <= config_.samples_per_bucket) continue;
+        for (unsigned sample = 0; sample < config_.samples_per_bucket; ++sample) {
+            const auto text = suffixText(genome, sa[range.begin + sample * count / config_.samples_per_bucket]);
+            std::uint32_t encoded = 0;
+            for (unsigned offset = 0; offset < 16; ++offset) {
+                const auto base = text[config_.kmer_bases + offset];
+                if (base >= 4) {
+                    // A non-ACGT symbol sorts after all canonical completions.
+                    const auto remaining = 2 * (16 - offset);
+                    encoded = static_cast<std::uint32_t>((std::uint64_t(encoded) << remaining) |
+                        ((1ULL << remaining) - 1));
+                    break;
+                }
+                encoded = (encoded << 2) | base;
+            }
+            out.samples_.set(code * config_.samples_per_bucket + sample, encoded);
+        }
+    }
+    Sha256 options;
+    options.update(std::to_string(config_.kmer_bases) + ":" + std::to_string(config_.samples_per_bucket));
+    out.identity_ = {std::string(krinon_search_extension_id), "krinon-search-extension", 3,
+        {}, core->identity().artifact_sha256,
+        core->identity().reference_semantic_id, options.finish()};
+    identify(out);
+    return IndexExtensionLease(std::move(extension));
+}
+
+Status KrinonExtensionBackend::save(const IIndexExtension& extension,
+                                   const std::filesystem::path& path) {
+    const auto& value = static_cast<const KrinonSearchExtension&>(extension);
+    // As with the core index, replace the artifact only after writing a new
+    // file: a loaded extension may still map the destination's current inode.
+    const auto temporary = std::filesystem::path(path.string() + ".writing");
+    std::ofstream out(temporary, std::ios::binary);
+    out.write("KRSEARCH", 8);
+    binary::put32(out, 3);
+    binary::put32(out, value.config_.kmer_bases);
+    binary::put32(out, value.config_.samples_per_bucket);
+    const auto& id = value.identity_;
+    for (const auto* text : {&id.artifact_sha256, &id.core_index_sha256,
+                            &id.reference_semantic_id, &id.build_options_sha256})
+        binary::putString(out, *text);
+    binary::put32(out, value.directory_.rankBits());
+    binary::put32(out, value.directory_.countBits());
+    writePacked(out, value.directory_.words());
+    writePacked(out, value.samples_);
+    binary::put64(out, value.lcp_.size());
+    out.write(reinterpret_cast<const char*>(value.lcp_.data()), value.lcp_.size());
+    out.close();
+    if (!out) return extensionError("cannot write search extension: " + path.string());
+    std::error_code error;
+    std::filesystem::rename(temporary, path, error);
+    if (error) return extensionError("cannot write search extension: " + path.string());
+    return std::monostate{};
+}
+
+Result<IndexExtensionLease> KrinonExtensionBackend::load(
+    const IndexExtensionRequest& request, SearchIndexLease, ReferenceLease) {
+    return read(request.artifact, false);
+}
+
+Result<IndexExtensionLease> KrinonExtensionBackend::upgrade(const std::filesystem::path& path,
+    SearchIndexLease core, ReferenceLease reference) {
+    auto loaded = read(path, true);
+    if (auto* error = std::get_if<Failure>(&loaded)) return *error;
+    auto extension = std::make_shared<KrinonSearchExtension>(
+        static_cast<const KrinonSearchExtension&>(*std::get<IndexExtensionLease>(loaded)));
+    if (extension->identity_.core_index_sha256 != core->identity().artifact_sha256 ||
+        extension->identity_.reference_semantic_id != reference->view().semantic_id)
+        return extensionError("search extension does not match the upgrade reference/core");
+    buildDirectory(*extension, static_cast<const SuffixArrayIndex&>(*core),
+                   static_cast<const GenomeReferenceData&>(*reference));
+    identify(*extension);
+    return IndexExtensionLease(std::move(extension));
+}
+
+Result<IndexExtensionLease> KrinonExtensionBackend::read(const std::filesystem::path& path, bool upgrade) {
+    std::ifstream in(path, std::ios::binary);
+    auto extension = std::make_shared<KrinonSearchExtension>();
+    auto& out = *extension;
+    std::array<char, 8> magic{};
+    std::uint32_t version;
+    in.read(magic.data(), magic.size());
+    if (std::string_view(magic.data(), magic.size()) != "KRSEARCH" ||
+        !binary::get32(in, version) || (version != 1 && version != 2 && version != 3) ||
+        !binary::get32(in, out.config_.kmer_bases) ||
+        !binary::get32(in, out.config_.samples_per_bucket) ||
+        out.config_.kmer_bases == 0 || out.config_.kmer_bases > 15 || out.config_.samples_per_bucket == 0)
+        return extensionError("cannot read search extension header: " + path.string());
+    if (version != 3 && !upgrade)
+        return extensionError("search extension requires offline prefix-boundary conversion: krinon-build-search-extension --genomeDir " +
+            path.parent_path().string() + " --upgrade");
+    auto& id = out.identity_;
+    id.backend_id = krinon_search_extension_id;
+    id.format_id = "krinon-search-extension";
+    id.format_version = version;
+    for (auto* text : {&id.artifact_sha256, &id.core_index_sha256,
+                       &id.reference_semantic_id, &id.build_options_sha256})
+        if (!binary::getString(in, *text)) return extensionError("truncated search extension identity");
+    const auto tables_begin = in.tellg();
+    in.seekg(0, std::ios::end);
+    const auto file_size = in.tellg();
+    in.seekg(tables_begin);
+    const auto mapping = file_size > 0 ? MappedIndexFile::open(path, file_size) : nullptr;
+    PackedSuffixArray starts, counts, lengths;
+    if (version == 1) {
+        for (auto* array : {&starts, &counts, &lengths, &out.samples_})
+            if (!readPacked(in, *array, mapping)) return extensionError("truncated search extension table");
+    } else {
+        std::uint32_t rank_bits, count_bits;
+        PackedSuffixArray words;
+        if (!binary::get32(in, rank_bits) || !binary::get32(in, count_bits) ||
+            rank_bits == 0 || rank_bits > 64 || count_bits == 0 || count_bits > 64 ||
+            !readPacked(in, words, mapping) || words.bitWidth() != 64 ||
+            words.size() != (1ULL << (2 * out.config_.kmer_bases)) * ((4 + rank_bits + count_bits + 63) / 64))
+            return extensionError("cannot read packed k-mer directory");
+        out.directory_ = KrinonKmerDirectory::fromWords(rank_bits, count_bits, std::move(words));
+        if (!readPacked(in, out.samples_, mapping)) return extensionError("truncated search extension samples");
+    }
+    if (out.samples_.bitWidth() != 32 || out.samples_.size() !=
+        (1ULL << (2 * out.config_.kmer_bases)) * out.config_.samples_per_bucket)
+        return extensionError("invalid fixed-width search extension samples");
+    std::uint64_t size;
+    if (!binary::get64(in, size)) return extensionError("missing search extension LCP");
+    if (mapping) {
+        const auto offset = static_cast<std::size_t>(in.tellg());
+        if (offset > mapping->size || size > mapping->size - offset)
+            return extensionError("truncated search extension LCP");
+        out.lcp_owner_ = mapping;
+        out.lcp_ = std::span(mapping->data + offset, size);
+        mapping->ready(mapping->size);
+    } else {
+        auto lcp = std::make_shared<std::vector<std::uint8_t>>(size);
+        if (!in.read(reinterpret_cast<char*>(lcp->data()), size))
+            return extensionError("truncated search extension LCP");
+        out.lcp_owner_ = lcp;
+        out.lcp_ = *lcp;
+    }
+    if (version == 1) {
+        out.directory_ = KrinonKmerDirectory::pack(starts, counts, lengths);
+    }
+    return IndexExtensionLease(std::move(extension));
+}
+
+} // namespace krinon::star2711b

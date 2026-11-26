@@ -1,0 +1,43 @@
+#include "genome_generate.hpp"
+#include "align_single.hpp"
+#include "align_paired.hpp"
+#include "align_reads.hpp"
+#include <iostream>
+#include <string_view>
+
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--help") {
+        std::cout << "KrinonRefactored\n"
+                     "Usage: krinon-refactored --runMode genomeGenerate --genomeFastaFiles FILE... --genomeDir DIR [--sjdbGTFfile FILE --sjdbOverhang N] [--genomeChrBinNbits N] [--genomeSAindexNbases N] [--runThreadN N] [--profileGenomeGenerate]\n"
+                     "Upgrade an existing index without rebuilding SA: upgradeIndex SOURCE_DIR NEW_DIR.\n"
+                     "Also accepts: genomeGenerate, build-index.\n"
+                     "Align reads: [--runMode alignReads] --genomeDir DIR --readFilesIn MATE1.fastq [MATE2.fastq] --runThreadN N --outFileNamePrefix PREFIX\n"
+                     "Output: --outSAMtype SAM; --outSAMunmapped None|Within (default None); --outSAMorder Paired.\n"
+                     "Krinon options: --io-backend pread (mmap|buffered are aliases), --profile-stages (single-end), --profile-runtime.\n"
+                     "Mapping backends: --seed-backend star|krinon --window-backend star|krinon --stitch-backend star|krinon (default star).\n"
+                     "Legacy aliases: alignSingleSam/alignPairedSam with positional paths, --threads.\n"
+                     "The generated reference.bin and index.sa use Krinon reference v1 / packed SA index v4 formats.\n";
+        return 0;
+    }
+    if (argc>=2 && std::string_view(argv[1])=="upgradeIndex")
+        return runUpgradeIndex(argc,argv);
+    if (argc == 2 && std::string_view(argv[1]) == "--version") {
+        std::cout << "krinon-refactored 0.2\n";
+        return 0;
+    }
+    if (argc >= 2 && (std::string_view(argv[1]) == "genomeGenerate" ||
+                      std::string_view(argv[1]) == "build-index"))
+        return runGenomeGenerate(argc, argv, 2);
+    if (argc >= 2 && std::string_view(argv[1]) == "alignSingleSam")
+        return runAlignSingleSam(argc, argv);
+    if (argc >= 2 && std::string_view(argv[1]) == "alignPairedSam")
+        return runAlignPairedSam(argc, argv);
+    for (int i = 1; i + 1 < argc; ++i)
+        if (std::string_view(argv[i]) == "--runMode" &&
+            std::string_view(argv[i+1]) == "genomeGenerate")
+            return runGenomeGenerate(argc, argv, 1);
+    if (argc >= 2 && std::string_view(argv[1]).starts_with("--"))
+        return runAlignReads(argc, argv);
+    std::cerr << "KrinonRefactored: unsupported command; see --help.\n";
+    return 2;
+}

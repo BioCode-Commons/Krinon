@@ -1,0 +1,212 @@
+#include "krinon_window.hpp"
+
+#include <algorithm>
+#include <array>
+#include <limits>
+
+namespace krinon::star2711b {
+namespace {
+
+constexpr std::uint16_t vacant = std::numeric_limits<std::uint16_t>::max();
+
+class WindowWorkspace final : public StageWorkspace {
+public:
+    WindowWorkspace(const ReferenceView& reference, WindowConfig config)
+        : config(config), identity_{"krinon-window-v1", 1, std::string(reference.semantic_id)} {
+        for (auto& bins : owners) bins.assign(config.winBinN, vacant);
+        chromosome.resize(config.winBinN);
+        const auto& entries = reference.metadata->chromosomes;
+        std::size_t current = 0;
+        for (std::uint64_t bin = 0; bin < config.winBinN; ++bin) {
+            const auto coordinate = (bin >> config.winBinChrNbits) <<
+                (config.winBinChrNbits + config.winBinNbits);
+            while (current + 1 < entries.size() && coordinate >= entries[current + 1].start.value) ++current;
+            chromosome[bin] = entries[current].id;
+        }
+    }
+    const WorkspaceIdentity& identity() const noexcept override { return identity_; }
+    void reset() noexcept override {
+        for (unsigned strand = 0; strand < 2; ++strand) {
+            for (const auto bin : changed[strand]) owners[strand][bin] = vacant;
+            changed[strand].clear();
+        }
+    }
+    void paint(unsigned strand, std::uint64_t first, std::uint64_t end, std::uint16_t id) {
+        auto& bins = owners[strand];
+        auto& touched = changed[strand];
+        for (auto bin = first; bin < end; ++bin) {
+            if (bins[bin] == vacant) touched.push_back(bin);
+            bins[bin] = id;
+        }
+    }
+    bool anchor(std::uint64_t position, Orientation orientation,
+                std::vector<AlignmentWindow>& windows, std::size_t& used) {
+        const auto bin = position >> config.winBinNbits;
+        const auto strand = static_cast<unsigned>(orientation);
+        auto& bins = owners[strand];
+        if (bins[bin] != vacant) return true;
+        const auto chr = chromosome[bin];
+        auto first = bin, last = bin;
+        std::uint16_t left = vacant, right = vacant;
+        const auto minimum = bin > config.winAnchorDistNbins ? bin - config.winAnchorDistNbins : 0;
+        for (auto probe = bin; probe > minimum;) {
+            --probe;
+            if (bins[probe] == vacant) continue;
+            if (chromosome[probe].value == chr.value) {
+                left = bins[probe];
+                first = windows[left].first_bin.value;
+                paint(strand, probe + 1, bin + 1, left);
+            }
+            break;
+        }
+        const auto maximum = std::min(config.winBinN, bin + config.winAnchorDistNbins + 1);
+        for (auto probe = bin + 1; probe < maximum; ++probe) {
+            if (bins[probe] == vacant) continue;
+            if (chromosome[probe].value == chr.value) {
+                right = bins[probe];
+                last = windows[right].last_bin_inclusive.value;
+                paint(strand, bin, last + 1, left == vacant ? right : left);
+            }
+            break;
+        }
+        if (left != vacant || right != vacant) {
+            auto& kept = windows[left == vacant ? right : left];
+            kept.first_bin = BinId{first};
+            kept.last_bin_inclusive = BinId{last};
+            if (left != vacant && right != vacant) windows[right].alive = false;
+            return true;
+        }
+        // The last configured slot is an algorithmic stop, not an emitted window.
+        if (used + 1 >= config.alignWindowsPerReadNmax) return false;
+        if (used == windows.size()) windows.emplace_back();
+        auto& window = windows[used];
+        window.seeds.clear();
+        window.id = WindowId{used};
+        window.chromosome = chr;
+        window.orientation = orientation;
+        window.first_bin = window.last_bin_inclusive = BinId{bin};
+        window.alive = true;
+        window.minimum_recordable_length = 0;
+        window.last_anchor.reset();
+        paint(strand, bin, bin + 1, used++);
+        return true;
+    }
+    void flank(AlignmentWindow& window) {
+        const auto strand = static_cast<unsigned>(window.orientation);
+        auto first = window.first_bin.value, last = window.last_bin_inclusive.value;
+        unsigned distance = 0;
+        while (first && distance < config.winFlankNbins &&
+               chromosome[first - 1].value == window.chromosome.value) { --first; ++distance; }
+        paint(strand, first, window.first_bin.value, window.id.value);
+        distance = 0;
+        while (last + 1 < config.winBinN && distance < config.winFlankNbins &&
+               chromosome[last + 1].value == window.chromosome.value) { ++last; ++distance; }
+        paint(strand, window.last_bin_inclusive.value + 1, last + 1, window.id.value);
+        window.first_bin = BinId{first};
+        window.last_bin_inclusive = BinId{last};
+    }
+    bool distribute(const SeedHitBlock& block, Orientation orientation, const Seed& seed,
+                    std::uint64_t read_length, std::vector<AlignmentWindow>& windows) {
+        const auto id = owners[static_cast<unsigned>(orientation)][block.genome_start.value >> config.winBinNbits];
+        if (id == vacant) return true;
+        auto& window = windows[id];
+        const bool anchor = seed.multiplicity.value <= config.winAnchorMultimapNmax;
+        if (!anchor && block.length < window.minimum_recordable_length) return true;
+        auto& entries = window.seeds;
+        const auto start = block.read_start.value;
+        const auto junction = block.junction.value_or(JunctionId{WindowJunction::absent}).value;
+        const WindowSeed entry{block.read_start, block.genome_start, block.length,
+            seed.multiplicity.value, anchor, block.mate, block.junction};
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            const auto& previous = entries[i];
+            const auto previous_start = previous.read_start.value;
+            const auto previous_end = previous_start + previous.length;
+            if (previous.mate != block.mate || previous.sjdb.encoded() != junction ||
+                block.genome_start.value + previous_start != previous.genome_start.value + start) continue;
+            if (!((start >= previous_start && start < previous_end) ||
+                  (start + block.length >= previous_start && start + block.length < previous_end))) continue;
+            if (block.length <= previous.length) return true;
+            std::size_t slot = 0;
+            while (slot < entries.size() && (slot == i || entries[slot].read_start.value <= start)) ++slot;
+            if (slot > i) --slot;
+            if (slot < i) std::move_backward(entries.begin() + slot, entries.begin() + i, entries.begin() + i + 1);
+            else std::move(entries.begin() + i + 1, entries.begin() + slot + 1, entries.begin() + i);
+            entries[slot] = entry;
+            return true;
+        }
+        if (entries.size() == config.seedPerWindowNmax) {
+            auto shortest = read_length + 1;
+            for (const auto& old : entries) if (!old.anchor) shortest = std::min(shortest, old.length);
+            window.minimum_recordable_length = shortest;
+            if (shortest == read_length + 1) return false;
+            if (!anchor && block.length < shortest) return true;
+            std::erase_if(entries, [shortest](const WindowSeed& old) { return !old.anchor && old.length <= shortest; });
+        }
+        if (anchor || block.length > window.minimum_recordable_length) {
+            auto slot = entries.end();
+            while (slot != entries.begin() && slot[-1].read_start.value > start) --slot;
+            entries.insert(slot, entry);
+        }
+        return true;
+    }
+    WindowConfig config;
+    std::array<std::vector<std::uint16_t>, 2> owners;
+    std::array<std::vector<std::uint64_t>, 2> changed;
+    std::vector<ChromosomeId> chromosome;
+private:
+    WorkspaceIdentity identity_;
+};
+
+class KrinonWindowBuilder final : public IWindowBuilder {
+public:
+    explicit KrinonWindowBuilder(ReferenceLease reference) : reference_(std::move(reference)) {}
+    std::string_view backendId() const noexcept override { return "krinon-window-v1"; }
+    Status validateSeedContract(const SeedDeliveryContract& contract, const WindowConfig&) const override {
+        if (contract.strategy == SeedContract::Star2711bEquivalent &&
+            contract.exact_multiplicity && contract.complete_occurrences && contract.known_junction_projection &&
+            contract.hit_schema_version == 1) return std::monostate{};
+        return Failure{ErrorKind::Config, Stage::Window, {}, 1, "window requires complete occurrences"};
+    }
+    Result<std::unique_ptr<StageWorkspace>> createWorkspace(const WindowConfig& config,
+        const ReferenceView& reference, const CompatibilityLimits&, const WorkspaceBudget&) const override {
+        return std::unique_ptr<StageWorkspace>(std::make_unique<WindowWorkspace>(reference, config));
+    }
+    Status build(const MappingRead& read, const SeedBatch& seeds, const ReferenceView& reference,
+        const WindowConfig&, StageWorkspace& workspace, WindowBatch& out) const override {
+        auto& scratch = static_cast<WindowWorkspace&>(workspace);
+        scratch.reset();
+        out.generation = reference.generation;
+        out.markers = seeds.markers;
+        if (seeds.markers.normal_early_stop) { out.windows.clear(); return std::monostate{}; }
+        std::size_t used = 0;
+        for (const auto& seed : seeds.seeds) {
+            if (seed.multiplicity.value > scratch.config.winAnchorMultimapNmax) continue;
+            auto status = seeds.occurrences->visitAnchors(seed.occurrences,
+                [&](GenomeOffset position, Orientation strand) { return scratch.anchor(position.value, strand, out.windows, used); });
+            if (std::holds_alternative<Failure>(status)) return status;
+        }
+        out.windows.resize(used);
+        for (auto& window : out.windows) if (window.alive) scratch.flank(window);
+        for (const auto& seed : seeds.seeds) {
+            auto status = seeds.occurrences->visitBlocks(seed.occurrences,
+                [&](const SeedHitBlock& block, Orientation strand) {
+                    const auto keep = scratch.distribute(block, strand, seed, read.budget.legacy_Lread, out.windows);
+                    if (!keep) { out.markers.legacy_map_marker = 999905; out.markers.normal_early_stop = true; }
+                    return keep;
+                });
+            if (std::holds_alternative<Failure>(status)) return status;
+            if (out.markers.normal_early_stop) { out.windows.clear(); break; }
+        }
+        return std::monostate{};
+    }
+private:
+    ReferenceLease reference_;
+};
+
+} // namespace
+
+Result<std::shared_ptr<const IWindowBuilder>> makeKrinonWindowBuilder(ReferenceLease reference) {
+    return std::shared_ptr<const IWindowBuilder>(std::make_shared<KrinonWindowBuilder>(std::move(reference)));
+}
+
+} // namespace krinon::star2711b
