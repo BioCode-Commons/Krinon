@@ -126,9 +126,8 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& options) {
                 [pipeline, budget] { return pipeline->createWorkspace(budget); },
                 [pipeline](RawFragment&& raw, StageWorkspace& workspace,
                            LegacyRandomState& rng) -> Result<FragmentEffects> {
-                    if (raw.layout != Layout::SE || !raw.mates[0] || raw.mates[1])
-                        return Failure{ErrorKind::Input, Stage::Input, raw.id, 1,
-                                       "invalid single-end FASTQ fragment"};
+                    // The local FASTQ source was opened with Layout::SE: it constructs
+                    // exactly mate 0 with quality after validating each external record.
                     auto& mate = *raw.mates[0];
                     auto read = prepareSingleFastq(std::move(mate.header), std::move(mate.sequence),
                                         std::move(*mate.quality), raw.id.ordinal);
@@ -213,9 +212,7 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& options) {
                             batch_statistics.reserve(task->fragments.size());
                             for (auto& raw : task->fragments) {
                                 if (stopped.load()) return;
-                                if (raw.layout != Layout::SE || !raw.mates[0] || raw.mates[1] ||
-                                    !raw.mates[0]->quality)
-                                    throw std::runtime_error("invalid single-end FASTQ fragment");
+                                // Bound SE FASTQ source constructs mate 0 and its quality.
                                 auto& mate = *raw.mates[0];
                                 const auto preparing = Clock::now();
                                 auto read = prepareSingleFastq(std::move(mate.header), std::move(mate.sequence),

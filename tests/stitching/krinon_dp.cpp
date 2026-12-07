@@ -1,3 +1,4 @@
+#include "transition_oracle.hpp"
 #include "../../stitching/krinon_stitch.hpp"
 #include "../../stitching/krinon_state.hpp"
 #include "../../stitching/single_stitch.hpp"
@@ -7,10 +8,12 @@
 #include "../../selection/star_select.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <iostream>
 #include <random>
 #include <sstream>
 #include <stdexcept>
+#include <thread>
 
 using namespace krinon::star2711b;
 namespace {
@@ -90,6 +93,16 @@ std::string selectedSnapshot(const MappingRead& read, const CandidateSet& candid
 }
 
 void compareSelection(const MappingRead& read, const CandidateSet& a, const CandidateSet& b, Score range) {
+    const auto diagnostics = [](const CandidateSet& set) {
+        std::ostringstream out;
+        out << set.markers.legacy_map_marker;
+        for (const auto& d : set.markers.diagnostics)
+            out << ':' << int(d.level) << ':' << int(d.stage) << ':' << d.source << ':'
+                << d.line.value_or(UINT64_MAX) << ':' << d.code << ':' << d.message;
+        return out.str();
+    };
+    if (diagnostics(a) != diagnostics(b))
+        throw std::runtime_error("window pruning changed capacity/marker diagnostics");
     for (const auto* order : {"Old_2.4", "Random"}) {
         for (const auto* primary : {"OneBestScore", "AllBestScore"}) {
             SelectionConfig config{range, 10000, 10, order, primary};
@@ -112,12 +125,29 @@ int main() {
         for (auto& base : text) base = "ACGT"[random() % 4];
         text.replace(120, 2, "GT"); text.replace(178, 2, "AG");
         text.replace(700, 300, std::string(300, 'A'));
+        text.replace(1020, 2, "GT"); text.replace(1098, 2, "AG");
+        text.replace(1120, 2, "CT"); text.replace(1198, 2, "AC");
+        // A short tail cannot reach the GT/AG split eight bases to its left;
+        // the same seed pair becomes stitchable after a preceding exon merge.
+        text.replace(1610, 40, std::string(40, 'A'));
+        text.replace(1620, 4, "AGGT");
+        text.replace(1690, 30, std::string(30, 'A'));
+        text.replace(1688, 2, "CC");
+        text.replace(1690, 10, text.substr(1620, 10));
+        // Disjoint paired loci: a weak pair initially covers the best single
+        // mate at the first locus, then loses the final paired score range.
+        text.replace(2000, 300, std::string(300, 'T'));
+        text.replace(2000, 20, std::string(20, 'A'));
+        text.replace(2040, 10, std::string(10, 'C'));
+        text.replace(2100, 20, std::string(20, 'A'));
+        text.replace(2140, 20, std::string(20, 'C'));
         auto bases = std::make_shared<std::vector<BaseCode>>(4096, BaseCode::GenomePadding);
         for (unsigned i = 0; i < text.size(); ++i) (*bases)[i] = static_cast<BaseCode>(std::string_view("ACGT").find(text[i]));
         auto storage = std::make_shared<GenomeStorage>();
         storage->metadata = {{{ChromosomeId{0}, "chr", GenomeOffset{0}, text.size()}}, GenomeOffset{4096}, "dp-test"};
         storage->sequence_storage = bases; storage->forward = *bases;
         std::vector<SjdbEntry> junctions{{{0}, {{120}, {180}}, {{120}, {180}}, Strand::Plus, Motif::GT_AG, 0, 0, {104}, {180}}};
+        junctions.push_back({{1}, {{1400}, {1450}}, {{1400}, {1450}}, Strand::Plus, Motif::Noncanonical, 2, 3, {1384}, {1450}});
         auto reference = std::make_shared<GenomeReferenceData>(storage, junctions, std::vector<BaseCode>{}, 16);
         const auto view = reference->view();
         const auto star_single = checked(makeStarSingleStitcher(reference));
@@ -134,7 +164,7 @@ int main() {
         common.alignSplicedMateMapLminOverLmate = 0.66;
         const ScoreConfig score{0, -8, -4, -8, -2, -2, -2, -2, 1, 2, -0.25};
         const CompatibilityLimits limits{650, 1024, 20, 10000, 255};
-        std::uint64_t cases = 0;
+        std::uint64_t cases = 0, legacy_differences = 0;
         struct Example { std::string sequence; std::vector<WindowSeed> seeds; };
         std::vector<Example> examples;
         examples.push_back({text.substr(100, 60), {seed(0,100,12),seed(8,108,16),seed(22,122,10),seed(35,135,12),seed(48,148,12)}});
@@ -146,7 +176,22 @@ int main() {
         examples.push_back({std::string(10,'A')+text.substr(0,40), {seed(10,0,15),seed(25,15,20)}});
         examples.push_back({text.substr(2980,20)+std::string(20,'A'), {seed(0,2980,10),seed(10,2990,10)}});
         examples.push_back({text.substr(400,20)+text.substr(415,30), {seed(0,400,20),seed(20,415,15),seed(35,430,15)}});
+        examples.push_back({text.substr(1000,20)+text.substr(1100,20)+text.substr(1200,20),
+            {seed(0,1000,20),seed(20,1100,20),seed(40,1200,20)}});
+        examples.push_back({text.substr(1380,20)+text.substr(1450,30), {seed(0,1380,20),seed(20,1450,30)}});
+        for (auto& piece : examples.back().seeds) piece.sjdb = JunctionId{1};
+        // Shared starts and ends retain distinct edge/path scoring metadata.
+        // The last two sources have the same end but different annotation IDs.
+        examples.push_back({text.substr(100,20)+text.substr(180,30),
+            {seed(0,100,12),seed(0,100,20),seed(8,108,12),seed(10,110,10),seed(20,180,12),seed(32,192,18)}});
+        examples.back().seeds[2].repeat_count = 2;
+        examples.back().seeds[2].anchor = false;
+        examples.back().seeds[3].sjdb = JunctionId{0};
         for (unsigned mode = 0; mode < 8; ++mode) {
+            common.outFilterIntronMotifs = mode % 3 == 0 ? "None" :
+                mode % 3 == 1 ? "RemoveNoncanonical" : "RemoveNoncanonicalUnannotated";
+            common.outFilterIntronStrands = mode & 1 ? "None" : "RemoveInconsistentStrands";
+            common.outSAMstrandField = mode & 2 ? "intronMotif" : "None";
             common.alignTranscriptsPerWindowNmax = mode % 3 + 1;
             common.insertion_flush_right = mode & 1;
             common.alignSoftClipAtReferenceEnds = !(mode & 2);
@@ -175,6 +220,17 @@ int main() {
                     checked(star_single->stitchSingle(input, windows, view, single, score, *sw, a));
                     checked(krinon_single->stitchSingle(input, windows, view, single, score, *kw, b));
                     checkBound(*reference, input.view(), window, score, a);
+                    checkBound(*reference, input.view(), window, score, b);
+                    verifyTransitions(*reference, input.view(), window,
+                        {single.common, score, {single.force_end_extension, {false, false}}});
+                    if (mask + 1 == (1u << data.seeds.size()))
+                        verifyTailDomains(*reference, input.view(), window,
+                            {single.common, score, {single.force_end_extension, {false, false}}});
+                    CandidateSet oracle;
+                    checked(krinon_stitch::exhaustiveReference(input.view(), windows, view, *reference,
+                        {single.common, score, {single.force_end_extension, {false, false}}}, oracle));
+                    legacy_differences += snapshot(a) != snapshot(b);
+                    a = std::move(oracle);
                     if (snapshot(a) != snapshot(b)) throw std::runtime_error("SE mode="+std::to_string(mode)+" example="+std::to_string(example)+" mask="+std::to_string(mask)+"\n"+snapshot(a)+"\n"+snapshot(b));
                     ++cases;
                 }
@@ -203,6 +259,14 @@ int main() {
                 checked(star_pair->stitchPair(input,windows,view,paired,score,*sp,a));
                 checked(krinon_pair->stitchPair(input,windows,view,paired,score,*kp,b));
                 checkBound(*reference, input.view(), window, score, a);
+                checkBound(*reference, input.view(), window, score, b);
+                verifyTransitions(*reference, input.view(), window,
+                    {paired.common, score, paired.force_end_extension, paired.alignMatesGapMax, paired.protrusion_bases_max});
+                CandidateSet oracle;
+                checked(krinon_stitch::exhaustiveReference(input.view(), windows, view, *reference,
+                    {paired.common, score, paired.force_end_extension, paired.alignMatesGapMax, paired.protrusion_bases_max}, oracle));
+                legacy_differences += snapshot(a) != snapshot(b);
+                a = std::move(oracle);
                 if (snapshot(a)!=snapshot(b)) throw std::runtime_error("PE mode="+std::to_string(mode)+" trial="+std::to_string(trial)+"\n"+snapshot(a)+"\n"+snapshot(b));
                 ++cases;
             }
@@ -233,6 +297,11 @@ int main() {
                     CandidateSet a,b;
                     checked(star_single->stitchSingle(input.mapping, windows, view, config, score, *sw, a));
                     checked(krinon_single->stitchSingle(input.mapping, windows, view, config, score, *kw, b));
+                    CandidateSet oracle;
+                    checked(krinon_stitch::exhaustiveReference(input.mapping.view(), windows, view, *reference,
+                        {config.common, score, {config.force_end_extension, {false, false}}}, oracle));
+                    legacy_differences += snapshot(a) != snapshot(b);
+                    a = std::move(oracle);
                     if (snapshot(a) != snapshot(b))
                         throw std::runtime_error("cell-order convergence/anchor candidate order differs");
                     compareSelection(input.mapping.view(), a, b, options.outFilterMultimapScoreRange);
@@ -295,6 +364,106 @@ int main() {
                 throw std::runtime_error("threshold/capacity/configuration exception changed candidates");
             ++cases;
         }
+        // Exercise the dynamic SE capacity proof against an unpruned oracle.
+        // These windows each have one candidate, below the configured maximum.
+        {
+            struct Capture {
+                std::optional<std::string> previous;
+                std::ostringstream output;
+                std::streambuf* buffer;
+                Capture() {
+                    if (const auto* value = std::getenv("KRINON_STITCH_GRAPH_STATS")) previous = value;
+                    setenv("KRINON_STITCH_GRAPH_STATS", "1", 1);
+                    buffer = std::cerr.rdbuf(output.rdbuf());
+                }
+                ~Capture() {
+                    std::cerr.rdbuf(buffer);
+                    if (previous) setenv("KRINON_STITCH_GRAPH_STATS", previous->c_str(), 1);
+                    else unsetenv("KRINON_STITCH_GRAPH_STATS");
+                }
+                std::uint64_t count(const std::string& name) const {
+                    const auto log = output.str();
+                    const auto start = log.find(" " + name + "=");
+                    if (start == std::string::npos) throw std::runtime_error("missing pruning diagnostic: " + name);
+                    return std::stoull(log.substr(start + name.size() + 2));
+                }
+            };
+            auto options = common;
+            options.alignTranscriptsPerWindowNmax = 3;
+            options.alignTranscriptsPerReadNmax = 10;
+            auto dead = weak; dead.alive = false;
+            auto empty = weak; empty.seeds.clear();
+            const auto check = [&](std::vector<AlignmentWindow> list, StitchCommonConfig config,
+                                   ScoreConfig scoring, std::array<unsigned,4> expected) {
+                for (unsigned i = 0; i < list.size(); ++i) list[i].id = WindowId{i};
+                WindowBatch batch{view.generation, std::move(list), {}};
+                SingleStitchConfig single_config{config, {false, false}};
+                CandidateSet actual, oracle;
+                checked(krinon_stitch::exhaustiveReference(single_read.mapping.view(), batch, view,
+                    *reference, {config, scoring}, oracle));
+                Capture capture;
+                auto workspace = checked(krinon_single->createWorkspace(single_config, scoring, view, limits, {}));
+                checked(krinon_single->stitchSingle(single_read.mapping, batch, view, single_config, scoring,
+                    *workspace, actual));
+                workspace.reset(); // Emit the cumulative diagnostic counters.
+                compareSelection(single_read.mapping.view(), oracle, actual, config.outFilterMultimapScoreRange);
+                const std::array<std::string,4> fields{
+                    "windows", "se_bound_evaluated", "se_bound_skipped", "se_bound_capacity_blocked"};
+                for (unsigned i = 0; i < fields.size(); ++i)
+                    if (capture.count(fields[i]) != expected[i])
+                        throw std::runtime_error("unexpected " + fields[i] + ": " + capture.output.str());
+                ++cases;
+            };
+            check({dead, strong, empty, weak, dead, last}, options, scores, {2,2,1,0});
+            check({strong, weak, weak, last}, options, scores, {3,2,1,1});
+            check({weak, strong, weak, last}, options, scores, {3,2,1,1});
+            auto equal_score = options;
+            equal_score.outFilterMultimapScoreRange = 60 - weak_bound.maximum;
+            check({strong, weak, weak, last}, equal_score, scores, {4,2,0,1});
+            auto capacity = options;
+            capacity.alignTranscriptsPerWindowNmax = 1;
+            capacity.alignTranscriptsPerReadNmax = 3;
+            check({strong, weak, last}, capacity, scores, {2,0,0,1});
+            capacity.alignTranscriptsPerReadNmax = 4;
+            check({strong, weak, last}, capacity, scores, {2,2,1,0});
+            capacity.alignTranscriptsPerReadNmax = 1;
+            check({strong, weak, last}, capacity, scores, {0,0,0,0});
+            auto positive = scores; positive.scoreGap = 1;
+            check({strong, weak, weak, last}, options, positive, {4,0,0,0});
+            positive = scores; positive.scoreGenomicLengthLog2scale = .25;
+            check({strong, weak, weak, last}, options, positive, {4,0,0,0});
+            check({dead, empty}, options, scores, {0,0,0,0});
+
+            // Reuse each workspace across changing window counts and thresholds.
+            // Include tight capacities, score ties, both orientations and windows
+            // rejected by finish(), so actual occupancy differs from the bound.
+            std::mt19937 pruning_random(71203);
+            auto rejected = make_window(0, {seed(0, 100, 1)});
+            auto reverse = weak; reverse.orientation = Orientation::Reverse;
+            const std::array<AlignmentWindow,7> choices{strong, weak, last, dead, empty, rejected, reverse};
+            for (unsigned w : {1u, 3u, 100u}) for (unsigned p : {3u, 10u, 401u}) {
+                auto config = options;
+                config.alignTranscriptsPerWindowNmax = w;
+                config.alignTranscriptsPerReadNmax = p;
+                SingleStitchConfig single_config{config, {false, false}};
+                auto workspace = checked(krinon_single->createWorkspace(single_config, scores, view, limits, {}));
+                for (unsigned repeat = 0; repeat < 60; ++repeat) {
+                    WindowBatch batch{view.generation, {}, {}};
+                    const unsigned count = repeat % 15;
+                    for (unsigned i = 0; i < count; ++i) {
+                        batch.windows.push_back(choices[pruning_random() % choices.size()]);
+                        batch.windows.back().id = WindowId{i};
+                    }
+                    CandidateSet actual, oracle;
+                    checked(krinon_single->stitchSingle(single_read.mapping, batch, view, single_config, scores,
+                        *workspace, actual));
+                    checked(krinon_stitch::exhaustiveReference(single_read.mapping.view(), batch, view,
+                        *reference, {config, scores}, oracle));
+                    compareSelection(single_read.mapping.view(), oracle, actual, config.outFilterMultimapScoreRange);
+                    ++cases;
+                }
+            }
+        }
         auto paired_read = preparePairedFastq("@windows/1", text.substr(100,60), std::string(60,'I'),
             "@windows/2", reverseComplement(text.substr(260,60)), std::string(60,'I'), 0);
         const auto pair = make_window(0, {seed(0,100,60), seed(61,260,60,1)});
@@ -312,6 +481,116 @@ int main() {
                 throw std::runtime_error("paired score pruning lost the per-mate update");
             ++cases;
         }
-        std::cout << cases << " exhaustive and multi-window comparisons agree; score bounds verified\n";
+        {
+            using namespace krinon_stitch;
+            StitchGraph graph;
+            auto w = make_window(0, {seed(0,100,10),seed(0,100,20),seed(10,110,10)});
+            const auto a = graph.seed(initialPath(w,0));
+            const auto b = graph.seed(initialPath(w,1));
+            const auto c = graph.seed(initialPath(w,2));
+            if (graph.exons[a].from != graph.exons[b].from || graph.exons[b].to != graph.exons[c].to ||
+                graph.exons[a].to == graph.exons[c].from)
+                throw std::runtime_error("coordinate nodes did not merge within their bipartite class");
+            w = make_window(0, {seed(2048,1ULL<<60,10),seed(2048,1ULL<<60,10),seed(2049,1ULL<<60,10)});
+            const auto x = graph.seed(initialPath(w,0));
+            const auto y = graph.seed(initialPath(w,1));
+            const auto z = graph.seed(initialPath(w,2));
+            if (graph.exons[x].from != graph.exons[y].from || graph.exons[x].from == graph.exons[z].from ||
+                graph.exons[x].from == graph.exons[a].from)
+                throw std::runtime_error("large-coordinate node fallback aliases different coordinates");
+            ++cases;
+        }
+        {
+            auto options = common;
+            options.alignTranscriptsPerWindowNmax = 10;
+            PairedStitchConfig config{options, {}, 50, 0, false};
+            auto workspace = checked(krinon_pair->createWorkspace(config, scores, view, limits, {}));
+            auto input = preparePairedFastq("@mate-retention/1", std::string(20,'A'), std::string(20,'I'),
+                "@mate-retention/2", std::string(20,'G'), std::string(20,'I'), 0);
+            auto window = make_window(0, {seed(0,2000,20),seed(0,2100,20),
+                seed(21,2040,10,1),seed(21,2140,20,1)});
+            WindowBatch windows{view.generation,{window},{}};
+            CandidateSet actual, expected;
+            checked(krinon_pair->stitchPair(input.mapping, windows, view, config, scores, *workspace, actual));
+            checked(krinon_stitch::exhaustiveReference(input.mapping.view(), windows, view, *reference,
+                {config.common,scores,config.force_end_extension,config.alignMatesGapMax,0}, expected));
+            if (snapshot(actual) != snapshot(expected))
+                throw std::runtime_error("single mate lost when its paired dominator leaves the score range\n" +
+                    snapshot(actual) + "\n" + snapshot(expected));
+            if (expected.candidates.size() != 2 || !expected.candidates[1].single_mate ||
+                expected.candidates[1].genome_start.value != 2000)
+                throw std::runtime_error("single-mate retention fixture did not exercise recovery");
+            ++cases;
+        }
+        {
+            using namespace krinon_stitch;
+            const auto input = prepareSingleFastq("@revived-edge", text.substr(1610,20)+text.substr(1700,20), std::string(40,'I'), 0);
+            const auto window = make_window(0, {seed(0,1610,15), seed(15,1625,5), seed(20,1700,20)});
+            Settings settings{common, score};
+            HistoryPool histories;
+            ExtensionCache extensions;
+            TransitionCache transitions;
+            histories.reset(); extensions.reset(); transitions.reset();
+            TransitionEngine engine(*reference, input.mapping.view(), window, settings, histories, extensions, transitions);
+            PathState result, merged;
+            const auto pair = geometry(window.seeds[1], window.seeds[2]);
+            if (engine.join(initialPath(window,1), 2, pair, result))
+                throw std::runtime_error("short-tail fixture unexpectedly stitched");
+            if (!engine.join(initialPath(window,0), 1, geometry(window.seeds[0],window.seeds[1]), merged) ||
+                !engine.join(merged, 2, pair, result) || result.blocks != 2 || result.counts.mismatches != 0)
+                throw std::runtime_error("context-dependent edge was permanently discarded");
+            verifyTransitions(*reference, input.mapping.view(), window, settings);
+            SingleStitchConfig config{common, {false,false}};
+            auto workspace = checked(krinon_single->createWorkspace(config, score, view, limits, {}));
+            CandidateSet graph, oracle;
+            const WindowBatch windows{view.generation,{window},{}};
+            checked(krinon_single->stitchSingle(input.mapping, windows, view, config, score, *workspace, graph));
+            checked(exhaustiveReference(input.mapping.view(), windows, view, *reference, settings, oracle));
+            if (snapshot(graph) != snapshot(oracle)) throw std::runtime_error("revived edge changed the exact result");
+            ++cases;
+        }
+        // A dense collinear graph has millions of seed subsets but many
+        // equivalent states. Its exact output is a single perfect alignment.
+        {
+            auto options = common;
+            options.alignTranscriptsPerWindowNmax = 100;
+            options.alignSoftClipAtReferenceEnds = true;
+            SingleStitchConfig config{options, {false, false}};
+            auto input = prepareSingleFastq("@dense", text.substr(400,48), std::string(48,'I'), 0);
+            auto dense = make_window(0, {});
+            for (unsigned i = 0; i < 24; ++i) dense.seeds.push_back(seed(2*i, 400+2*i, 2));
+            WindowBatch windows{view.generation, {dense}, {}};
+            auto workspace = checked(krinon_single->createWorkspace(config, scores, view, limits, {}));
+            CandidateSet actual;
+            checked(krinon_single->stitchSingle(input.mapping, windows, view, config, scores, *workspace, actual));
+            if (actual.candidates.size() != 1 || actual.candidates[0].metrics.score != 48 ||
+                actual.candidates[0].metrics.matches != 48 || actual.candidates[0].blocks.size() != 1 ||
+                actual.candidates[0].blocks[0].genome_start.value != 400 || actual.candidates[0].blocks[0].length != 48)
+                throw std::runtime_error("dense exact graph lost the perfect merged exon");
+            ++cases;
+            // Reuse immutable kernels/reference across 32 independent workspaces.
+            // A smaller graph keeps this concurrency check focused on isolation.
+            windows.windows[0].seeds.resize(6);
+            checked(krinon_single->stitchSingle(input.mapping, windows, view, config, scores, *workspace, actual));
+            const auto expected = snapshot(actual);
+            std::array<std::string,32> outputs;
+            std::vector<std::thread> threads;
+            for (unsigned i = 0; i < outputs.size(); ++i) threads.emplace_back([&, i] {
+                try {
+                    auto local = checked(krinon_single->createWorkspace(config, scores, view, limits, {}));
+                    CandidateSet candidate;
+                    for (unsigned reuse = 0; reuse < 4; ++reuse) {
+                        checked(krinon_single->stitchSingle(input.mapping, windows, view, config, scores, *local, candidate));
+                        if (snapshot(candidate) != expected) throw std::runtime_error("workspace reuse/thread mismatch");
+                    }
+                    outputs[i] = snapshot(candidate);
+                } catch (const std::exception& e) { outputs[i] = e.what(); }
+            });
+            for (auto& thread : threads) thread.join();
+            for (const auto& result : outputs) if (result != expected) throw std::runtime_error(result);
+            cases += outputs.size();
+        }
+        std::cout << cases << " exhaustive and multi-window comparisons agree; score bounds verified; "
+                  << legacy_differences << " legacy snapshots changed under the batch/high-score retention policy\n";
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

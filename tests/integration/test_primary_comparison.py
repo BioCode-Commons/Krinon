@@ -60,6 +60,32 @@ class PrimaryComparison(unittest.TestCase):
     def test_missing_group(self):
         self.assertFalse(self.compare("")["primary_equal"])
 
+    def test_full_multiset_ignores_record_order(self):
+        secondary = self.row.replace("read\t0", "read\t256")
+        result = self.compare(secondary + self.row, self.row + secondary)
+        self.assertEqual(result["record_order_different_groups"], 1)
+        self.assertEqual(result["full_multiset_different_groups"], 0)
+
+    def test_full_multiset_ignores_tag_order(self):
+        self.assertEqual(self.compare(self.row.replace("NH:i:1\tHI:i:1", "HI:i:1\tNH:i:1"))["full_multiset_different_groups"], 0)
+
+    def test_full_multiset_keeps_duplicate_multiplicity(self):
+        self.assertEqual(self.compare(self.row + self.row)["full_multiset_different_groups"], 1)
+
+    def test_full_multiset_includes_annotations(self):
+        self.assertEqual(self.compare(self.row.replace("NH:i:1", "NH:i:2"))["full_multiset_different_groups"], 1)
+
+    def test_denominator_and_complete_details(self):
+        import io
+        with tempfile.TemporaryDirectory() as directory:
+            a, b = Path(directory) / "a.sam", Path(directory) / "b.sam"
+            a.write_text(self.row)
+            b.write_text(self.row.replace("AS:i:20", "AS:i:19"))
+            details = io.StringIO()
+            result = module.compare(a, b, input_fragments=1000, differences=details)
+            self.assertEqual(result["full_multiset_difference_rate"], 0.001)
+            self.assertIn("AS:i:19", details.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

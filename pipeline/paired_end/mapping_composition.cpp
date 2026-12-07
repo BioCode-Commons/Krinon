@@ -1,5 +1,10 @@
 #include "mapping_interface.hpp"
 
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
+#include <cstdint>
+#include <iostream>
 #include <utility>
 
 namespace krinon::star2711b {
@@ -8,6 +13,31 @@ namespace {
 Failure mappingError(ErrorKind kind, std::string message,
                      std::optional<FragmentId> fragment = {}) {
     return Failure{kind, Stage::Plan, fragment, 1, std::move(message)};
+}
+
+using Clock = std::chrono::steady_clock;
+
+bool pairedTimingEnabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("KRINON_PE_STAGE_TIMING");
+        return value && value[0] == '1' && value[1] == '\0';
+    }();
+    return enabled;
+}
+
+struct PairedTimingTotals {
+    std::atomic<std::uint64_t> seed_ns{0}, window_ns{0}, stitch_ns{0}, calls{0};
+    ~PairedTimingTotals() {
+        std::cerr << "paired_mapping_stage_seconds seed=" << seed_ns.load() / 1e9
+                  << " window=" << window_ns.load() / 1e9
+                  << " stitch=" << stitch_ns.load() / 1e9
+                  << " seed_calls=" << calls.load() << '\n';
+    }
+};
+
+PairedTimingTotals& pairedTimingTotals() {
+    static PairedTimingTotals totals;
+    return totals;
 }
 
 class PairedMapperWorkspace final : public StageWorkspace {
@@ -19,7 +49,17 @@ public:
         : identity_{"star-2.7.11b-paired-candidate-v1", 1,
                     std::move(semantic_id)},
           seed(std::move(seed)), window(std::move(window)),
-          stitch(std::move(stitch)) {}
+          stitch(std::move(stitch)), timing_enabled(pairedTimingEnabled()) {
+        if (timing_enabled) (void)pairedTimingTotals();
+    }
+    ~PairedMapperWorkspace() override {
+        if (!timing_enabled) return;
+        auto& totals = pairedTimingTotals();
+        totals.seed_ns.fetch_add(stage_ns[0], std::memory_order_relaxed);
+        totals.window_ns.fetch_add(stage_ns[1], std::memory_order_relaxed);
+        totals.stitch_ns.fetch_add(stage_ns[2], std::memory_order_relaxed);
+        totals.calls.fetch_add(calls, std::memory_order_relaxed);
+    }
     const WorkspaceIdentity& identity() const noexcept override { return identity_; }
     void reset() noexcept override {
         seed->reset();
@@ -29,6 +69,18 @@ public:
     std::unique_ptr<StageWorkspace> seed, window, stitch;
     SeedBatch seeds;
     WindowBatch windows;
+    bool timing_enabled = false;
+    std::uint64_t stage_ns[3]{};
+    std::uint64_t calls = 0;
+    template<class Operation>
+    Status timed(unsigned stage, Operation&& operation) {
+        if (!timing_enabled) return operation();
+        const auto started = Clock::now();
+        auto status = operation();
+        stage_ns[stage] += std::chrono::duration_cast<std::chrono::nanoseconds>(
+            Clock::now() - started).count();
+        return status;
+    }
 private:
     WorkspaceIdentity identity_;
 };
@@ -74,8 +126,9 @@ public:
         auto* stages = static_cast<PairedMapperWorkspace*>(&workspace);
         const auto& read = typed.view();
         stages->reset();
+        if (stages->timing_enabled) ++stages->calls;
         auto& seeds = stages->seeds;
-        if (auto status = seed_->find(read, *stages->seed, seeds);
+        if (auto status = stages->timed(0, [&] { return seed_->find(read, *stages->seed, seeds); });
             std::holds_alternative<Failure>(status)) return status;
         if (seeds.markers.normal_early_stop) {
             out = CandidateSet{};
@@ -85,8 +138,8 @@ public:
         }
         auto& windows = stages->windows;
         const auto view = reference_->view();
-        if (auto status = window_->build(read, seeds, view, config_.window,
-                                          *stages->window, windows);
+        if (auto status = stages->timed(1, [&] { return window_->build(
+                read, seeds, view, config_.window, *stages->window, windows); });
             std::holds_alternative<Failure>(status)) return status;
         if (windows.markers.normal_early_stop) {
             out = CandidateSet{};
@@ -94,8 +147,8 @@ public:
             out.markers = windows.markers;
             return std::monostate{};
         }
-        return stitch_->stitchPair(typed, windows, view, config_.stitch,
-                                   config_.score, *stages->stitch, out);
+        return stages->timed(2, [&] { return stitch_->stitchPair(
+            typed, windows, view, config_.stitch, config_.score, *stages->stitch, out); });
     }
 private:
     ReferenceLease reference_;

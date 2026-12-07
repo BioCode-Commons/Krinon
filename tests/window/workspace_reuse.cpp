@@ -25,13 +25,15 @@ struct Source final : ISeedOccurrenceSource {
     OccurrenceSourceIdentity id{{1}, {0, 0}, {1}, "test",
         {SeedContract::Star2711bEquivalent, HitOrder::Star2711b, true, true, true, 1, "test"}};
     std::vector<SeedHit> hits;
+    std::vector<std::vector<SeedHit>> sets;
     bool fail = false;
     const OccurrenceSourceIdentity& identity() const noexcept override { return id; }
     Result<std::unique_ptr<ISeedHitCursor>> open(OccurrenceHandle) const override {
         throw std::logic_error("visitor expected");
     }
-    Status visit(OccurrenceHandle, const std::function<bool(const SeedHitView&)>& fn) const override {
-        for (const auto& hit : hits) {
+    Status visit(OccurrenceHandle handle, const std::function<bool(const SeedHitView&)>& fn) const override {
+        const auto& selected = sets.empty() ? hits : sets.at(handle.set.value);
+        for (const auto& hit : selected) {
             if (!fn({hit.chromosome, hit.orientation, hit.visit_ordinal, hit.blocks})) break;
             if (fail) return Failure{ErrorKind::Input, Stage::Window, {}, 1, "injected failure"};
         }
@@ -107,8 +109,9 @@ int main() {
         std::mt19937 random(31);
         // Include capacity rollback, seed capacity early stop, both strands,
         // chromosome boundaries, merges and overlapping flanks.
+        for (const auto distance : {0U, 1U, 9U, 65U, 130U})
         for (const auto capacity : {2U, 100U}) {
-            WindowConfig config{50, 1, 0, 512, 9, 4, 4, 10, capacity, 0, 0};
+            WindowConfig config{50, 1, 0, 512, distance, 4, 4, 10, capacity, 0, 0};
             auto reused = checked(builder->createWorkspace(config, reference->view(), {}, {}));
             auto alternative_work = checked(alternative->createWorkspace(config, reference->view(), {}, {}));
             WindowBatch alternative_result;
@@ -125,8 +128,9 @@ int main() {
                 source->fail = iteration%11 == 0;
                 WindowBatch unused;
                 builder->build(read, seeds, reference->view(), config, *reused, unused);
+                alternative->build(read, seeds, reference->view(), config, *alternative_work, alternative_result);
                 source->fail = false;
-                if (iteration%3 == 0) { reused->reset(); reused->reset(); }
+                if (iteration%3 == 0) { reused->reset(); reused->reset(); alternative_work->reset(); alternative_work->reset(); }
                 seeds.markers.normal_early_stop = iteration%7 == 0;
                 auto fresh = checked(builder->createWorkspace(config, reference->view(), {}, {}));
                 WindowBatch expected;
@@ -166,6 +170,61 @@ int main() {
         replacement({{25,125,10},{20,220,5},{20,320,5},{20,120,12}},
                     {{20,220,5},{20,320,5},{20,120,12}});
         checkKrinonOverlap(*alternative, *builder, *reference, read, seeds, *source);
+        // Anchor pass stops at the acceptor, but distribution must still see
+        // the later hit that falls into the already-created donor window.
+        {
+            source->hits = {
+                {{0},Orientation::Forward,0,{
+                    {{0},{32},10,MateId::First,JunctionId{1}},
+                    {{10},{256},10,MateId::First,JunctionId{1}}}},
+                {{0},Orientation::Forward,1,{
+                    {{20},{34},15,MateId::First,{}}}}
+            };
+            seeds.markers={};
+            WindowConfig split{50,4,0,64,0,0,50,10,2,0,0};
+            auto work=checked(alternative->createWorkspace(split,reference->view(),{},{}));
+            auto base=checked(builder->createWorkspace(split,reference->view(),{},{}));
+            WindowBatch actual,expected;
+            checked(builder->build(read,seeds,reference->view(),split,*base,expected));
+            checked(alternative->build(read,seeds,reference->view(),split,*work,actual));
+            if(snapshot(actual)!=snapshot(expected) || actual.windows.size()!=1 || actual.windows[0].seeds.size()!=2)
+                throw std::runtime_error("partial anchor stream lost a later donor-window hit");
+        }
+        // Dense windows: ties, multiple diagonals, junctions, mixed multiplicity,
+        // pruning, and repeatedly shrinking/growing the number of windows.
+        for (const auto seed_cap : {1U, 4U, 16U, 50U}) {
+            WindowConfig dense{50, 4, 0, 64, 9, 4, seed_cap, 10, 100, 0, 0};
+            auto work = checked(alternative->createWorkspace(dense, reference->view(), {}, {}));
+            WindowBatch actual;
+            for (unsigned iteration=0; iteration<600; ++iteration) {
+                source->sets.clear(); seeds.seeds.clear(); seeds.markers={};
+                const auto count=1+random()%60;
+                for (unsigned i=0; i<count; ++i) {
+                    source->sets.emplace_back();
+                    const auto mult=(i%3==0 ? 51U : 1U);
+                    seeds.seeds.push_back({{{0},{20}},MateId::First,{mult,CountPrecision::Exact},{{1},{i}}});
+                    for (unsigned j=0,n=random()%5; j<n; ++j) {
+                        const auto r=random()%75, len=1+random()%25;
+                        const auto g=r+100+(random()%4)*20;
+                        const auto mate=MateId(random()%2);
+                        std::optional<JunctionId> sj;
+                        if (random()%4==0) sj=JunctionId{random()%3};
+                        source->sets.back().push_back({{0},Orientation(random()%2),j,
+                            {{{r},{g},len,mate,sj}}});
+                        if (random()%5==0) source->sets.back().back().blocks.push_back(
+                            {{r+len},{g+80},5,mate,sj});
+                    }
+                }
+                read.budget.legacy_Lread=110;
+                auto fresh=checked(builder->createWorkspace(dense,reference->view(),{},{}));
+                WindowBatch expected;
+                checked(builder->build(read,seeds,reference->view(),dense,*fresh,expected));
+                checked(alternative->build(read,seeds,reference->view(),dense,*work,actual));
+                if(snapshot(actual)!=snapshot(expected))
+                    throw std::runtime_error("dense window mismatch cap="+std::to_string(seed_cap)+" iteration="+std::to_string(iteration));
+            }
+        }
+
         return 0;
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

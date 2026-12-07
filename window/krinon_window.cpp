@@ -12,8 +12,10 @@ constexpr std::uint16_t vacant = std::numeric_limits<std::uint16_t>::max();
 class WindowWorkspace final : public StageWorkspace {
 public:
     WindowWorkspace(const ReferenceView& reference, WindowConfig config)
-        : config(config), identity_{"krinon-window-v1", 1, std::string(reference.semantic_id)} {
+        : config(config), identity_{"krinon-window-v1", 2, std::string(reference.semantic_id)} {
         for (auto& bins : owners) bins.assign(config.winBinN, vacant);
+        spare_seeds.resize(config.alignWindowsPerReadNmax);
+        for (auto& touched : changed) touched.reserve(256);
         chromosome.resize(config.winBinN);
         const auto& entries = reference.metadata->chromosomes;
         std::size_t current = 0;
@@ -78,7 +80,10 @@ public:
         }
         // The last configured slot is an algorithmic stop, not an emitted window.
         if (used + 1 >= config.alignWindowsPerReadNmax) return false;
-        if (used == windows.size()) windows.emplace_back();
+        if (used == windows.size()) {
+            windows.emplace_back();
+            windows.back().seeds.swap(spare_seeds[used]);
+        }
         auto& window = windows[used];
         window.seeds.clear();
         window.id = WindowId{used};
@@ -149,6 +154,21 @@ public:
         }
         return true;
     }
+    // These buffers retain capacity across reads; ranges index only this read.
+    struct CachedBlock { SeedHitBlock block; Orientation orientation; };
+    // A stopped anchor stream is only a prefix and must not replace distribution.
+    struct CachedRange { std::size_t first, end; bool complete; };
+    std::vector<CachedBlock> cached_blocks;
+    std::vector<CachedRange> cached_ranges;
+    void shrink(std::vector<AlignmentWindow>& windows, std::size_t used) {
+        for (auto i = used; i < windows.size(); ++i) {
+            // Keep the larger allocation if callers alternate output batches.
+            if (i < spare_seeds.size() && spare_seeds[i].capacity() < windows[i].seeds.capacity())
+                spare_seeds[i].swap(windows[i].seeds);
+        }
+        windows.resize(used);
+    }
+    std::vector<std::vector<WindowSeed>> spare_seeds;
     WindowConfig config;
     std::array<std::vector<std::uint16_t>, 2> owners;
     std::array<std::vector<std::uint64_t>, 2> changed;
@@ -177,25 +197,47 @@ public:
         scratch.reset();
         out.generation = reference.generation;
         out.markers = seeds.markers;
-        if (seeds.markers.normal_early_stop) { out.windows.clear(); return std::monostate{}; }
+        if (seeds.markers.normal_early_stop) { scratch.shrink(out.windows, 0); return std::monostate{}; }
         std::size_t used = 0;
+        scratch.cached_blocks.clear();
+        scratch.cached_ranges.clear();
         for (const auto& seed : seeds.seeds) {
             if (seed.multiplicity.value > scratch.config.winAnchorMultimapNmax) continue;
-            auto status = seeds.occurrences->visitAnchors(seed.occurrences,
-                [&](GenomeOffset position, Orientation strand) { return scratch.anchor(position.value, strand, out.windows, used); });
-            if (std::holds_alternative<Failure>(status)) return status;
-        }
-        out.windows.resize(used);
-        for (auto& window : out.windows) if (window.alive) scratch.flank(window);
-        for (const auto& seed : seeds.seeds) {
+            const auto first = scratch.cached_blocks.size();
+            bool complete = true;
             auto status = seeds.occurrences->visitBlocks(seed.occurrences,
                 [&](const SeedHitBlock& block, Orientation strand) {
-                    const auto keep = scratch.distribute(block, strand, seed, read.budget.legacy_Lread, out.windows);
-                    if (!keep) { out.markers.legacy_map_marker = 999905; out.markers.normal_early_stop = true; }
-                    return keep;
+                    scratch.cached_blocks.push_back({block, strand});
+                    complete = scratch.anchor(block.genome_start.value, strand, out.windows, used);
+                    return complete;
                 });
             if (std::holds_alternative<Failure>(status)) return status;
-            if (out.markers.normal_early_stop) { out.windows.clear(); break; }
+            scratch.cached_ranges.push_back({first, scratch.cached_blocks.size(), complete});
+        }
+        scratch.shrink(out.windows, used);
+        for (auto& window : out.windows) if (window.alive) scratch.flank(window);
+        std::size_t range_index = 0;
+        for (const auto& seed : seeds.seeds) {
+            const auto distribute = [&](const SeedHitBlock& block, Orientation strand) {
+                const auto keep = scratch.distribute(block, strand, seed, read.budget.legacy_Lread, out.windows);
+                if (!keep) { out.markers.legacy_map_marker = 999905; out.markers.normal_early_stop = true; }
+                return keep;
+            };
+            const WindowWorkspace::CachedRange* cached = nullptr;
+            if (seed.multiplicity.value <= scratch.config.winAnchorMultimapNmax)
+                cached = &scratch.cached_ranges[range_index++];
+            if (cached && cached->complete) {
+                for (auto i = cached->first; i < cached->end; ++i) {
+                    const auto& hit = scratch.cached_blocks[i];
+                    if (!distribute(hit.block, hit.orientation)) break;
+                }
+            } else {
+                // An anchor-capacity stop cached only a prefix. Replay the full
+                // original block stream so the distribution pass is unchanged.
+                auto status = seeds.occurrences->visitBlocks(seed.occurrences, distribute);
+                if (std::holds_alternative<Failure>(status)) return status;
+            }
+            if (out.markers.normal_early_stop) { scratch.shrink(out.windows, 0); break; }
         }
         return std::monostate{};
     }

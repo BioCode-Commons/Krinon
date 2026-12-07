@@ -74,7 +74,7 @@ GTF 加载、注释模型、注释表及 SJDB 准备。
 | [index/native_index.hpp](index/native_index.hpp) | 保留的 STAR 原生 SA、前缀表、合成序列布局约定；产品索引使用 SuffixArrayIndex。 |
 | [index/mapped_index_file.hpp](index/mapped_index_file.hpp) | 预载只读索引映射及共享所有权，供核心 SA 与 Krinon 辅助索引表复用。 |
 | [index/packed_suffix_array.cpp](index/packed_suffix_array.cpp) | 压缩构造、带可读尾部的映射视图、共享所有权及按 STAR 方式直接读写 packed entries。 |
-| [index/packed_suffix_array.hpp](index/packed_suffix_array.hpp) | SA/SAi 低位优先压缩访问；支持拥有型或只读映射存储，并明确生命周期。 |
+| [index/packed_suffix_array.hpp](index/packed_suffix_array.hpp) | SA/SAi 低位优先压缩访问，33 bit 连续 reader 与区间起点预取；支持拥有型或只读映射存储。 |
 | [index/physical_sequence.cpp](index/physical_sequence.cpp) | 后缀排序用的物理参考序列（实现）。 |
 | [index/physical_sequence.hpp](index/physical_sequence.hpp) | 后缀排序用的物理参考序列（接口与类型声明）。 |
 | [index/sais.cpp](index/sais.cpp) | SA-IS 后缀数组构建（实现）。 |
@@ -317,7 +317,7 @@ FASTQ 传输、类型化批次、read 几何及编码。
 | [tests/fixtures/star_rank_probe.gtf](tests/fixtures/star_rank_probe.gtf) | 后缀秩测试用的小型 FASTA 与 GTF 数据。 |
 | [tests/fixtures/unmapped_read.fastq](tests/fixtures/unmapped_read.fastq) | 预期无法比对的 FASTQ 测试数据。 |
 | [tests/index/genome_generate_smoke.cpp](tests/index/genome_generate_smoke.cpp) | 检查参考与索引生成及重载。 |
-| [tests/index/packed_suffix_array.cpp](tests/index/packed_suffix_array.cpp) | 压缩位模式、覆盖写入、映射所有权/只读性，以及每个 SIMD lane/尾项的边界测试。 |
+| [tests/index/packed_suffix_array.cpp](tests/index/packed_suffix_array.cpp) | 压缩位模式、覆盖写入、映射所有权，以及连续 reader 的各起点、短尾部与非零 guard 测试。 |
 | [tests/index/sais_correctness.cpp](tests/index/sais_correctness.cpp) | 用参考排序器检查 SA-IS 输出。 |
 | [tests/index/star_rank.cpp](tests/index/star_rank.cpp) | 用独立的终止字符串排序检查长重复片段及有限长度比较的秩。 |
 | [tests/integration/star_cli.py](tests/integration/star_cli.py) | 实际构建索引并测试 SE/PE 命令行、默认值、输出前缀和旧入口一致性；可选 STAR 对照。 |
@@ -401,7 +401,7 @@ FASTQ 传输、类型化批次、read 几何及编码。
 | [index/krinon_extension.hpp](index/krinon_extension.hpp) | 压缩前缀、尾部采样和 LCP 扩展接口。 |
 | [index/krinon_extension.cpp](index/krinon_extension.cpp) | 构建和持久化独立 Krinon 搜索扩展。 |
 | [seed_search/sa_delivery.hpp](seed_search/sa_delivery.hpp) | 原生后缀种子记录及共用交付接口。 |
-| [seed_search/sa_delivery.cpp](seed_search/sa_delivery.cpp) | 共用 occurrence 投影、独占 source 复用和 cursor 快照生命周期。 |
+| [seed_search/sa_delivery.cpp](seed_search/sa_delivery.cpp) | 共用 occurrence 投影、独占 source 复用和 cursor 快照生命周期；连续 SA 读取与下一原生区间预取。 |
 | [seed_search/krinon_search.hpp](seed_search/krinon_search.hpp) | 独立 Krinon 查询和 finder 绑定接口。 |
 | [seed_search/krinon_search.cpp](seed_search/krinon_search.cpp) | 采样区间查询、精确 LCP 边界和有序种子调度。 |
 | [window/krinon_window.hpp](window/krinon_window.hpp) | 可替换窗口实现工厂。 |
@@ -417,9 +417,15 @@ FASTQ 传输、类型化批次、read 几何及编码。
 | [docs/KRINON_DP_DESIGN.zh-CN.md](docs/KRINON_DP_DESIGN.zh-CN.md) | DP 具体设计和用户确认记录。 |
 | [docs/KRINON_PORT_STATUS.zh-CN.md](docs/KRINON_PORT_STATUS.zh-CN.md) | 移植能力、复现命令和未完成工作。 |
 | [stitching/krinon_stitch.hpp](stitching/krinon_stitch.hpp) | 独立单双端 DP 工厂接口。 |
-| [stitching/krinon_state.hpp](stitching/krinon_state.hpp) | 模块私有 DP 状态、共享历史和精确缓存。 |
-| [stitching/krinon_transition.cpp](stitching/krinon_transition.cpp) | 独立重写的区段转移、剪接评分及端延伸。 |
+| [stitching/krinon_state.hpp](stitching/krinon_state.hpp) | 模块私有 seed 端口图、完整路径标签、共享历史和成功转移缓存。 |
+| [stitching/krinon_transition.cpp](stitching/krinon_transition.cpp) | 上下文转移检查、成功图边、剪接评分及端延伸。 |
 | [stitching/krinon_bound.cpp](stitching/krinon_bound.cpp) | Krinon DP 前的保守窗口得分上界：放宽的两端延伸、read 跨度与 SJ 奖励。 |
-| [stitching/krinon_stitch.cpp](stitching/krinon_stitch.cpp) | 最优状态与必要备选、按序回溯和候选保留。 |
-| [tests/stitching/krinon_dp.cpp](tests/stitching/krinon_dp.cpp) | 覆盖预算、同分、gap、双端和参考边界的小窗口穷举对拍。 |
+| [stitching/krinon_stitch.cpp](stitching/krinon_stitch.cpp) | 精确多标签 DAG 搜索、完整路径终检和考虑分数的候选保留。 |
+| [tests/stitching/krinon_dp.cpp](tests/stitching/krinon_dp.cpp) | 图搜索穷举对照、上下文合并、mate 候选保留及工作区隔离测试。 |
+| [tests/stitching/se_workspace.cpp](tests/stitching/se_workspace.cpp) | 验证 SE 内部工作区复用时零堆分配，以及容量不足时显式报错。 |
 | [tools/trace/mapping_stage_profile.cpp](tools/trace/mapping_stage_profile.cpp) | 复用并行调度的单双端阶段及初始化计时、各 workspace 工作量与最慢 read/pair stitching 记录。 |
+| [tests/stitching/transition_oracle.hpp](tests/stitching/transition_oracle.hpp) | 独立 STAR 转移及无 indel 评分 oracle；图拓扑和分数账本检查。 |
+| [tools/benchmark/compare_sam_fragments.cpp](tools/benchmark/compare_sam_fragments.cpp) | 逐片段全字段 SAM 多重集精确比较；序号索引和 FASTQ 身份验证/提取。 |
+| [tools/benchmark/explain_stitch_diff.py](tools/benchmark/explain_stitch_diff.py) | SAM 差异片段的得分/覆盖见证及无 indel 消融归因。 |
+| [tests/integration/test_fragment_comparison.py](tests/integration/test_fragment_comparison.py) | 片段比较、重复次数及 FASTQ 身份回归测试。 |
+| [tests/integration/test_stitch_explanations.py](tests/integration/test_stitch_explanations.py) | 候选保留归因及精确消融回放检查。 |

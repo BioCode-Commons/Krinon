@@ -289,6 +289,9 @@ if(BUILD_TESTING)
     add_executable(krinon_dp_test tests/stitching/krinon_dp.cpp)
     target_link_libraries(krinon_dp_test PRIVATE krinon_stitching krinon_input krinon_selection)
     add_test(NAME krinon_dp COMMAND krinon_dp_test)
+    add_executable(se_stitch_workspace_test tests/stitching/se_workspace.cpp)
+    target_link_libraries(se_stitch_workspace_test PRIVATE krinon_stitching krinon_input)
+    add_test(NAME se_stitch_workspace COMMAND se_stitch_workspace_test)
 endif()
 
 if(BUILD_TESTING)
@@ -298,4 +301,15 @@ if(BUILD_TESTING)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/star_rank_probe.gtf
             ${KRINON_SEED_K} --seeds-only)
     endforeach()
+endif()
+
+if(BUILD_TESTING)
+    add_test(NAME fragment_comparison COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/test_fragment_comparison.py
+        $<TARGET_FILE:compare-sam-fragments>)
+endif()
+
+if(BUILD_TESTING)
+    add_test(NAME stitch_difference_explanations COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/test_stitch_explanations.py)
 endif()

@@ -4,6 +4,11 @@
 #include <algorithm>
 #include <cmath>
 #include <numeric>
+#include <chrono>
+#include <cstdlib>
+#include <iostream>
+#include <syncstream>
+#include <unordered_map>
 
 namespace krinon::star2711b {
 namespace krinon_stitch {
@@ -19,6 +24,8 @@ struct FinishedPath {
     unsigned motif_strand = 0;
     int mate = -1;
     bool spliced = false;
+    std::vector<std::uint32_t> seeds; // legacy paired/oracle witness only
+    std::uint64_t witness = absent;
 };
 
 bool finish(const PathState& path, TransitionEngine& engine, FinishedPath& result) {
@@ -150,177 +157,432 @@ std::uint64_t overlap(const FinishedPath& a, const FinishedPath& b) {
     return total;
 }
 
+// The legacy include-before-exclude traversal puts a longer common-prefix
+// chain first. Retain this order without materializing the recursion tree.
+bool legacyBefore(const std::vector<std::uint32_t>& a, const std::vector<std::uint32_t>& b) {
+    const auto count = std::min(a.size(), b.size());
+    for (std::size_t i = 0; i < count; ++i)
+        if (a[i] != b[i]) return a[i] < b[i];
+    return a.size() > b.size();
+}
+
 class WindowResults {
 public:
+    using Order = bool (*)(void*, std::uint64_t, std::uint64_t);
+    void preallocate(std::size_t count, void* context, Order order) {
+        storage.freeze(count); order_context = context; witness_before = order;
+    }
+    bool before(const FinishedPath& a, const FinishedPath& b) const {
+        return witness_before ? witness_before(order_context, a.witness, b.witness) : legacyBefore(a.seeds, b.seeds);
+    }
     void reset(std::size_t capacity) {
         maximum = capacity;
-        count = 0;
-        storage.resize(capacity + 1);
-        ordered.resize(capacity + 1);
-        std::iota(ordered.begin(), ordered.end(), 0);
+        storage.clear();
+        best = std::numeric_limits<Score>::min();
     }
-    void retain(const FinishedPath& candidate, Score range, std::array<Score, 2>& mate_scores) {
+    void retain(FinishedPath candidate, Score range, std::array<Score, 2>& mate_scores) {
+        best = std::max(best, candidate.score);
         if (candidate.mate >= 0) mate_scores[candidate.mate] = std::max(mate_scores[candidate.mate], candidate.score);
-        const auto best = count ? storage[ordered[0]].score : 0;
-        if (candidate.score + range < best &&
-            !(candidate.mate >= 0 && candidate.score + range >= mate_scores[candidate.mate])) return;
-        std::size_t position = 0;
-        while (position < count) {
-            const auto& old = storage[ordered[position]];
+        const auto eligible = [&](const FinishedPath& path) {
+            return std::int64_t(path.score) + range >= best ||
+                (path.mate >= 0 && std::int64_t(path.score) + range >= mate_scores[path.mate]);
+        };
+        std::erase_if(storage, [&](const auto& old) { return !eligible(old); });
+        if (!eligible(candidate)) return;
+        for (const auto& old : storage) {
+            // Different mate classes have different eligibility thresholds.
+            // A paired dominator can leave the final score range while its
+            // single-mate subset remains eligible. Defer that comparison.
+            if (old.mate != candidate.mate) continue;
             const auto shared = overlap(candidate, old);
-            if (candidate.mapped == shared && candidate.score < old.score) return;
-            if (old.mapped != shared) { ++position; continue; }
-            const auto free = ordered[position];
-            std::move(ordered.begin() + position + 1, ordered.begin() + count, ordered.begin() + position);
-            ordered[--count] = free;
+            if (candidate.mapped != shared) continue;
+            if (old.score > candidate.score ||
+                (old.score == candidate.score && (old.mapped > candidate.mapped ||
+                 !before(old, candidate)))) return;
         }
-        position = 0;
-        while (position < count) {
-            const auto& old = storage[ordered[position]];
-            if (candidate.score > old.score ||
-                (candidate.score == old.score && candidate.genome_length < old.genome_length)) break;
-            ++position;
-        }
-        const auto slot = ordered[count];
-        std::move_backward(ordered.begin() + position, ordered.begin() + count, ordered.begin() + count + 1);
-        ordered[position] = slot;
-        storage[slot] = candidate;
-        count += count < maximum;
+        std::erase_if(storage, [&](const auto& old) {
+            return old.mate == candidate.mate && old.score <= candidate.score &&
+                overlap(candidate, old) == old.mapped;
+        });
+        storage.push_back(std::move(candidate));
     }
-    const FinishedPath& operator[](std::size_t position) const { return storage[ordered[position]]; }
-    std::size_t size() const { return count; }
+    void complete() {
+        if (!storage.empty() && std::any_of(storage.begin(), storage.end(),
+                [&](const auto& c) { return c.mate != storage.front().mate; })) {
+            // Scores and per-mate thresholds are now final. Mark before
+            // compacting so vector moves cannot invalidate coverage witnesses.
+            std::vector<bool> dominated(storage.size(), false);
+            for (std::size_t i = 0; i < storage.size(); ++i) {
+                const auto& candidate = storage[i];
+                for (std::size_t j = 0; j < storage.size() && !dominated[i]; ++j) {
+                    const auto& other = storage[j];
+                    if (other.mate == candidate.mate || other.score < candidate.score ||
+                        overlap(candidate, other) != candidate.mapped) continue;
+                    dominated[i] = other.score > candidate.score || other.mapped > candidate.mapped ||
+                        before(candidate, other);
+                }
+            }
+            std::size_t i = 0;
+            std::erase_if(storage, [&](const auto&) { return dominated[i++]; });
+        }
+        std::sort(storage.begin(), storage.end(), [this](const auto& a, const auto& b) {
+            if (a.score != b.score) return a.score > b.score;
+            if (a.genome_length != b.genome_length) return a.genome_length < b.genome_length;
+            return before(a, b);
+        });
+        if (storage.size() > maximum) storage.resize(maximum);
+    }
+    // Independent batch policy for the small-window oracle: no incremental
+    // retention, capacity pruning, graph or state merging.
+    void reference(std::vector<FinishedPath> all, Score range, std::array<Score, 2>& mate_scores) {
+        for (const auto& c : all) {
+            best = std::max(best, c.score);
+            if (c.mate >= 0) mate_scores[c.mate] = std::max(mate_scores[c.mate], c.score);
+        }
+        std::erase_if(all, [&](const auto& c) {
+            return std::int64_t(c.score) + range < best &&
+                !(c.mate >= 0 && std::int64_t(c.score) + range >= mate_scores[c.mate]);
+        });
+        for (std::size_t i = 0; i < all.size(); ++i) {
+            bool dominated = false;
+            for (std::size_t j = 0; j < all.size() && !dominated; ++j) {
+                if (i == j || all[j].score < all[i].score || overlap(all[i], all[j]) != all[i].mapped) continue;
+                dominated = all[j].score > all[i].score || all[j].mapped > all[i].mapped ||
+                    legacyBefore(all[i].seeds, all[j].seeds);
+            }
+            if (!dominated) storage.push_back(all[i]);
+        }
+        complete();
+    }
+    const FinishedPath& operator[](std::size_t position) const { return storage[position]; }
+    std::size_t size() const { return storage.size(); }
 private:
-    std::size_t count = 0, maximum = 0;
-    std::vector<FinishedPath> storage;
-    std::vector<std::size_t> ordered;
+    std::size_t maximum = 0;
+    Score best = 0;
+    WorkVector<FinishedPath> storage;
+    void* order_context = nullptr;
+    Order witness_before = nullptr;
 };
 
-class DpWorkspace final : public StageWorkspace {
+class GraphWorkspace final : public StageWorkspace {
 public:
-    DpWorkspace(std::string reference, Settings settings, std::string backend)
-        : settings(std::move(settings)), identity_{std::move(backend), 1, std::move(reference)} {
+    GraphWorkspace(std::string reference, Settings settings, std::string backend, bool sparse_single = false)
+        : settings(std::move(settings)), sparse_single(sparse_single), identity_{std::move(backend), 2, std::move(reference)} {
         bound_applicable = scoreBoundApplicable(this->settings.score);
         positive_sj_bonus = std::max(0, this->settings.score.sjdbScore);
         const auto& common = this->settings.common;
         bound_window_limit = common.alignTranscriptsPerWindowNmax && common.alignTranscriptsPerReadNmax ?
             (common.alignTranscriptsPerReadNmax - 1) / common.alignTranscriptsPerWindowNmax : 0;
+        const auto* diagnostic = std::getenv("KRINON_STITCH_GRAPH_STATS");
+        diagnostics = diagnostic && std::string_view(diagnostic) == "1";
+    }
+    ~GraphWorkspace() override {
+        if (diagnostics) std::osyncstream(std::cerr) << "stitch_graph windows=" << windows_seen
+            << " se_bound_evaluated=" << se_bound_evaluated
+            << " se_bound_skipped=" << se_bound_skipped
+            << " se_bound_capacity_blocked=" << se_bound_capacity_blocked
+            << " pairs=" << pairs_seen << " successful_edges=" << edges_seen
+            << " expanded=" << expanded << " merged=" << merged << " finals=" << finals
+            << " rejected_finals=" << rejected_finals << " peak_labels=" << peak_labels
+            << " peak_edges=" << peak_edges << " build_ns=" << build_ns
+            << " search_ns=" << search_ns - finish_ns << " finish_ns=" << finish_ns
+            << " transition_cache_hits=" << transitions.hits << " transition_cache_misses=" << transitions.misses
+            << " same_end_reuses=" << same_end_reuses
+            << " normal_edge_reuses=" << normal_edge_reuses
+            << " exception_requests=" << exception_requests << " exception_checks=" << exception_checks
+            << " exception_cache_hits=" << exception_cache_hits << " exception_ns=" << exception_ns
+            << " normal_budget_rejections=" << normal_budget_rejections
+            << " extension_cache_hits=" << extensions.hits << " extension_cache_misses=" << extensions.misses << '\n';
     }
     const WorkspaceIdentity& identity() const noexcept override { return identity_; }
     void reset() noexcept override {}
+    void recordSingleWindowBound(bool skipped) noexcept {
+        if (!diagnostics) return;
+        ++se_bound_evaluated;
+        se_bound_skipped += skipped;
+    }
+    void recordSingleWindowCapacityBlock() noexcept {
+        if (diagnostics) ++se_bound_capacity_blocked;
+    }
     void solve(TransitionEngine& engine) {
+        using Clock = std::chrono::steady_clock;
+        const auto started = diagnostics ? Clock::now() : Clock::time_point{};
         const auto& seeds = engine.window.seeds;
         const auto count = seeds.size();
-        histories.reset();
-        extensions.reset();
-        transitions.reset();
-        const auto initial = [&](std::uint32_t i) {
-            const auto& seed = seeds[i];
-            PathState path;
-            path.last = {seed.read_start.value, seed.genome_start.value, seed.length,
-                         seed.sjdb.encoded(), static_cast<unsigned>(seed.mate), {}};
-            path.first_read = path.last.read;
-            path.first_genome = path.last.genome;
-            path.read_end = path.last.read + path.last.length - 1;
-            path.genome_end = path.last.genome + path.last.length - 1;
-            path.first_seed = path.last_seed = i;
-            path.blocks = 1;
-            path.score = static_cast<Score>(seed.length);
-            path.counts.matches = seed.length;
-            path.counts.unique = seed.repeat_count == 1;
-            path.counts.anchors = seed.anchor || engine.window.last_anchor == i;
-            return path;
-        };
-        const auto emit = [&](const PathState& path) {
-            const auto anchor = engine.window.last_anchor;
-            if (anchor && *anchor > path.last_seed && path.counts.anchors == 0) return;
-            FinishedPath finished;
-            if (finish(path, engine, finished)) results.retain(finished,
-                settings.common.outFilterMultimapScoreRange, mate_scores);
-        };
+        histories.reset(); extensions.reset(); transitions.reset(); graph.reset();
+        states.clear(); intern.clear(); pairs.clear();
+        if (sparse_single) {
+            end_heads.assign(count, absent); end_tails.assign(count, absent);
+            ++label_generation;
+        } else {
+            at_end.resize(count);
+            for (auto& bucket : at_end) bucket.clear();
+        }
+        initial.clear(); initial.reserve(count);
+        initial_edges.clear(); initial_edges.reserve(count);
+        if (sparse_single) {
+            success_edges.clear(); deferred_pairs.clear(); exceptional_edges.clear();
+            success_begin.resize(count + 1); deferred_begin.resize(count + 1);
+            previous_same_end.assign(count, absent);
+        } else relations.resize(count * count);
         results.reset(settings.common.alignTranscriptsPerWindowNmax);
-        // The one- and two-seed DP grids have no competing predecessor states.
-        if (count <= 2) {
-            const auto first = initial(0);
-            if (count == 2) {
-                PathState combined;
-                if (engine.join(first, 1, geometry(seeds[0], seeds[1]), combined)) emit(combined);
-            }
-            emit(first);
-            if (count == 2 && engine.window.last_anchor != 0) emit(initial(1));
-            return;
-        }
-        states.clear(); roots.clear();
-        cells.assign(count * count, {});
-        relations.resize(count * count);
-        for (std::size_t first = 0; first < count; ++first)
-            for (std::size_t last = first + 1; last < count; ++last)
-                relations[first * count + last] = geometry(seeds[first], seeds[last]);
-        const auto record = [&](Cell& cell, const PathState& path, std::uint64_t parent) {
-            const auto id = std::uint64_t(states.size());
-            states.push_back({path});
-            if (cell.best == absent || path.score > states[cell.best].path.score) cell.best = id;
-            if (parent != absent) {
-                auto& previous = states[parent];
-                if (previous.last_child == absent) previous.first_child = id;
-                else states[previous.last_child].next_sibling = id;
-                previous.last_child = id;
-            }
-            return id;
-        };
+        ++windows_seen;
         for (std::uint32_t i = 0; i < count; ++i) {
-            auto& cell = cells[i * count + i];
-            cell.begin = states.size();
-            roots.push_back(record(cell, initial(i), absent));
-            cell.end = states.size();
-            if (engine.window.last_anchor == i) break;
+            initial.push_back(initialPath(engine.window, i));
+            initial_edges.push_back(graph.seed(initial.back()));
         }
-        // Finish each start/end cell in increasing span order. Its predecessor
-        // cells are complete, so all alternatives occupy one contiguous range.
-        // Each successful path gets its own node; there is no state lookup.
-        const auto anchor = engine.window.last_anchor;
-        for (std::size_t span = 1; span < count; ++span) {
-            for (std::size_t first = 0; first < roots.size() && first + span < count; ++first) {
-                const auto last = first + span;
-                auto& cell = cells[first * count + last];
-                cell.begin = states.size();
-                for (std::size_t previous = first; previous < last; ++previous) {
-                    const auto& source = cells[first * count + previous];
-                    if (source.best == absent) continue;
-                    const auto connect = [&](std::uint64_t id) {
-                        const auto& path = states[id].path;
-                        if (anchor && last > *anchor && path.counts.anchors == 0) return;
-                        PathState candidate;
-                        if (engine.join(path, static_cast<std::uint32_t>(last),
-                                        relations[previous * count + last], candidate))
-                            record(cell, candidate, id);
-                    };
-                    connect(source.best);
-                    for (auto id = source.begin; id < source.end; ++id)
-                        if (id != source.best) connect(id);
-                }
-                cell.end = states.size();
+        // Geometries are inputs, not graph edges. Failed joins allocate no edge
+        // or placeholder. Context-dependent failures are retried for longer tails.
+        for (std::uint32_t i = 0; i < count; ++i) {
+            if (sparse_single) {
+                success_begin[i] = success_edges.size();
+                deferred_begin[i] = deferred_pairs.size();
             }
-        }
-        // For a fixed parent, increasing cell span appends children in seed
-        // order. Replay includes each child before emitting its parent, keeping
-        // candidate ties and capacity effects independent of DP evaluation order.
-        stack.clear();
-        for (auto root : roots) {
-            stack.push_back({root, states[root].first_child});
-            while (!stack.empty()) {
-                auto& frame = stack.back();
-                const auto& node = states[frame.state];
-                if (frame.next != absent) {
-                    const auto child = frame.next;
-                    frame.next = states[child].next_sibling;
-                    stack.push_back({child, states[child].first_child});
+            auto previous = sparse_single ? previous_same_end[i] : absent;
+            while (previous != absent && initial[previous].last.junction != initial[i].last.junction)
+                previous = previous_same_end[previous];
+            auto reuse = previous == absent ? 0 : success_begin[previous];
+            const auto reuse_end = previous == absent ? 0 : success_begin[previous + 1];
+            for (std::uint32_t j = i + 1; j < count; ++j) {
+                const auto index = std::size_t(i) * count + j;
+                const auto relation = geometry(seeds[i], seeds[j]);
+                if (!sparse_single) relations[index] = relation;
+                ++pairs_seen;
+                if (sparse_single && relation.covered) {
+                    if (graph.exons[initial_edges[i]].to == graph.exons[initial_edges[j]].to)
+                        previous_same_end[j] = i;
                     continue;
                 }
-                const auto& path = node.path;
-                emit(path);
-                stack.pop_back();
+                if (previous != absent) {
+                    while (reuse < reuse_end && success_edges[reuse].target < j) ++reuse;
+                    if (reuse < reuse_end && success_edges[reuse].target == j &&
+                        success_edges[reuse].domain.contains(initial[i].last.length)) {
+                        const auto cached = success_edges[reuse];
+                        const auto step = graph.rebase(initial[i], initial[previous].last.length,
+                                                       cached.step, initial_edges[i]);
+                        success_edges.push_back({j, relation, step, cached.domain, cached.mismatch_delta});
+                        ++same_end_reuses;
+                        continue;
+                    }
+                }
+                PathState next;
+                TailDomain domain;
+                if (!engine.join(initial[i], j, relation, next, sparse_single && count > 2 ? &domain : nullptr)) {
+                    // Only splice/deletion selection can change when the open
+                    // tail changes. These requests are not graph edges: an
+                    // actual successful join is required before traversal.
+                    const auto maximum_tail = std::min(initial[i].read_end, initial[i].genome_end) + 1;
+                    if (sparse_single && !relation.covered &&
+                        (domain.minimum > 1 || domain.maximum < maximum_tail))
+                        deferred_pairs.push_back({j, relation, domain});
+                    continue;
+                }
+                const auto step = graph.record(initial[i], next, initial_edges[i], seeds[j], histories, initial_edges[j]);
+                if (sparse_single) success_edges.push_back({j, relation, step, domain, next.counts.mismatches});
+                else pairs.emplace(index, step);
             }
         }
+        if (sparse_single) {
+            success_begin[count] = success_edges.size();
+            deferred_begin[count] = deferred_pairs.size();
+        }
+        const auto built = diagnostics ? Clock::now() : Clock::time_point{};
+        if (diagnostics) build_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(built - started).count();
+        // These graphs have no competing arrivals. They still use the same
+        // successful edges and final policy, but need no label hash table.
+        if (count <= 2) {
+            if (sparse_single) for (std::size_t i = 0; i < count; ++i)
+                states.push_back({initial[i], absent, initial_edges[i]});
+            const auto emit = [&](const PathState& path, std::initializer_list<std::uint32_t> chain) {
+                const auto anchor = engine.window.last_anchor;
+                if (anchor && *anchor > path.last_seed && path.counts.anchors == 0) return;
+                FinishedPath finished;
+                ++finals;
+                if (finish(path, engine, finished)) {
+                    if (sparse_single) {
+                        if (chain.size() == 1) finished.witness = *chain.begin();
+                        else {
+                            finished.witness = states.size();
+                            states.push_back({path, *chain.begin(), absent});
+                        }
+                    } else finished.seeds.assign(chain);
+                    results.retain(std::move(finished), settings.common.outFilterMultimapScoreRange, mate_scores);
+                } else ++rejected_finals;
+            };
+            if (count == 2) {
+                if (sparse_single) {
+                    if (!success_edges.empty()) { ++expanded; ++normal_edge_reuses; emit(graph.follow(initial[0], success_edges.front().step, histories), {0, 1}); }
+                } else {
+                    const auto pair = pairs.find(1);
+                    if (pair != pairs.end()) { ++expanded; emit(graph.follow(initial[0], pair->second, histories), {0, 1}); }
+                }
+            }
+            emit(initial[0], {0});
+            if (count == 2 && engine.window.last_anchor != 0) emit(initial[1], {1});
+            results.complete();
+            edges_seen += graph.exons.size() + graph.connectors.size();
+            peak_edges = std::max(peak_edges, std::uint64_t(graph.exons.size() + graph.connectors.size()));
+            peak_labels = std::max(peak_labels, std::uint64_t(count + (sparse_single ? success_edges.size() : pairs.size())));
+            if (diagnostics) {
+                const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - built).count();
+                finish_ns += elapsed;
+                search_ns += elapsed;
+            }
+            return;
+        }
+        const auto record = [&](const PathState& path, std::uint64_t parent, std::uint64_t exon) {
+            const auto hash = hashPath(path);
+            const auto duplicate = [&](std::uint64_t id) {
+                auto& old = states[id];
+                if (!(old.path == path)) return false;
+                bool replace;
+                if (sparse_single) replace = chainBefore(id, parent, path.last_seed);
+                else {
+                    auto incoming = chain(parent);
+                    incoming.push_back(path.last_seed);
+                    replace = legacyBefore(chain(id), incoming);
+                }
+                if (replace) { old.parent = parent; old.exon = exon; }
+                ++merged;
+                return true;
+            };
+            const auto slot = hash & (label_slots.size() - 1);
+            if (sparse_single) {
+                if (label_slots[slot].generation == label_generation)
+                    for (auto id = label_slots[slot].head; id != absent; id = states[id].next_hash)
+                        if (states[id].hash == hash && duplicate(id)) return;
+            } else {
+                const auto [begin, end] = intern.equal_range(hash);
+                for (auto it = begin; it != end; ++it) if (duplicate(it->second)) return;
+            }
+            const auto id = states.size();
+            states.push_back({path, parent, exon});
+            if (sparse_single) {
+                auto& bucket = label_slots[slot];
+                states.back().hash = hash;
+                states.back().next_hash = bucket.generation == label_generation ? bucket.head : absent;
+                bucket = {label_generation, id};
+                auto& tail = end_tails[path.last_seed];
+                if (tail == absent) end_heads[path.last_seed] = id;
+                else states[tail].next_end = id;
+                tail = id;
+            } else {
+                intern.emplace(hash, id);
+                at_end[path.last_seed].push_back(id);
+            }
+        };
+        for (std::uint32_t i = 0; i < count; ++i) {
+            record(initial[i], absent, initial_edges[i]);
+            if (engine.window.last_anchor == i) break;
+        }
+        for (std::uint32_t i = 0; i < count; ++i) {
+            std::size_t bucket_position = 0;
+            for (auto id = sparse_single ? end_heads[i] : (at_end[i].empty() ? absent : at_end[i][0]);
+                 id != absent;
+                 id = sparse_single ? states[id].next_end :
+                    (++bucket_position < at_end[i].size() ? at_end[i][bucket_position] : absent)) {
+                // record() can reallocate states: never hold a reference across it.
+                const auto node = states[id];
+                const auto& path = node.path;
+                const auto anchor = engine.window.last_anchor;
+                if (!(anchor && *anchor > i && path.counts.anchors == 0)) {
+                    const auto before = diagnostics ? Clock::now() : Clock::time_point{};
+                    FinishedPath finished;
+                    ++finals;
+                    if (finish(path, engine, finished)) {
+                        if (sparse_single) finished.witness = id;
+                        else finished.seeds = chain(id);
+                        results.retain(std::move(finished), settings.common.outFilterMultimapScoreRange, mate_scores);
+                    } else ++rejected_finals;
+                    if (diagnostics) finish_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - before).count();
+                }
+                const bool original_tail = path == initial[i];
+                const auto expand = [&](std::uint32_t j, const Geometry& relation, const GraphStep* prepared,
+                                        const TailDomain* domain = nullptr, std::uint64_t* exceptional_head = nullptr,
+                                        std::uint64_t mismatch_delta = 0) {
+                    if (anchor && j > *anchor && path.counts.anchors == 0) return;
+                    if (relation.covered || path.blocks == block_capacity) return;
+                    PathState next;
+                    GraphStep step;
+                    if (sparse_single) {
+                        if (domain->contains(path.last.length)) {
+                            if (!prepared) return; // Same local failure; no edge exists.
+                            if (path.counts.mismatches + mismatch_delta > engine.read.budget.mismatch_limit) {
+                                ++normal_budget_rejections;
+                                return;
+                            }
+                            ++normal_edge_reuses;
+                            step = original_tail ? *prepared :
+                                graph.rebase(path, initial[i].last.length, *prepared, node.exon);
+                        } else {
+                            ++exception_requests;
+                            const auto before = diagnostics ? Clock::now() : Clock::time_point{};
+                            const auto chosen = exceptionalStep(engine, path, node.exon, j, relation, *exceptional_head);
+                            if (diagnostics) exception_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - before).count();
+                            if (!chosen) return;
+                            step = *chosen;
+                        }
+                    } else if (original_tail) {
+                        if (!prepared) return;
+                        step = *prepared;
+                    } else {
+                        if (!engine.join(path, j, relation, next)) return;
+                        step = graph.record(path, next, node.exon, seeds[j], histories, initial_edges[j]);
+                    }
+                    ++expanded;
+                    record(graph.follow(path, step, histories), id, step.exon);
+                };
+                if (sparse_single) {
+                    for (auto k = success_begin[i]; k < success_begin[i + 1]; ++k) {
+                        auto& edge = success_edges[k];
+                        expand(edge.target, edge.relation, &edge.step, &edge.domain,
+                               &edge.exceptional_head, edge.mismatch_delta);
+                    }
+                    if (!original_tail) for (auto k = deferred_begin[i]; k < deferred_begin[i + 1]; ++k) {
+                        auto& request = deferred_pairs[k];
+                        expand(request.target, request.relation, nullptr, &request.domain, &request.exceptional_head);
+                    }
+                } else {
+                    for (std::uint32_t j = i + 1; j < count; ++j) {
+                        const auto index = std::size_t(i) * count + j;
+                        const auto found = original_tail ? pairs.find(index) : pairs.end();
+                        expand(j, relations[index], found == pairs.end() ? nullptr : &found->second);
+                    }
+                }
+            }
+        }
+        results.complete();
+        edges_seen += graph.exons.size() + graph.connectors.size();
+        peak_edges = std::max(peak_edges, std::uint64_t(graph.exons.size() + graph.connectors.size()));
+        peak_labels = std::max(peak_labels, std::uint64_t(states.size()));
+        if (diagnostics) search_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - built).count();
+    }
+    void solveExhaustive(TransitionEngine& engine) {
+        histories.reset(); extensions.reset(); transitions.reset();
+        results.reset(settings.common.alignTranscriptsPerWindowNmax);
+        std::vector<FinishedPath> all;
+        std::vector<std::uint32_t> selected;
+        const auto visit = [&](auto&& self, const PathState& path) -> void {
+            const auto anchor = engine.window.last_anchor;
+            if (!(anchor && *anchor > path.last_seed && path.counts.anchors == 0)) {
+                FinishedPath c;
+                if (finish(path, engine, c)) { c.seeds = selected; all.push_back(std::move(c)); }
+            }
+            for (std::uint32_t j = path.last_seed + 1; j < engine.window.seeds.size(); ++j) {
+                if (anchor && j > *anchor && path.counts.anchors == 0) continue;
+                PathState next;
+                if (!engine.join(path, j, geometry(engine.window.seeds[path.last_seed], engine.window.seeds[j]), next)) continue;
+                selected.push_back(j);
+                self(self, next);
+                selected.pop_back();
+            }
+        };
+        for (std::uint32_t i = 0; i < engine.window.seeds.size(); ++i) {
+            selected = {i};
+            visit(visit, initialPath(engine.window, i));
+            if (engine.window.last_anchor == i) break;
+        }
+        results.reference(std::move(all), settings.common.outFilterMultimapScoreRange, mate_scores);
     }
     Settings settings;
     bool bound_applicable;
@@ -334,16 +596,117 @@ public:
 private:
     struct Node {
         PathState path;
-        std::uint64_t first_child = absent, last_child = absent, next_sibling = absent;
+        std::uint64_t parent, exon, next_hash = absent, next_end = absent, hash = 0;
     };
-    struct Cell { std::uint64_t begin = 0, end = 0, best = absent; };
-    struct Frame { std::uint64_t state, next; };
+    struct LabelSlot { std::uint64_t generation = 0, head = absent; };
+    struct SuccessEdge {
+        std::uint32_t target; Geometry relation; GraphStep step; TailDomain domain;
+        std::uint64_t mismatch_delta = 0, exceptional_head = absent;
+    };
+    struct DeferredPair {
+        std::uint32_t target; Geometry relation; TailDomain domain;
+        std::uint64_t exceptional_head = absent;
+    };
+    struct ExceptionalEdge {
+        GraphStep step; TailDomain domain;
+        std::uint64_t prototype_length, mismatch_delta, next;
+    };
+    std::optional<GraphStep> exceptionalStep(TransitionEngine& engine, const PathState& path,
+        std::uint64_t exon, std::uint32_t target, const Geometry& relation, std::uint64_t& head) {
+        for (auto i = head; i != absent; i = exceptional_edges[i].next) {
+            const auto& cached = exceptional_edges[i];
+            if (!cached.domain.contains(path.last.length)) continue;
+            ++exception_cache_hits;
+            if (path.counts.mismatches + cached.mismatch_delta > engine.read.budget.mismatch_limit) return {};
+            return graph.rebase(path, cached.prototype_length, cached.step, exon);
+        }
+        ++exception_checks;
+        PathState next;
+        TailDomain domain;
+        if (!engine.join(path, target, relation, next, &domain)) return {};
+        const auto step = graph.record(path, next, exon, engine.window.seeds[target], histories, initial_edges[target]);
+        const auto id = exceptional_edges.size();
+        exceptional_edges.push_back({step, domain, path.last.length,
+            next.counts.mismatches - path.counts.mismatches, head});
+        head = id;
+        return step;
+    }
+    bool sparse_single = false;
+    WorkVector<SuccessEdge> success_edges;
+    WorkVector<DeferredPair> deferred_pairs;
+    WorkVector<ExceptionalEdge> exceptional_edges;
+    WorkVector<std::size_t> success_begin, deferred_begin;
+    WorkVector<std::uint64_t> previous_same_end;
+    std::vector<std::uint32_t> chain(std::uint64_t id) const {
+        std::vector<std::uint32_t> result;
+        for (; id != absent; id = states[id].parent) result.push_back(states[id].path.last_seed);
+        std::reverse(result.begin(), result.end());
+        return result;
+    }
+    WorkVector<std::uint64_t> end_heads, end_tails;
+    std::vector<LabelSlot> label_slots;
+    std::uint64_t label_generation = 0;
+    WorkVector<std::uint32_t> chain_left, chain_right;
+    void fillChain(std::uint64_t id, WorkVector<std::uint32_t>& buffer) {
+        buffer.clear();
+        for (; id != absent; id = states[id].parent) buffer.push_back(states[id].path.last_seed);
+    }
+    bool chainBefore(std::uint64_t a, std::uint64_t b, std::uint32_t append = UINT32_MAX) {
+        fillChain(a, chain_left);
+        chain_right.clear();
+        if (append != UINT32_MAX) chain_right.push_back(append);
+        for (; b != absent; b = states[b].parent) chain_right.push_back(states[b].path.last_seed);
+        auto left = chain_left.rbegin(), right = chain_right.rbegin();
+        for (; left != chain_left.rend() && right != chain_right.rend(); ++left, ++right)
+            if (*left != *right) return *left < *right;
+        return chain_left.size() > chain_right.size();
+    }
+public:
+    void preallocate(const WorkspaceBudget& budget) {
+        // A bounded exact search reports exhaustion. It never drops a label or
+        // allocates a larger buffer halfway through alignment.
+        const auto available = !budget.scratch_bytes_max || budget.scratch_bytes_max == UINT64_MAX ?
+            std::uint64_t(256) * 1024 * 1024 : budget.scratch_bytes_max;
+        const auto bytes = [](std::size_t n) {
+            const auto seeds = std::min<std::size_t>(n, 16384);
+            return sizeof(GraphWorkspace) + HistoryPool::bytes(n) + StitchGraph::bytes(2 * n, seeds) +
+                n * (sizeof(Node) + 2 * sizeof(LabelSlot) + sizeof(ExceptionalEdge)) +
+                (n / 2) * (sizeof(SuccessEdge) + sizeof(DeferredPair)) +
+                (n / 16) * sizeof(FinishedPath) +
+                seeds * (sizeof(PathState) + 6 * sizeof(std::uint64_t) + 2 * sizeof(std::uint32_t)) + 16;
+        };
+        std::size_t n = 1024;
+        if (bytes(n) > available) throw WorkspaceCapacity{};
+        while (n < 1048576 && bytes(n * 2) <= available) n *= 2;
+        const auto seeds = std::min<std::size_t>(n, 16384);
+        states.freeze(n); histories.preallocate(n); graph.preallocate(2 * n, seeds);
+        label_slots.resize(2 * n);
+        success_edges.freeze(n / 2); deferred_pairs.freeze(n / 2); exceptional_edges.freeze(n);
+        initial.freeze(seeds); initial_edges.freeze(seeds); previous_same_end.freeze(seeds);
+        success_begin.freeze(seeds + 1); deferred_begin.freeze(seeds + 1);
+        end_heads.freeze(seeds); end_tails.freeze(seeds);
+        chain_left.freeze(seeds); chain_right.freeze(seeds);
+        results.preallocate(n / 16, this, [](void* context, std::uint64_t a, std::uint64_t b) {
+            return static_cast<GraphWorkspace*>(context)->chainBefore(a, b);
+        });
+    }
+private:
     WorkspaceIdentity identity_;
-    std::vector<Node> states;
-    std::vector<Cell> cells;
-    std::vector<std::uint64_t> roots;
+    StitchGraph graph;
+    WorkVector<Node> states;
+    std::unordered_multimap<std::uint64_t, std::uint64_t> intern;
+    std::unordered_map<std::size_t, GraphStep> pairs;
+    std::vector<std::vector<std::uint64_t>> at_end;
+    WorkVector<PathState> initial;
+    WorkVector<std::uint64_t> initial_edges;
     std::vector<Geometry> relations;
-    std::vector<Frame> stack;
+    bool diagnostics = false;
+    std::uint64_t se_bound_evaluated = 0, se_bound_skipped = 0, se_bound_capacity_blocked = 0;
+    std::uint64_t windows_seen = 0, pairs_seen = 0, edges_seen = 0, expanded = 0, merged = 0;
+    std::uint64_t finals = 0, rejected_finals = 0, peak_labels = 0, peak_edges = 0;
+    std::uint64_t build_ns = 0, search_ns = 0, finish_ns = 0;
+    std::uint64_t same_end_reuses = 0, normal_edge_reuses = 0, exception_requests = 0, exception_checks = 0;
+    std::uint64_t exception_cache_hits = 0, exception_ns = 0, normal_budget_rejections = 0;
 };
 
 AlignmentCandidate deliver(const FinishedPath& path, CandidateId id,
@@ -384,7 +747,7 @@ AlignmentCandidate deliver(const FinishedPath& path, CandidateId id,
 }
 
 Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceView& view,
-    const GenomeReferenceData& reference, DpWorkspace& scratch, CandidateSet& out) {
+    const GenomeReferenceData& reference, GraphWorkspace& scratch, CandidateSet& out, bool exhaustive = false) {
     out = CandidateSet{};
     out.generation = view.generation;
     out.markers = windows.markers;
@@ -392,7 +755,14 @@ Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceV
     const auto& config = scratch.settings.common;
     // A discarded low-scoring window must not free capacity that the original
     // traversal would have consumed before reaching a later window.
-    const bool prune_windows = scratch.bound_applicable && windows.windows.size() <= scratch.bound_window_limit;
+    // Keep the cheap batch proof for the common case and the existing PE policy.
+    // The exhaustive oracle must not share any window pruning with production.
+    bool prune_windows = !exhaustive && scratch.bound_applicable &&
+        windows.windows.size() <= scratch.bound_window_limit;
+    const bool single_bound = !exhaustive && scratch.bound_applicable && read.mates.size() == 1;
+    std::uint64_t remaining = single_bound && !prune_windows ?
+        std::count_if(windows.windows.begin(), windows.windows.end(),
+            [](const auto& window) { return window.alive && !window.seeds.empty(); }) : 0;
     for (const auto& window : windows.windows) {
         if (!window.alive || window.seeds.empty()) continue;
         if (config.alignTranscriptsPerWindowNmax >= config.alignTranscriptsPerReadNmax ||
@@ -401,15 +771,29 @@ Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceV
                 "alignTranscriptsPerReadNmax", "remaining stitch windows were skipped"});
             break;
         }
+        if (single_bound && !prune_windows) {
+            // remaining includes this window. C + remaining * W < P proves
+            // that even the unpruned suffix cannot reach the legacy stop rule.
+            // Division avoids overflow; the capacity check above ensures C < P.
+            if (config.alignTranscriptsPerWindowNmax && remaining <=
+                (config.alignTranscriptsPerReadNmax - out.candidates.size() - 1) /
+                    config.alignTranscriptsPerWindowNmax)
+                prune_windows = true; // Valid for the entire remaining suffix.
+            --remaining;
+            if (!prune_windows && out.best) scratch.recordSingleWindowCapacityBlock();
+        }
         if (prune_windows && out.best) {
             const auto threshold = std::int64_t(out.candidates[out.best->value].metrics.score) -
                 std::max(0, config.outFilterMultimapScoreRange);
             const auto bound = windowScoreBound(reference, read, window, scratch.positive_sj_bonus, threshold);
-            if (bound.maximum < threshold && bound.mates[0] <= scratch.mate_scores[0] &&
-                bound.mates[1] <= scratch.mate_scores[1]) continue;
+            const bool skip = bound.maximum < threshold && bound.mates[0] <= scratch.mate_scores[0] &&
+                bound.mates[1] <= scratch.mate_scores[1];
+            if (single_bound) scratch.recordSingleWindowBound(skip);
+            if (skip) continue;
         }
         TransitionEngine engine(reference, read, window, scratch.settings, scratch.histories, scratch.extensions, scratch.transitions);
-        scratch.solve(engine);
+        if (exhaustive) scratch.solveExhaustive(engine);
+        else scratch.solve(engine);
         if (scratch.results.size() == 0) continue;
         WindowCandidates candidates{window.id, {}};
         candidates.ordered.reserve(scratch.results.size());
@@ -437,15 +821,29 @@ public:
     explicit SingleStitcher(std::shared_ptr<const GenomeReferenceData> reference) : reference_(std::move(reference)) {}
     std::string_view backendId() const noexcept override { return "krinon-single-stitch-v1"; }
     Result<std::unique_ptr<StageWorkspace>> createWorkspace(const SingleStitchConfig& config, const ScoreConfig& score,
-        const ReferenceView& reference, const CompatibilityLimits&, const WorkspaceBudget&) const override {
+        const ReferenceView& reference, const CompatibilityLimits&, const WorkspaceBudget& budget) const override {
         Settings settings{config.common, score};
         settings.force[0] = config.force_end_extension;
-        return std::unique_ptr<StageWorkspace>(std::make_unique<DpWorkspace>(std::string(reference.semantic_id),
-            std::move(settings), std::string(backendId())));
+        try {
+            auto workspace = std::make_unique<GraphWorkspace>(std::string(reference.semantic_id),
+                std::move(settings), std::string(backendId()), true);
+            workspace->preallocate(budget);
+            return std::unique_ptr<StageWorkspace>(std::move(workspace));
+        } catch (const WorkspaceCapacity&) {
+            return Failure{ErrorKind::Capacity, Stage::Stitch, {}, 1, "SE stitching workspace budget is too small"};
+        } catch (const std::bad_alloc&) {
+            return Failure{ErrorKind::Capacity, Stage::Stitch, {}, 1, "cannot preallocate SE stitching workspace"};
+        }
     }
     Status stitchSingle(const SingleMappingRead& read, const WindowBatch& windows, const ReferenceView& view,
         const SingleStitchConfig&, const ScoreConfig&, StageWorkspace& workspace, CandidateSet& out) const override {
-        return run(read.view(), windows, view, *reference_, static_cast<DpWorkspace&>(workspace), out);
+        try {
+            return run(read.view(), windows, view, *reference_, static_cast<GraphWorkspace&>(workspace), out);
+        } catch (const WorkspaceCapacity&) {
+            out = CandidateSet{};
+            return Failure{ErrorKind::Capacity, Stage::Stitch, {}, 1,
+                "SE stitching preallocated workspace exhausted; increase scratch_bytes_max"};
+        }
     }
 private:
     std::shared_ptr<const GenomeReferenceData> reference_;
@@ -458,18 +856,24 @@ public:
     Result<std::unique_ptr<StageWorkspace>> createWorkspace(const PairedStitchConfig& config, const ScoreConfig& score,
         const ReferenceView& reference, const CompatibilityLimits&, const WorkspaceBudget&) const override {
         Settings settings{config.common, score, config.force_end_extension, config.alignMatesGapMax, config.protrusion_bases_max};
-        return std::unique_ptr<StageWorkspace>(std::make_unique<DpWorkspace>(std::string(reference.semantic_id),
+        return std::unique_ptr<StageWorkspace>(std::make_unique<GraphWorkspace>(std::string(reference.semantic_id),
             std::move(settings), std::string(backendId())));
     }
     Status stitchPair(const PairedMappingRead& read, const WindowBatch& windows, const ReferenceView& view,
         const PairedStitchConfig&, const ScoreConfig&, StageWorkspace& workspace, CandidateSet& out) const override {
-        return run(read.view(), windows, view, *reference_, static_cast<DpWorkspace&>(workspace), out);
+        return run(read.view(), windows, view, *reference_, static_cast<GraphWorkspace&>(workspace), out);
     }
 private:
     std::shared_ptr<const GenomeReferenceData> reference_;
 };
 
 } // namespace
+
+Status exhaustiveReference(const MappingRead& read, const WindowBatch& windows, const ReferenceView& view,
+    const GenomeReferenceData& reference, const Settings& settings, CandidateSet& out) {
+    GraphWorkspace scratch(std::string(view.semantic_id), settings, "exhaustive-test-reference");
+    return run(read, windows, view, reference, scratch, out, true);
+}
 } // namespace krinon_stitch
 
 Result<std::shared_ptr<const ISingleStitcher>> makeKrinonSingleStitcher(ReferenceLease reference) {

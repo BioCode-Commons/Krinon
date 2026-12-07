@@ -98,14 +98,25 @@ public:
     }
     Status visitBlocks(OccurrenceHandle handle,
         const std::function<bool(const SeedHitBlock&, Orientation)>& callback) const override {
+        if (index_->suffixArray().bitWidth() == 33)
+            return visitBlocksImpl<33>(handle, callback);
+        return visitBlocksImpl<0>(handle, callback);
+    }
+    template<unsigned Width> Status visitBlocksImpl(OccurrenceHandle handle,
+        const std::function<bool(const SeedHitBlock&, Orientation)>& callback) const {
         // STAR copies PC fields before walking the SA interval. Value locals
         // stay valid across the callback without reloading source metadata.
         const auto piece = native.pieces[handle.set.value];
+        // A hint for the next native piece; anchor selection and hit caching
+        // may skip it. This does not change delivery order or decoded ranks.
+        if (handle.set.value+1 < native.pieces.size())
+            index_->suffixArray().prefetchRank(native.pieces[handle.set.value+1].sa_begin);
         const auto real = reference_->storage().forward.size();
         const auto read_length = read_length_;
         const auto revert = revert_strand_;
+        auto reader = index_->suffixArray().reader<Width>(piece.sa_begin);
         for (auto rank = piece.sa_begin; rank <= piece.sa_end; ++rank) {
-            const auto [start, strand] = locate(piece, rank);
+            const auto [start, strand] = locatePosition(piece, reader.next());
             const auto orientation = Orientation(strand ^ piece.direction ^ revert);
             const auto read_start = piece.direction != strand ?
                 read_length-(piece.length+piece.read_start) : piece.read_start;
@@ -196,10 +207,13 @@ public:
     }
     [[gnu::always_inline]] inline std::pair<std::uint64_t, std::uint8_t>
     locate(const SuffixSeedPiece& piece, std::uint64_t rank) const {
+        return locatePosition(piece, suffix(rank));
+    }
+    [[gnu::always_inline]] inline std::pair<std::uint64_t, std::uint8_t>
+    locatePosition(const SuffixSeedPiece& piece, std::uint64_t position) const {
         const auto real = reference_->storage().forward.size();
         const auto synthetic = reference_->synthetic().size();
         const auto combined = real+synthetic;
-        const auto position = suffix(rank);
         const auto forward_synthetic = 2*real+40;
         const auto reverse_synthetic = forward_synthetic+synthetic+20;
         std::uint64_t sa_offset = 0;
