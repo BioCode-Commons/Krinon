@@ -22,11 +22,17 @@ Use the ordinary CMake product target. The recorded preparation build uses GCC 1
 
 Both final binaries have now completed one fixed uniform-1M correctness run: complete SAM output equals V3, the exact 317 differences to STAR are unchanged (0.0317%), and SJ/stable statistics agree. Master used the scalar safe certificate; all used the same certificate with AVX2 splice scanning and four-lane seeding. This does not validate every optional all-branch combination.
 
-The only final full run used **master with explicit `KRINON_SE_CANDIDATE=anchor-pair`**, 32 CPU-active mapping workers and 535,736,296 reads: **580.36 s whole, 562.011 s mapping, 63,201,611,776 B maximum observed RSS**. It reported 580,256,853 SAM records in the runtime log; there was no independent full SAM scan or semantic recheck. The user cancelled further full checks. No current all full run and no current default-legacy full run were performed.
+The previous stage’s single final full run used **master with explicit `KRINON_SE_CANDIDATE=anchor-pair`**, 32 CPU-active mapping workers and 535,736,296 reads: **580.36 s whole, 562.011 s mapping, 63,201,611,776 B maximum observed RSS**. It reported 580,256,853 SAM records in the runtime log; there was no independent full SAM scan or semantic recheck. The user cancelled further full checks. No current default-legacy full run was performed. The user subsequently authorized the single all full run reported below.
 
 This is 6.29682% below the earlier V0 whole time and 1.700944× the earlier STAR throughput. It is 9.03 s (1.58%) slower than the earlier V3 run: the safe certificate showed no speed benefit here. These single, non-contemporaneous results do not prove universal slowdown. The certificate remains an optional correctness-preserving replacement; the default stays legacy+A1–A3. Old 513.08/404.34 s results used withdrawn shortcuts and are not final-version performance.
 
 See the [detailed Chinese final report](/home/yuxuan/RNAaligner/profiles/algorithm_only_20261207/REPORT.zh-CN.md) for the per-round classification, conditional contributions, exact difference explanation, evidence limits and archive cleanup status. Optimization and measurement have stopped.
+
+## Subsequently authorized single all full run
+
+The unchanged final all executable ran once with the already validated safe certificate + AVX2 splice scan + four-lane progress-v2 configuration, huge pages off, byte/legacy lookup and legacy window/stitch, scalar match and both reuse modes off. It completed 535,736,296 reads with 32 CPU-active mapping workers: **507.31 s whole, 488.899 s mapping, 63,201,026,048 B maximum observed RSS**, and 580,256,853 SAM records reported by the runtime log. GNU peak was 63,144,620,032 B; non-mapping residual was 18.411 s, not pure loading. Initialization reference/index/seed_bind/pipeline_setup was 4.25531/2.30731/9.40611/0.000201929 s.
+
+Whole throughput is 1.94587136× the earlier STAR run and 1.143994796× the final master run (73.05 s or 12.587014956% less time). These are single non-contemporaneous configuration comparisons, not isolated AVX2/interleave contributions or validation of every all combination. The 3×/4× target remains unmet. Correctness reuses the completed final all 1M check; no new correctness run, full SAM scan or recheck was performed. See [the all result](/home/yuxuan/RNAaligner/profiles/algorithm_only_20261207/all-full-20261207/RESULT.json).
 
 ## Historical measurements, not results for this version
 
@@ -51,3 +57,5 @@ The previous fixed-sample difference counts 565/570 belong to the withdrawn shor
 ## Archive cleanup
 
 The authorized cleanup removed 34 generated large archive files (1,781,689,790,564 bytes), including full and sample SAMs and the generated sample FASTQ. Original reads/reference/indexes, source/Git recovery backups, frozen final executables and all small logs/differences remain. Raw deleted SAM comparisons cannot be immediately recomputed from the retained small reports. See [the exact deletion record](/home/yuxuan/RNAaligner/profiles/algorithm_only_20261207/final-validation/closeout/DELETION_RESULT.json). No product source changed after final validation.
+
+The subsequently authorized all full SAM (221,494,923,290 bytes) was also removed after exact metadata verification; its small results remain in [the all deletion record](/home/yuxuan/RNAaligner/profiles/algorithm_only_20261207/all-full-20261207/DELETION_RESULT.json). No output scan or correctness rerun was performed for cleanup.
