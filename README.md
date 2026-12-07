@@ -20,7 +20,13 @@ The historical whole-read unique shortcut (round 17) is withdrawn because a uniq
 
 Use the ordinary CMake product target. The recorded preparation build uses GCC 15.2, Release `-O3 -DNDEBUG`, `KRINON_ENABLE_RELEASE_IPO=OFF`, global/configuration IPO OFF, no global `-march`/`-mtune` and no LTO, with at most four build jobs. Existing regular tests/tools are retained from the protected pre-optimization baseline; later experiment-specific tests, shadow drivers and observer targets have been removed from the complete branch. Original stage profiling, trace tools, SAM comparators and correctness assertions remain.
 
-This preparation stage does not run human data. New binaries have no measured human accuracy or speed result yet. The next separately reviewed validation uses each final binary once on the fixed 1M sample and the final master binary once on the full dataset; no cancelled full audit is resumed here.
+Both final binaries have now completed one fixed uniform-1M correctness run: complete SAM output equals V3, the exact 317 differences to STAR are unchanged (0.0317%), and SJ/stable statistics agree. Master used the scalar safe certificate; all used the same certificate with AVX2 splice scanning and four-lane seeding. This does not validate every optional all-branch combination.
+
+The only final full run used **master with explicit `KRINON_SE_CANDIDATE=anchor-pair`**, 32 CPU-active mapping workers and 535,736,296 reads: **580.36 s whole, 562.011 s mapping, 63,201,611,776 B maximum observed RSS**. It reported 580,256,853 SAM records in the runtime log; there was no independent full SAM scan or semantic recheck. The user cancelled further full checks. No current all full run and no current default-legacy full run were performed.
+
+This is 6.29682% below the earlier V0 whole time and 1.700944× the earlier STAR throughput. It is 9.03 s (1.58%) slower than the earlier V3 run: the safe certificate showed no speed benefit here. These single, non-contemporaneous results do not prove universal slowdown. The certificate remains an optional correctness-preserving replacement; the default stays legacy+A1–A3. Old 513.08/404.34 s results used withdrawn shortcuts and are not final-version performance.
+
+See the [detailed Chinese final report](/home/yuxuan/RNAaligner/profiles/algorithm_only_20261207/REPORT.zh-CN.md) for the per-round classification, conditional contributions, exact difference explanation, evidence limits and archive cleanup status. Optimization and measurement have stopped.
 
 ## Historical measurements, not results for this version
 
@@ -38,6 +44,10 @@ The following were single 32-thread runs of 535,736,296 reads, before withdrawin
 
 V0 is the protected pre-1203 baseline; V1 adds the single-seed score bound, V2 the multi-seed bound, V3 owner-side selected-hit delivery, V4 the now-withdrawn whole-read shortcut, and V5 the now-replaced two-anchor shortcut. Old V5's 513.08 s is 17.160% below V0's 619.36 s and about 1.924× the historical STAR throughput. These numbers cannot be attributed to the new certificate. Full structural SAM audit completed for STAR and V0; V1 audit was cancelled by the user; V2–V5 were not audited. The aggregate PERFORMANCE file was therefore not produced. Measurement completion is not an audit PASS.
 
-The previous fixed-sample difference counts 565/570 belong to the withdrawn shortcuts. The historical 570 = 317 + 248 + 5 is a provenance decomposition, not mutually exclusive current causes (20 of the original 317 also changed in round 17). A difference rate against STAR is implementation disagreement, not a truth-validated error rate. The new binaries must be checked rather than inheriting 317, 565 or 570 as an achieved result. The earlier 404.34 s/2.449× round-21 result likewise remains historical, with a different measurement context.
+The previous fixed-sample difference counts 565/570 belong to the withdrawn shortcuts. The historical 570 = 317 + 248 + 5 is a provenance decomposition, not mutually exclusive current causes (20 of the original 317 also changed in round 17). A difference rate against STAR is implementation disagreement, not a truth-validated error rate. The final new binaries were checked once each and reproduced the exact original 317 set; 565/570 are no longer their results. The earlier 404.34 s/2.449× round-21 result likewise remains historical, with a different measurement context.
 
-[Current safety review and preparation evidence](/home/yuxuan/RNAaligner/profiles/algorithm_only_20261207/best-score-preservation/MASTER_XHIGH_REVIEW.md) are kept outside the product source tree. The final version-specific result will be recorded there after validation.
+[Current safety review and preparation evidence](/home/yuxuan/RNAaligner/profiles/algorithm_only_20261207/best-score-preservation/MASTER_XHIGH_REVIEW.md) are kept outside the product source tree. The final version-specific results are now recorded in the report linked above.
+
+## Archive cleanup
+
+The authorized cleanup removed 34 generated large archive files (1,781,689,790,564 bytes), including full and sample SAMs and the generated sample FASTQ. Original reads/reference/indexes, source/Git recovery backups, frozen final executables and all small logs/differences remain. Raw deleted SAM comparisons cannot be immediately recomputed from the retained small reports. See [the exact deletion record](/home/yuxuan/RNAaligner/profiles/algorithm_only_20261207/final-validation/closeout/DELETION_RESULT.json). No product source changed after final validation.
