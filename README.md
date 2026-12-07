@@ -28,11 +28,23 @@ This is 6.29682% below the earlier V0 whole time and 1.700944× the earlier STAR
 
 See the [detailed Chinese final report](/home/yuxuan/RNAaligner/profiles/algorithm_only_20261207/REPORT.zh-CN.md) for the per-round classification, conditional contributions, exact difference explanation, evidence limits and archive cleanup status. Optimization and measurement have stopped.
 
-## Subsequently authorized single all full run
+## Previous all run: huge0/four-lane configuration mismatch
 
 The unchanged final all executable ran once with the already validated safe certificate + AVX2 splice scan + four-lane progress-v2 configuration, huge pages off, byte/legacy lookup and legacy window/stitch, scalar match and both reuse modes off. It completed 535,736,296 reads with 32 CPU-active mapping workers: **507.31 s whole, 488.899 s mapping, 63,201,026,048 B maximum observed RSS**, and 580,256,853 SAM records reported by the runtime log. GNU peak was 63,144,620,032 B; non-mapping residual was 18.411 s, not pure loading. Initialization reference/index/seed_bind/pipeline_setup was 4.25531/2.30731/9.40611/0.000201929 s.
 
 Whole throughput is 1.94587136× the earlier STAR run and 1.143994796× the final master run (73.05 s or 12.587014956% less time). These are single non-contemporaneous configuration comparisons, not isolated AVX2/interleave contributions or validation of every all combination. The 3×/4× target remains unmet. Correctness reuses the completed final all 1M check; no new correctness run, full SAM scan or recheck was performed. See [the all result](/home/yuxuan/RNAaligner/profiles/algorithm_only_20261207/all-full-20261207/RESULT.json).
+
+## Current all result after adopted-optimization configuration correction
+
+The previous 507.31 s run used huge=0 and four-lane seeding. That was our configuration-selection error: it disabled the adopted index, seed-genome and reference huge-page paths while enabling an unadopted interleave experiment. It was not requested by the user. The unchanged all executable has now completed one corrected run with **huge=1, AVX2, safe anchor-pair, interleave=off**, keeping byte/legacy lookup, legacy window/stitch, scalar match and both reuse modes off.
+
+The current result is **453.56 s whole, 439.453 s mapping, 63,172,485,120 B maximum observed RSS**, for 535,736,296 reads and 32 CPU-active mapping workers. Runtime logs report 580,256,853 SAM records; no independent full SAM scan was performed. Initialization reference/index/seed_bind/pipeline_setup was 1.03588/3.69813/8.95301/0.000154079 s; the 14.107 s non-mapping residual is not pure loading.
+
+Both index mappings were anonymous/ready; seed/reference before_init and ready records confirmed advice success for the same child PID and ranges. SA smaps was exact at that observation; extension statistics covered a merged VMA and are not added to SA or presented as exact extension-only coverage. Successful advice does not prove 100% continuous physical huge-page coverage.
+
+The whole ratio to the earlier STAR 987.16 s is **2.176470588×**. This is 53.75 s (10.5951%) below the misconfigured 507.31 s, and 6.18 s (1.34424%) below the 1203 adopted result of 459.74 s. Historical 1203 used huge pages and had no later round-17 shortcut. The STAR reference changed by only about −0.324%; withdrawing that later shortcut cannot explain the earlier cross-version question. Both huge/interleave settings changed together in non-contemporaneous single runs, so the difference cannot be attributed solely to THP or claimed as stable improvement. The 3×/4× target remains unmet.
+
+Quality uses the existing final all fixed-1M evidence (zero vs V3, exact317 vs STAR); this huge1/off combination did not receive another correctness run. See [the adopted-item audit](/home/yuxuan/RNAaligner/profiles/algorithm_only_20261207/all-adopted-full-20261207/ADOPTED_OPTIMIZATIONS_AUDIT.md) and [current result](/home/yuxuan/RNAaligner/profiles/algorithm_only_20261207/all-adopted-full-20261207/RESULT.json). The previous 507.31 s evidence remains unchanged.
 
 ## Historical measurements, not results for this version
 
@@ -59,3 +71,5 @@ The previous fixed-sample difference counts 565/570 belong to the withdrawn shor
 The authorized cleanup removed 34 generated large archive files (1,781,689,790,564 bytes), including full and sample SAMs and the generated sample FASTQ. Original reads/reference/indexes, source/Git recovery backups, frozen final executables and all small logs/differences remain. Raw deleted SAM comparisons cannot be immediately recomputed from the retained small reports. See [the exact deletion record](/home/yuxuan/RNAaligner/profiles/algorithm_only_20261207/final-validation/closeout/DELETION_RESULT.json). No product source changed after final validation.
 
 The subsequently authorized all full SAM (221,494,923,290 bytes) was also removed after exact metadata verification; its small results remain in [the all deletion record](/home/yuxuan/RNAaligner/profiles/algorithm_only_20261207/all-full-20261207/DELETION_RESULT.json). No output scan or correctness rerun was performed for cleanup.
+
+The corrected adopted-configuration full SAM (221,494,923,306 bytes) was removed after exact metadata verification; [the deletion record](/home/yuxuan/RNAaligner/profiles/algorithm_only_20261207/all-adopted-full-20261207/DELETION_RESULT.json) and all small evidence remain. Original data/indexes and source/ELF were retained. No SAM scan or additional validation was run during closeout.
