@@ -1,6 +1,15 @@
+#include "krinon_packed_search.hpp"
+#include "krinon_search.hpp"
+#include "interleaved_delivery.hpp"
+#include "full_unique.hpp"
+#include "anchor_unique.hpp"
+#include "anchor_pair.hpp"
+#include "splice_pair.hpp"
 #include "sa_delivery.hpp"
+#include "sa_delivery_native.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <array>
 #include <limits>
 #include <utility>
@@ -71,6 +80,10 @@ public:
     }
     SuffixSeedSearchResult native;
     const OccurrenceSourceIdentity& identity() const noexcept override { return identity_; }
+    bool borrowNativeView(SuffixSeedNativeView& out) const noexcept override {
+        out = {index_, reference_, native.pieces, read_length_, revert_strand_};
+        return true;
+    }
     Result<std::unique_ptr<ISeedHitCursor>> open(OccurrenceHandle handle) const override {
         // Explicit cursors retain just the selected seed. Synchronous mapping
         // visitors use this source directly and allocate no cursor snapshot.
@@ -98,18 +111,60 @@ public:
     }
     Status visitBlocks(OccurrenceHandle handle,
         const std::function<bool(const SeedHitBlock&, Orientation)>& callback) const override {
+        if (index_->suffixArray().bitWidth() == 33)
+            return visitBlocksImpl<33, false>(handle, {}, callback);
+        return visitBlocksImpl<0, false>(handle, {}, callback);
+    }
+    Status visitSelectedBlocks(OccurrenceHandle handle, const SeedBlockSelection& selection,
+        const std::function<bool(const SeedHitBlock&, Orientation)>& callback) const override {
+        if (index_->suffixArray().bitWidth() == 33)
+            return visitBlocksImpl<33, true>(handle, selection, callback);
+        return visitBlocksImpl<0, true>(handle, selection, callback);
+    }
+    template<unsigned Width, bool Selected> Status visitBlocksImpl(OccurrenceHandle handle,
+        const SeedBlockSelection selection,
+        const std::function<bool(const SeedHitBlock&, Orientation)>& callback) const {
         // STAR copies PC fields before walking the SA interval. Value locals
         // stay valid across the callback without reloading source metadata.
         const auto piece = native.pieces[handle.set.value];
+        // A hint for the next native piece; anchor selection and hit caching
+        // may skip it. This does not change delivery order or decoded ranks.
+        if (handle.set.value+1 < native.pieces.size())
+            index_->suffixArray().prefetchRank(native.pieces[handle.set.value+1].sa_begin);
         const auto real = reference_->storage().forward.size();
+        const auto synthetic = reference_->synthetic().size();
+        const auto combined = real+synthetic;
+        const auto forward_synthetic = 2*real+40;
+        const auto reverse_synthetic = forward_synthetic+synthetic+20;
+        const auto real_end = 2*real+20;
+        const auto reverse_origin = real_end-piece.length;
         const auto read_length = read_length_;
         const auto revert = revert_strand_;
+        auto reader = index_->suffixArray().reader<Width>(piece.sa_begin);
         for (auto rank = piece.sa_begin; rank <= piece.sa_end; ++rank) {
-            const auto [start, strand] = locate(piece, rank);
+            const auto position = reader.next();
+            std::uint64_t start = 0;
+            std::uint8_t strand = 0;
+            if (position < real_end) {
+                strand = position >= real;
+                start = position + std::uint64_t(strand) * (reverse_origin - 2 * position);
+            } else {
+                std::uint64_t sa_offset = 0;
+                if (position < reverse_synthetic) {
+                    sa_offset = real+position-forward_synthetic;
+                } else {
+                    sa_offset = position-reverse_synthetic;
+                    strand = 1;
+                }
+                start = strand == 0 ? sa_offset :
+                    combined-(piece.length+sa_offset);
+            }
             const auto orientation = Orientation(strand ^ piece.direction ^ revert);
             const auto read_start = piece.direction != strand ?
                 read_length-(piece.length+piece.read_start) : piece.read_start;
             if (start < real) {
+                if constexpr (Selected)
+                    if (!selection.includes(GenomeOffset{start}, orientation)) continue;
                 const SeedHitBlock block{ReadOffset{read_start}, GenomeOffset{start},
                     piece.length, piece.fragment == 0 ? MateId::First : MateId::Second, {}};
                 if (!callback(block, orientation)) break;
@@ -117,8 +172,11 @@ public:
                 ProjectedHit hit;
                 hit.block_count = 0;
                 projectJunction(piece, start, read_start, hit);
-                for (unsigned i = 0; i < hit.block_count; ++i)
+                for (unsigned i = 0; i < hit.block_count; ++i) {
+                    if constexpr (Selected)
+                        if (!selection.includes(hit.blocks[i].genome_start, orientation)) continue;
                     if (!callback(hit.blocks[i], orientation)) return std::monostate{};
+                }
             }
         }
         return std::monostate{};
@@ -196,10 +254,13 @@ public:
     }
     [[gnu::always_inline]] inline std::pair<std::uint64_t, std::uint8_t>
     locate(const SuffixSeedPiece& piece, std::uint64_t rank) const {
+        return locatePosition(piece, suffix(rank));
+    }
+    [[gnu::always_inline]] inline std::pair<std::uint64_t, std::uint8_t>
+    locatePosition(const SuffixSeedPiece& piece, std::uint64_t position) const {
         const auto real = reference_->storage().forward.size();
         const auto synthetic = reference_->synthetic().size();
         const auto combined = real+synthetic;
-        const auto position = suffix(rank);
         const auto forward_synthetic = 2*real+40;
         const auto reverse_synthetic = forward_synthetic+synthetic+20;
         std::uint64_t sa_offset = 0;
@@ -311,6 +372,11 @@ public:
         }
         chromosome_bins_ = std::move(bins);
     }
+    const KrinonSeedSearch* nativeSearch()const noexcept{return dynamic_cast<const KrinonSeedSearch*>(search_.get());}
+    const GenomeReferenceData* nativeReference() const noexcept {return reference_.get();}
+    const SeedConfig* nativeConfig() const noexcept {const auto* s=dynamic_cast<const KrinonSeedSearch*>(search_.get());return s?&s->config():nullptr;}
+    bool usesNativeByte() const noexcept { return dynamic_cast<const KrinonSeedSearch*>(search_.get()) != nullptr; }
+    bool usesPacked3() const noexcept { return dynamic_cast<const KrinonPackedSeedSearch*>(search_.get()) != nullptr; }
     std::string_view backendId() const noexcept override { return workspace_identity_.backend_id; }
     const SeedDeliveryContract& outputContract() const noexcept override {
         return plan_->delivery;
@@ -322,7 +388,8 @@ public:
                 SuffixSeedResources{index_, reference_, chromosome_bins_}));
     }
     Status find(const MappingRead& read, StageWorkspace& workspace,
-                SeedBatch& out) const override {
+                SeedBatch& out) const override { return findImpl(read,workspace,out,nullptr); }
+    Status findImpl(const MappingRead& read, StageWorkspace& workspace, SeedBatch& out, FullUniqueProbe* probe, AnchorUniqueProbe* anchor=nullptr, bool pair=false, SplicePairProbe* splice=nullptr) const {
         auto* actual = static_cast<SuffixSeedWorkspace*>(&workspace);
         auto reclaimed = out.occurrences.reclaim(actual->resources.get());
         auto source = std::unique_ptr<SuffixSeedOccurrenceSource>(
@@ -331,8 +398,20 @@ public:
         source->reset(read);
         auto& native = source->native;
         native.splits.swap(out.splits);
-        if (auto status = search_->search(read, native); std::holds_alternative<Failure>(status))
+        const auto status = splice ? static_cast<const KrinonSeedSearch*>(search_.get())->searchSplicePair(read,native,*splice) : anchor ? (pair?static_cast<const KrinonSeedSearch*>(search_.get())->searchAnchorPair(read,native,*anchor):static_cast<const KrinonSeedSearch*>(search_.get())->searchAnchorUnique(read,native,*anchor)) : probe ? static_cast<const KrinonSeedSearch*>(search_.get())->searchFullUnique(read,native,*probe) : search_->search(read,native);
+        if (std::holds_alternative<Failure>(status))
             return std::get<Failure>(std::move(status));
+        if((splice && splice->stop_on_accept && splice->accepted) || (probe && probe->stop_on_hit && probe->hit) || (anchor && (anchor->whole.hit || (anchor->stop_on_accept && anchor->accepted)))) {
+            // FullUniqueHit is the joint result. Retain the same source lease
+            // and its vector capacities for the next read; no second query or
+            // physical text owner, and no per-hit source allocation churn.
+            out.seeds.clear();out.native_trace.reset();out.markers={};
+            out.generation=reference_->view().generation;out.delivery=plan_->delivery;
+            out.splits.swap(native.splits);
+            out.occurrences.publish(std::move(source),actual->resources.get());
+            return std::monostate{};
+        }
+        const auto delivery_start=((probe&&probe->profile)||(anchor&&anchor->profile))?std::chrono::steady_clock::now():std::chrono::steady_clock::time_point{};
         out.seeds.clear();
         out.native_trace.reset();
         out.markers = {};
@@ -352,6 +431,9 @@ public:
                 OccurrenceHandle{source->identity().source, OccurrenceSetId{i}}});
         }
         out.occurrences.publish(std::move(source), actual->resources.get());
+        if(probe&&probe->profile&&probe->hit)probe->remaining_seed_ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-delivery_start).count();
+        if(anchor&&anchor->profile&&anchor->cut_reached){anchor->delivery_ns=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-delivery_start).count();anchor->remaining_seed_ns+=anchor->delivery_ns;}
+        if(splice&&splice->old.profile&&splice->cut_reached){splice->delivery_ns=anchor->delivery_ns;splice->remaining_seed_ns+=splice->delivery_ns;}
         return std::monostate{};
     }
 private:
@@ -364,6 +446,97 @@ private:
 };
 
 } // namespace
+
+struct InterleavedSeedSession::Impl {
+    const KrinonSeedSearch* search;
+    std::shared_ptr<const SuffixSeedResources> resources;
+    SeedDeliveryContract delivery;
+    std::unique_ptr<SuffixSeedOccurrenceSource> source;
+    InterleavedSearchTask task;
+    Impl(const KrinonSeedSearch* s,std::shared_ptr<const SuffixSeedResources> r,SeedDeliveryContract d):search(s),resources(std::move(r)),delivery(std::move(d)){}
+};
+std::array<std::size_t,3> interleavedSeedObjectSizes() noexcept {return {sizeof(SuffixSeedOccurrenceSource),sizeof(InterleavedSeedSession),sizeof(InterleavedSeedSession::Impl)};}
+InterleavedSeedSession::InterleavedSeedSession(std::unique_ptr<Impl> p):impl_(std::move(p)){}
+InterleavedSeedSession::~InterleavedSeedSession()=default;
+void InterleavedSeedSession::cancel()noexcept{impl_->task.reset();impl_->source.reset();}
+Status InterleavedSeedSession::start(InterleavedFrame& frame,const MappingRead& read,SeedBatch& out,AnchorUniqueProbe& probe){
+    auto& p=*impl_;p.task.reset();
+    auto reclaimed=out.occurrences.reclaim(p.resources.get());
+    p.source.reset(static_cast<SuffixSeedOccurrenceSource*>(reclaimed.release()));
+    if(!p.source)p.source=std::make_unique<SuffixSeedOccurrenceSource>(p.resources,p.delivery);
+    p.source->reset(read);auto& native=p.source->native;native.splits.swap(out.splits);
+    // Fixed upper capacities for the default binding, before the read starts.
+    native.pieces.reserve(1000);native.splits.reserve(10);
+    for(auto& prefixes:native.prefixes)prefixes.reserve(6);
+    out.seeds.reserve(1000);
+    p.task=p.search->searchInterleaved(frame,read,native,probe);
+    if(!p.task)return seedError(ErrorKind::Capacity,"interleaved coroutine frame exceeds fixed storage");
+    return std::monostate{};
+}
+bool InterleavedSeedSession::advance(){impl_->task.advance();return impl_->task.done();}
+Status InterleavedSeedSession::finish(SeedBatch& out,const AnchorUniqueProbe& probe){
+    auto& p=*impl_;const auto status=p.task.result();p.task.reset();if(std::holds_alternative<Failure>(status)){p.source.reset();return status;}
+    auto& source=p.source;auto& native=source->native;
+    out.seeds.clear();out.native_trace.reset();out.markers={};out.generation=p.resources->reference->view().generation;
+    out.splits.swap(native.splits);out.delivery=p.delivery;
+    if(!probe.whole.hit&&!(probe.stop_on_accept&&probe.accepted)){
+        out.markers.legacy_map_marker=native.map_marker;out.markers.normal_early_stop=native.map_marker!=0;
+        for(std::size_t i=0;i<source->pieces().size();++i){const auto& piece=source->piece(i);
+            out.seeds.push_back(Seed{{{piece.read_start},{piece.read_start+piece.length}},piece.fragment==0?MateId::First:MateId::Second,{piece.multiplicity,CountPrecision::Exact},{source->identity().source,OccurrenceSetId{i}}});
+        }
+    }
+    out.occurrences.publish(std::move(source),p.resources.get());return std::monostate{};
+}
+Result<std::unique_ptr<InterleavedSeedSession>> makeInterleavedSeedSession(const ISeedFinder& finder,StageWorkspace& workspace){
+    const auto* f=dynamic_cast<const SuffixSeedFinder*>(&finder);auto* w=dynamic_cast<SuffixSeedWorkspace*>(&workspace);
+    if(!f||!f->nativeSearch()||!w)return seedError(ErrorKind::Config,"interleaved search requires actual native byte source");
+    return std::make_unique<InterleavedSeedSession>(std::make_unique<InterleavedSeedSession::Impl>(f->nativeSearch(),w->resources,f->outputContract()));
+}
+
+const GenomeReferenceData* nativeByteReference(const ISeedFinder& finder) noexcept {
+ const auto* f=dynamic_cast<const SuffixSeedFinder*>(&finder);return f&&f->usesNativeByte()?f->nativeReference():nullptr;
+}
+const SeedConfig* nativeByteSeedConfig(const ISeedFinder& finder) noexcept {
+ const auto* f=dynamic_cast<const SuffixSeedFinder*>(&finder);return f?f->nativeConfig():nullptr;
+}
+bool isNativeByteSuffixSeedFinder(const ISeedFinder& finder) noexcept {
+ const auto* f=dynamic_cast<const SuffixSeedFinder*>(&finder);return f&&f->usesNativeByte();
+}
+Status findFullUnique(const ISeedFinder& finder,const MappingRead& read,StageWorkspace& workspace,SeedBatch& out,FullUniqueProbe& probe) {
+ const auto before=probe.profile?std::chrono::steady_clock::now():std::chrono::steady_clock::time_point{};
+ const auto* f=dynamic_cast<const SuffixSeedFinder*>(&finder);const bool supported=f&&f->usesNativeByte();
+ if(probe.profile)probe.dispatch_ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-before).count();
+ if(!supported) {probe.hit.reset();probe.reason=FullUniqueReason::Unsupported;return finder.find(read,workspace,out);}
+ return f->findImpl(read,workspace,out,&probe);
+}
+
+Status findAnchorUnique(const ISeedFinder& finder,const MappingRead& read,StageWorkspace& workspace,SeedBatch& out,AnchorUniqueProbe& probe) {
+ const auto before=probe.profile?std::chrono::steady_clock::now():std::chrono::steady_clock::time_point{};
+ const auto* f=dynamic_cast<const SuffixSeedFinder*>(&finder);const bool supported=f&&f->usesNativeByte();
+ if(probe.profile)probe.dispatch_ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-before).count();
+ if(!supported){probe.accepted=false;probe.whole.hit.reset();probe.reason=AnchorUniqueReason::Unsupported;return finder.find(read,workspace,out);}
+ return f->findImpl(read,workspace,out,nullptr,&probe);
+}
+Status findAnchorPair(const ISeedFinder& finder,const MappingRead& read,StageWorkspace& workspace,SeedBatch& out,AnchorUniqueProbe& probe) {
+ const auto before=probe.profile?std::chrono::steady_clock::now():std::chrono::steady_clock::time_point{};
+ const auto* f=dynamic_cast<const SuffixSeedFinder*>(&finder);const bool supported=f&&f->usesNativeByte();
+ if(probe.profile)probe.dispatch_ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-before).count();
+ if(!supported){probe.accepted=false;probe.whole.hit.reset();probe.reason=AnchorUniqueReason::Unsupported;return finder.find(read,workspace,out);}
+ return f->findImpl(read,workspace,out,nullptr,&probe,true);
+}
+
+Status findSplicePair(const ISeedFinder& finder,const MappingRead& read,StageWorkspace& workspace,SeedBatch& out,SplicePairProbe& probe) {
+ const auto at=probe.old.profile?std::chrono::steady_clock::now():std::chrono::steady_clock::time_point{};
+ const auto* f=dynamic_cast<const SuffixSeedFinder*>(&finder);const bool supported=f&&f->usesNativeByte();
+ if(probe.old.profile)probe.dispatch_ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-at).count();
+ if(!supported){probe.reason=SplicePairReason::Unsupported;return finder.find(read,workspace,out);}
+ return f->findImpl(read,workspace,out,nullptr,&probe.old,true,&probe);
+}
+
+bool isPacked3SuffixSeedFinder(const ISeedFinder& finder) noexcept {
+    const auto* actual=dynamic_cast<const SuffixSeedFinder*>(&finder);
+    return actual && actual->usesPacked3();
+}
 
 std::shared_ptr<const ISeedFinder> makeSuffixSeedFinder(
     std::shared_ptr<const SuffixArrayIndex> index,

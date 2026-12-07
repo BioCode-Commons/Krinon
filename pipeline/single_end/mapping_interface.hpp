@@ -17,6 +17,9 @@ class ISingleCandidateMapper : public IStageKernel {
 public:
     virtual ~ISingleCandidateMapper() = default;
     // Mapping only; excludes selection, overlap, output, statistics, and RNG consumption.
+    // Successful CandidateSet owns every value; it retains no read/workspace/source pointers.
+    // Fragment/source identities are delivery/failure context, not candidate identity.
+    // The pipeline still selects and projects every read, even when a mapper reuses candidates.
     virtual Result<std::unique_ptr<StageWorkspace>> createWorkspace(const WorkspaceBudget&) const = 0;
     virtual Status mapSingle(const SingleMappingRead&, StageWorkspace&, CandidateSet& out) const = 0;
 };

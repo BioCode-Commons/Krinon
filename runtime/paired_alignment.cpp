@@ -1,4 +1,8 @@
+#include "../pipeline/single_end/interleaved_pipeline.hpp"
+#include <cstdlib>
+#include <cstdio>
 #include "defaults.hpp"
+#include "../pipeline/single_end/candidate_reuse.hpp"
 #include "../reads/fastq_prepare.hpp"
 #include "paired_alignment.hpp"
 #include "../seed_search/star_search.hpp"
@@ -39,6 +43,21 @@ void checked(Status value) {
 Result<PairedSamReport> runPairedSam(const PairedSamOptions& options) {
     const auto initialization_started=std::chrono::steady_clock::now();
     try {
+        const auto interleave_mode=checked(seInterleaveFromEnvironment());
+        if(interleave_mode==SeInterleaveMode::Four)std::fprintf(stderr,"se_interleave requested=4 actual=off reason=paired_end\n");
+        const auto* resolved_setting=std::getenv("KRINON_RESOLVED_REUSE");
+        const std::string_view resolved_mode=resolved_setting?resolved_setting:"off";
+        if(resolved_mode!="off"&&resolved_mode!="on"&&resolved_mode!="shadow")throw std::runtime_error("KRINON_RESOLVED_REUSE must be off, on, or shadow");
+        if(resolved_mode!="off")std::fprintf(stderr,"resolved_reuse requested=enabled actual=off reason=paired_end\n");
+        const auto* candidate_setting=std::getenv("KRINON_SE_CANDIDATE");
+        const std::string_view candidate_mode=candidate_setting?candidate_setting:"legacy";
+        if(candidate_mode!="legacy"&&candidate_mode!="full-unique"&&candidate_mode!="anchor-unique"&&candidate_mode!="anchor-pair"&&candidate_mode!="splice-pair")throw std::runtime_error("KRINON_SE_CANDIDATE must be legacy, full-unique, anchor-unique, anchor-pair or splice-pair");
+        if(candidate_mode=="splice-pair")std::fprintf(stderr,"splice_pair requested=splice-pair actual=legacy reason=paired_end\n");
+        if(candidate_mode=="anchor-pair")std::fprintf(stderr,"anchor_pair requested=anchor-pair actual=legacy reason=paired_end\n");
+        if(candidate_mode=="anchor-unique")std::fprintf(stderr,"anchor_unique requested=anchor-unique actual=legacy reason=paired_end\n");
+        if(candidate_mode=="full-unique")std::fprintf(stderr,"full_unique requested=full-unique actual=legacy reason=paired_end\n");
+        if (candidateReuseModeFromEnvironment()!=CandidateReuseMode::Off)
+            throw std::runtime_error("candidate reuse supports audited native SE only");
         if (options.outSAMorder != "Paired")
             throw std::runtime_error("input-order output has been removed; use Paired");
         if (!options.threads || options.threads > 256)

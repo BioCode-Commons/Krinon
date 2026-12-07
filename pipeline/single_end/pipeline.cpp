@@ -84,22 +84,9 @@ public:
         auto filtered = filterRead(mapping, candidates, selection, config_.filter);
         if (const auto* failure = std::get_if<Failure>(&filtered)) return *failure;
         const auto decision = std::get<FilterDecision>(std::move(filtered));
-        auto junctions = collectJunctions(mapping, candidates, selection,
-                                           decision, config_.sj);
-        if (const auto* failure = std::get_if<Failure>(&junctions)) return *failure;
-        auto output = bundle_.sam->projectSingle(read, candidates, selection,
-            decision, reference_->view(), config_.sam, config_.select,
-            config_.stitch, *stages->sam);
-        if (const auto* failure = std::get_if<Failure>(&output)) return *failure;
-        auto statistics = deriveStatistics(mapping, candidates, selection,
-            decision, std::get<ProjectedOutput>(output).disposition);
-        if (const auto* failure = std::get_if<Failure>(&statistics)) return *failure;
-        const std::array<std::string_view, 1> qualities{read.quality_for_output};
-        FragmentEffects effects{read.original.id,
-            std::get<FragmentJunctions>(std::move(junctions)),
-            std::get<ProjectedOutput>(std::move(output)),
-            std::get<StatsDelta>(std::move(statistics)),
-            deriveQualityHistogram(qualities)};
+        auto finalized=finalizeSingle(read,candidates,selection,decision,reference_->view(),config_,*bundle_.sam,*stages->sam);
+        if(const auto* failure=std::get_if<Failure>(&finalized))return *failure;
+        auto effects=std::get<FragmentEffects>(std::move(finalized));
         return SingleReadComputation{std::move(read), std::move(candidates),
             std::move(selection), decision, std::move(effects)};
     }
@@ -112,6 +99,29 @@ private:
 };
 
 } // namespace
+
+Result<FragmentEffects> finalizeSingle(const PreparedSingleRead& read,const CandidateSet& candidates,
+    const SelectionResult& selection,const FilterDecision& decision,const ReferenceView& reference,
+    const SinglePipelineConfig& config,const ISingleSamProjector& projector,StageWorkspace& workspace){
+    const auto& mapping=read.mapping.view();
+        auto junctions = collectJunctions(mapping, candidates, selection,
+                                           decision, config.sj);
+        if (const auto* failure = std::get_if<Failure>(&junctions)) return *failure;
+        auto output = projector.projectSingle(read, candidates, selection,
+            decision, reference, config.sam, config.select,
+            config.stitch, workspace);
+        if (const auto* failure = std::get_if<Failure>(&output)) return *failure;
+        auto statistics = deriveStatistics(mapping, candidates, selection,
+            decision, std::get<ProjectedOutput>(output).disposition);
+        if (const auto* failure = std::get_if<Failure>(&statistics)) return *failure;
+        const std::array<std::string_view, 1> qualities{read.quality_for_output};
+        FragmentEffects effects{read.original.id,
+            std::get<FragmentJunctions>(std::move(junctions)),
+            std::get<ProjectedOutput>(std::move(output)),
+            std::get<StatsDelta>(std::move(statistics)),
+            deriveQualityHistogram(qualities)};
+    return effects;
+}
 
 Result<std::shared_ptr<const ISingleReadPipeline>> composeSinglePipeline(
     ReferenceLease reference, SingleKernelBundle bundle,

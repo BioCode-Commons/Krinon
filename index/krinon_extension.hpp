@@ -90,6 +90,10 @@ public:
         const auto value = directory_[code];
         return {value.begin, value.begin + value.count};
     }
+    void prefetchEntry(std::uint64_t code) const noexcept {
+        const auto* p=directory_.words().packedBytes().data()+code*directory_.wordsPerEntry()*8;
+        __builtin_prefetch(p,0,1);
+    }
     unsigned presentPrefix(std::uint64_t code) const noexcept { return directory_[code].prefix; }
     std::span<const std::uint8_t> lcp() const noexcept { return lcp_; }
     KrinonSampleBucket sampleBucket(std::uint64_t code) const noexcept {

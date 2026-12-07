@@ -45,16 +45,33 @@ def full_key(row):
     return tuple(row[:11]) + tuple(sorted(row[11:]))
 
 
-def compare(reference, alternative, example_limit=10, *, unordered=False):
+def compare(reference, alternative, example_limit=10, *, unordered=False, input_fragments=None, differences=None):
     result = {name: 0 for name in (
         "groups", "reference_records", "alternative_records", "primary_different_groups",
         "primary_annotation_different_groups", "secondary_set_different_groups",
         "secondary_annotation_different_groups", "mapq_different_groups",
         "nh_different_groups", "hi_different_groups",
-        "record_order_different_groups", "full_record_different_groups")}
+        "record_order_different_groups", "full_record_different_groups", "full_multiset_different_groups")}
     result["examples"] = []
     groups = lambda path: ((name, list(rows)) for name, rows in groupby(records(path, unordered), key=lambda row: row.partition("\t")[0]))
-    for left, right in zip_longest(groups(reference), groups(alternative), fillvalue=(None, [])):
+    def joined():
+        if not unordered:
+            yield from zip_longest(groups(reference), groups(alternative), fillvalue=(None, []))
+            return
+        # Missing/extra names must not shift all later groups out of alignment.
+        left, right = iter(groups(reference)), iter(groups(alternative))
+        a, b = next(left, None), next(right, None)
+        while a is not None or b is not None:
+            if b is None or (a is not None and a[0] < b[0]):
+                yield a, (None, [])
+                a = next(left, None)
+            elif a is None or b[0] < a[0]:
+                yield (None, []), b
+                b = next(right, None)
+            else:
+                yield a, b
+                a, b = next(left, None), next(right, None)
+    for left, right in joined():
         name_a, a = left
         name_b, b = right
         result["groups"] += 1
@@ -83,11 +100,22 @@ def compare(reference, alternative, example_limit=10, *, unordered=False):
         fa, fb = list(map(full_key, a)), list(map(full_key, b))
         result["record_order_different_groups"] += Counter(fa) == Counter(fb) and fa != fb
         result["full_record_different_groups"] += fa != fb
+        multiset_diff = name_a != name_b or Counter(fa) != Counter(fb)
+        result["full_multiset_different_groups"] += multiset_diff
+        if multiset_diff and differences is not None:
+            differences.write(json.dumps({"reference_name": name_a, "alternative_name": name_b,
+                "primary_diff": primary_diff, "reference": ["\t".join(row) for row in a],
+                "alternative": ["\t".join(row) for row in b]}) + "\n")
         if fa != fb and len(result["examples"]) < example_limit:
             result["examples"].append({"group": result["groups"], "reference_name": name_a,
                 "alternative_name": name_b, "primary_diff": primary_diff,
                 "reference": ["\t".join(row) for row in a[:20]],
                 "alternative": ["\t".join(row) for row in b[:20]]})
+    denominator = result["groups"] if input_fragments is None else input_fragments
+    if denominator < result["groups"] or denominator < 0:
+        raise ValueError("input fragment count is smaller than the compared fragment union")
+    result["input_fragments"] = denominator
+    result["full_multiset_difference_rate"] = result["full_multiset_different_groups"] / denominator if denominator else 0.0
     result["primary_equal"] = result["primary_different_groups"] == 0
     return result
 
@@ -98,12 +126,22 @@ def main():
     parser.add_argument("alternative", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--unordered", action="store_true", help="Externally sort records before grouping")
+    parser.add_argument("--input-fragments", type=int, help="Include fragments with no SAM records on either side")
+    parser.add_argument("--max-difference-rate", type=float, help="Gate on all-field unordered fragment multiset differences")
+    parser.add_argument("--differences", type=Path, help="Write every changed fragment, without truncating its records")
     args = parser.parse_args()
-    result = compare(args.reference, args.alternative, unordered=args.unordered)
+    from contextlib import nullcontext
+    if args.max_difference_rate is not None and not 0 <= args.max_difference_rate <= 1:
+        parser.error("--max-difference-rate must be between 0 and 1")
+    with (args.differences.open("w") if args.differences else nullcontext()) as details:
+        result = compare(args.reference, args.alternative, unordered=args.unordered,
+            input_fragments=args.input_fragments, differences=details)
     text = json.dumps(result, indent=2) + "\n"
     if args.output:
         args.output.write_text(text)
     print(text, end="")
+    if args.max_difference_rate is not None:
+        return 0 if result["full_multiset_difference_rate"] <= args.max_difference_rate else 1
     return 0 if result["primary_equal"] else 1
 
 

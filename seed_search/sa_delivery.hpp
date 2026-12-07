@@ -34,6 +34,9 @@ public:
     virtual Status search(const MappingRead&, SuffixSeedSearchResult&) const = 0;
 };
 
+// Actual bound implementation, not the requested environment value.
+bool isPacked3SuffixSeedFinder(const ISeedFinder&) noexcept;
+
 std::shared_ptr<const ISeedFinder> makeSuffixSeedFinder(
     std::shared_ptr<const SuffixArrayIndex>,
     std::shared_ptr<const GenomeReferenceData>,

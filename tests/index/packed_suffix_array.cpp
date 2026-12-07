@@ -27,6 +27,18 @@ int main() {
                     if ((values[rank] >> bit) & 1)
                         expected[(rank*width+bit)/8] |=
                             std::uint8_t{1} << ((rank*width+bit)%8);
+            // Every starting offset and short tail, including nonzero guard
+            // bytes below, must decode exactly like scalar random access.
+            for (std::size_t first=0; first<values.size(); ++first) {
+                auto generic=packed.reader<0>(first);
+                for (auto i=first; i<values.size(); ++i)
+                    if (generic.next()!=values[i]) throw std::runtime_error("generic reader differs");
+                if (width==33) {
+                    auto sequential=packed.reader<33>(first);
+                    for (auto i=first; i<values.size(); ++i)
+                        if (sequential.next()!=values[i]) throw std::runtime_error("33-bit reader differs");
+                }
+            }
             if (packed.bitWidth() != width ||
                 packed.packedBytes().size() != (values.size()*width+7)/8 ||
                 !std::ranges::equal(packed.packedBytes(), expected) ||
@@ -48,6 +60,11 @@ int main() {
             // readable guard; those bytes need not be zero.
             owner->resize(owner->size()+7,0xa5);
             auto view=PackedSuffixArray::fromView(width,values.size(),*owner,owner);
+            if (width==33) for (std::size_t first=0; first<values.size(); ++first) {
+                auto sequential=view.reader<33>(first);
+                for (auto i=first; i<values.size(); ++i)
+                    if (sequential.next()!=values[i]) throw std::runtime_error("mapped reader differs");
+            }
             auto copy=view;
             owner.reset(); view=PackedSuffixArray{};
             if (!std::ranges::equal(copy,values)) throw std::runtime_error("mapped owner lifetime lost");

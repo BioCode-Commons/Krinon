@@ -178,24 +178,30 @@ void emit(std::ostream& output, const std::string& name, std::uint64_t window,
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 5 && argc != 7) {
-        std::cerr << "Usage: stitch-trace KRINON_INDEX_DIR READS.fastq STAR_TRACE.stderr OUTPUT.tsv\n";
+    if (argc < 5) {
+        std::cerr << "Usage: stitch-trace KRINON_INDEX_DIR READS.fastq STAR_TRACE.stderr OUTPUT.tsv "
+                     "[--stitch-backend star|krinon] [--best-details]\n";
         return 2;
     }
     try {
-        if (argc > 5) {
-            if (std::string_view(argv[5]) != "--stitch-backend")
-                throw std::runtime_error("unsupported stitch trace option");
-            const auto availability = requireAvailableStitchBackend(argv[6]);
-            if (const auto* error = std::get_if<Failure>(&availability)) throw std::runtime_error(error->message);
+        std::string selected_backend = "star";
+        bool best_details = false;
+        for (int i = 5; i < argc; ++i) {
+            const std::string_view flag(argv[i]);
+            if (flag == "--best-details") { best_details = true; continue; }
+            if (flag != "--stitch-backend" || ++i == argc)
+                throw std::runtime_error("unsupported or incomplete stitch trace option");
+            selected_backend = argv[i];
         }
+        const auto availability = requireAvailableStitchBackend(selected_backend);
+        if (const auto* error = std::get_if<Failure>(&availability)) throw std::runtime_error(error->message);
         auto progress = StageProgress::fromEnvironment(
             std::string(argv[4]) + ".timing.tsv",
             timedStageBit(TimedStage::Stitch));
         const auto reads = loadFastq(argv[2]);
         const auto reference = checked(loadGenomeReference(argv[1]));
         const auto view = reference->view();
-        const auto stitcher = checked(bindSingleStitchBackend(argc == 7 ? argv[6] : "star", reference));
+        const auto stitcher = checked(bindSingleStitchBackend(selected_backend, reference));
         const auto config = starConfig();
         const auto score = starScore();
         const CompatibilityLimits limits{650, 1024, 20, 10000, 255};
@@ -253,7 +259,12 @@ int main(int argc, char** argv) {
                     sjdb == std::numeric_limits<std::uint64_t>::max() ?
                         std::optional<JunctionId>{} :
                         std::optional<JunctionId>{JunctionId{sjdb}}});
-            } else if (line.rfind("STITCH_OUT\t", 0) == 0) {
+            } else if (line.rfind("STITCH_OUT\t", 0) == 0 || line.rfind("STITCH_WINDOW_END\t", 0) == 0) {
+                if (line.rfind("STITCH_WINDOW_END\t", 0) == 0) {
+                    const auto f = fields(line);
+                    if (f.size() != 3 || f[1] != current_name || number(f, 2) != window.id.value)
+                        throw std::runtime_error("invalid STITCH_WINDOW_END row");
+                }
                 if (window.seeds.size() != expected_seeds)
                     throw std::runtime_error("STAR stitch window seed count differs");
                 const auto found = reads.find(current_name);
@@ -279,10 +290,11 @@ int main(int argc, char** argv) {
                 ++processed;
                 total_candidates += result.candidates.size();
                 seconds += double(elapsed)/1e9;
-            } else if (line.rfind("STITCH_BEST\t", 0) == 0) {
+            } else if (line.rfind("STITCH_BEST\t", 0) == 0 || line.rfind("STITCH_READ_END\t", 0) == 0) {
                 const auto f = fields(line);
-                if (f.size() != 8 || f[1] != current_name)
-                    throw std::runtime_error("invalid STITCH_BEST row");
+                const bool read_end = line.rfind("STITCH_READ_END\t", 0) == 0;
+                if (f.size() != (read_end ? 2U : 8U) || f[1] != current_name)
+                    throw std::runtime_error("invalid stitch read-end row");
                 const auto found = reads.find(current_name);
                 if (found == reads.end() || found->second.size() != read_length)
                     throw std::runtime_error("STAR stitch read not present in FASTQ");
@@ -304,9 +316,30 @@ int main(int argc, char** argv) {
                            << best.chromosome.value << '\t'
                            << static_cast<unsigned>(best.orientation) << '\t'
                            << result.windows.size() << '\n';
+                    if (best_details) {
+                        // This is the actual best from the complete window batch,
+                        // not a best chosen from the individual-window replays.
+                        const auto& m = best.metrics;
+                        output << "STITCH_BEST_DETAIL\t" << current_name << '\t'
+                               << best.id.value << '\t' << best.window.value << '\t'
+                               << m.score << '\t' << m.matches << '\t' << m.mismatches << '\t'
+                               << m.mapped_length << '\t' << best.read_length << '\t'
+                               << best.genome_start.value << '\t' << best.genome_length << '\t'
+                               << best.chromosome.value << '\t' << static_cast<unsigned>(best.orientation)
+                               << '\t' << best.blocks.size() << '\n';
+                        for (std::size_t i = 0; i < best.blocks.size(); ++i) {
+                            const auto& b = best.blocks[i];
+                            output << "STITCH_BEST_EXON\t" << current_name << '\t'
+                                   << best.id.value << '\t' << i << '\t' << b.read_start.value << '\t'
+                                   << b.genome_start.value << '\t' << b.length << '\t'
+                                   << static_cast<unsigned>(b.mate) << '\t'
+                                   << (b.sjdb ? b.sjdb->value : std::numeric_limits<std::uint64_t>::max()) << '\n';
+                        }
+                    }
                 } else {
                     output << "STITCH_BEST\t" << current_name
                            << "\t0\t0\t0\t0\t0\t0\n";
+                    if (best_details) output << "STITCH_BEST_NONE\t" << current_name << '\n';
                 }
                 current_windows.clear();
                 progress.endRead();

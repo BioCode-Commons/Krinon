@@ -2,10 +2,20 @@
 #include "../common/binary.hpp"
 #include "../common/file_identity.hpp"
 #include "../common/sha256.hpp"
+#include "../common/owned_page_range.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cerrno>
+#include <cinttypes>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#if defined(__linux__)
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 #include <fstream>
 #include <limits>
 #include <unordered_set>
@@ -282,8 +292,51 @@ Result<std::shared_ptr<const GenomeReferenceData>> loadGenomeReference(
     if (forward_size>std::numeric_limits<std::size_t>::max()-40 ||
         synthetic_size>std::numeric_limits<std::size_t>::max()-40-forward_size)
         return referenceError(ErrorKind::Capacity,"reference buffer length overflow");
-    auto sequence=std::make_shared<std::vector<BaseCode>>(
-        forward_size+synthetic_size+40,BaseCode::GenomePadding);
+    const auto* setting=std::getenv("KRINON_INDEX_ANON_HUGE");
+    const bool huge=setting && std::strcmp(setting,"1")==0;
+    const auto bytes=forward_size+synthetic_size+40;
+    std::shared_ptr<std::vector<BaseCode>> sequence;
+    std::uintptr_t begin=0, page=0;
+    std::pair<std::size_t,std::size_t> advice{};
+    const char* outcome="unsupported";
+    const char* reason="platform";
+    int saved_errno=0;
+    long pid=0;
+    const auto record=[&](const char* phase) {
+        if (huge) std::fprintf(stderr,
+            "reference_genome_advice phase=%s pid=%ld buffer_begin=%" PRIuPTR
+            " buffer_bytes=%" PRIu64 " page_bytes=%" PRIuPTR
+            " advice_begin=%" PRIuPTR " advice_bytes=%zu outcome=%s reason=%s errno=%d\n",
+            phase,pid,begin,bytes,page,begin+advice.first,advice.second,
+            outcome,reason,saved_errno);
+    };
+    if (huge) {
+        sequence=std::make_shared<std::vector<BaseCode>>();
+        sequence->reserve(bytes);
+        sequence->push_back(BaseCode::GenomePadding);
+        // Nonempty data() is the allocation start; reserve keeps it stable through
+        // resize(bytes). Advise allocated storage, never access unconstructed elements.
+        begin=reinterpret_cast<std::uintptr_t>(sequence->data());
+#if defined(__linux__) && defined(MADV_HUGEPAGE)
+        pid=static_cast<long>(::getpid());
+        const auto size=::sysconf(_SC_PAGESIZE);
+        if (size<=0) { outcome="skipped"; reason="page_size"; }
+        else {
+            page=static_cast<std::uintptr_t>(size);
+            advice=detail::genomeAdviceRange(begin,bytes,page);
+            if (advice.second==0) { outcome="skipped"; reason="no_complete_pages"; }
+            else if (::madvise(reinterpret_cast<void*>(begin+advice.first),
+                               advice.second,MADV_HUGEPAGE)==0) {
+                outcome="advised"; reason="none";
+            } else { saved_errno=errno; outcome="fallback"; reason="madvise"; }
+        }
+#endif
+        record("before_init");
+        sequence->resize(bytes,BaseCode::GenomePadding);
+    } else {
+        sequence=std::make_shared<std::vector<BaseCode>>(
+            forward_size+synthetic_size+40,BaseCode::GenomePadding);
+    }
     storage->sequence_storage=sequence;
     storage->forward=std::span<const BaseCode>(*sequence).subspan(20,forward_size);
     in.read(reinterpret_cast<char*>(sequence->data()+20),
@@ -300,6 +353,7 @@ Result<std::shared_ptr<const GenomeReferenceData>> loadGenomeReference(
     auto reference=std::shared_ptr<const GenomeReferenceData>(new GenomeReferenceData(
         std::move(storage),std::move(junctions),overhang,std::move(sequence),
         std::move(stored_semantic)));
+    record("ready");
     return reference;
 }
 

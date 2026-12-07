@@ -310,7 +310,12 @@ Result<IndexExtensionLease> KrinonExtensionBackend::read(const std::filesystem::
     in.seekg(0, std::ios::end);
     const auto file_size = in.tellg();
     in.seekg(tables_begin);
-    const auto mapping = file_size > 0 ? MappedIndexFile::open(path, file_size) : nullptr;
+    std::shared_ptr<MappedIndexFile> mapping;
+    try {
+        if (file_size>0) mapping=MappedIndexFile::open(path,file_size);
+    } catch (const IndexMappingError& error) {
+        return extensionError(error.what());
+    }
     PackedSuffixArray starts, counts, lengths;
     if (version == 1) {
         for (auto* array : {&starts, &counts, &lengths, &out.samples_})

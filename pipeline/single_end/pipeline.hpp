@@ -37,6 +37,11 @@ public:
         PreparedSingleRead&&, StageWorkspace&, LegacyRandomState&) const = 0;
 };
 
+// Shared post-selection path. Compact resolved values must never re-enter selection/filter.
+Result<FragmentEffects> finalizeSingle(const PreparedSingleRead&,const CandidateSet&,
+    const SelectionResult&,const FilterDecision&,const ReferenceView&,
+    const SinglePipelineConfig&,const ISingleSamProjector&,StageWorkspace&);
+
 // Independent orchestration implementations; neither factory takes the other pipeline.
 Result<std::shared_ptr<const ISingleReadPipeline>> composeSinglePipeline(
     ReferenceLease, SingleKernelBundle, const SinglePipelineConfig&);

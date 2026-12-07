@@ -1,7 +1,17 @@
 #include "krinon_search.hpp"
+#include "interleaved_test_events.hpp"
+#include "krinon_packed_search.hpp"
 
 #include <algorithm>
 #include <cstring>
+#include <cerrno>
+#include <cinttypes>
+#include <cstdio>
+#include <cstdlib>
+#if defined(__linux__)
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 #include <utility>
 
 namespace krinon::star2711b {
@@ -13,6 +23,40 @@ KrinonSeedSearch::KrinonSeedSearch(std::shared_ptr<const SuffixArrayIndex> index
       extension_(std::move(extension)), config_(config),
       genome_(std::make_unique_for_overwrite<std::uint8_t[]>(index_->physicalLength())),
       lcp_(extension_->lcp().data()) {
+    const auto* setting=std::getenv("KRINON_INDEX_ANON_HUGE");
+    const bool huge=setting && std::strcmp(setting,"1")==0;
+    const auto begin=reinterpret_cast<std::uintptr_t>(genome_.get());
+    const auto bytes=index_->physicalLength();
+    std::uintptr_t page=0;
+    std::pair<std::size_t,std::size_t> advice{};
+    const char* outcome="unsupported";
+    const char* reason="platform";
+    int saved_errno=0;
+    long pid=0;
+    if (huge) {
+#if defined(__linux__) && defined(MADV_HUGEPAGE)
+        pid=static_cast<long>(::getpid());
+        const auto size=::sysconf(_SC_PAGESIZE);
+        if (size<=0) { outcome="skipped"; reason="page_size"; }
+        else {
+            page=static_cast<std::uintptr_t>(size);
+            advice=detail::genomeAdviceRange(begin,bytes,page);
+            if (advice.second==0) { outcome="skipped"; reason="no_complete_pages"; }
+            else if (::madvise(genome_.get()+advice.first,advice.second,MADV_HUGEPAGE)==0) {
+                outcome="advised"; reason="none";
+            } else { saved_errno=errno; outcome="fallback"; reason="madvise"; }
+        }
+#endif
+    }
+    const auto record=[&](const char* phase) {
+        if (huge) std::fprintf(stderr,
+            "seed_genome_advice phase=%s pid=%ld buffer_begin=%" PRIuPTR
+            " buffer_bytes=%" PRIu64 " page_bytes=%" PRIuPTR
+            " advice_begin=%" PRIuPTR " advice_bytes=%zu outcome=%s reason=%s errno=%d\n",
+            phase,pid,begin,bytes,page,begin+advice.first,advice.second,
+            outcome,reason,saved_errno);
+    };
+    record("before_init");
     // Match the core SA's physical coordinates once, before workers start.
     // Each forward/reverse segment ends with the existing 20-base separator.
     auto* destination = genome_.get();
@@ -29,6 +73,7 @@ KrinonSeedSearch::KrinonSeedSearch(std::shared_ptr<const SuffixArrayIndex> index
         std::fill_n(destination, 20, static_cast<std::uint8_t>(BaseCode::GenomePadding));
         destination += 20;
     }
+    record("ready");
 }
 
 KrinonSeedSearch::Match KrinonSeedSearch::longest(std::span<const BaseCode> query) const {
@@ -194,6 +239,7 @@ KrinonSeedSearch::Match KrinonSeedSearch::longest(std::span<const BaseCode> quer
 
 void KrinonSeedSearch::preparePrefixes(Match match, std::uint64_t length,
     std::uint64_t stride, std::span<SuffixSeedPrefix> prefixes) const {
+    KRINON_PREFIX_EVENT(match.length,match.suffixes.begin,match.suffixes.end,length,stride,prefixes.size());
     auto begin = match.suffixes.begin, end = match.suffixes.end;
     for (std::size_t i = 0; i < prefixes.size(); ++i) {
         const auto requested = length - i * stride;
@@ -221,6 +267,7 @@ void KrinonSeedSearch::preparePrefixes(Match match, std::uint64_t length,
 
 bool KrinonSeedSearch::store(SuffixSeedSearchResult& out, Match match,
     std::uint64_t offset, unsigned direction, MateId mate_id) const {
+    KRINON_STORE_EVENT(match.length,match.suffixes.begin,match.suffixes.end,offset,direction,mate_id,out.pieces.size());
     auto& counters = out.counters;
     const auto count = match.suffixes.end - match.suffixes.begin;
     if (count > config_.seedMultimapNmax) {
@@ -305,7 +352,7 @@ Status KrinonSeedSearch::search(const MappingRead& read, SuffixSeedSearchResult&
                         if (!prefixes_ready[source]) {
                             if (!initial_ready[source]) {
                                 const auto source_origin = source ? length - first - size : first;
-                                initial_match[source] = longest(std::span(read.encoded[source ? 2 : 0]).subspan(source_origin, size));
+                                KRINON_LOOKUP_SITE(0); initial_match[source] = KRINON_NATURAL_LOOKUP(std::span(read.encoded[source ? 2 : 0]).subspan(source_origin, size));
                                 initial_ready[source] = true;
                             }
                             out.prefixes[source].resize(starts);
@@ -326,11 +373,11 @@ Status KrinonSeedSearch::search(const MappingRead& read, SuffixSeedSearchResult&
                             Match match;
                             if (consumed == 0) {
                                 if (!initial_ready[direction]) {
-                                    initial_match[direction] = longest(sequence.subspan(origin, size));
+                                    KRINON_LOOKUP_SITE(1); initial_match[direction] = KRINON_NATURAL_LOOKUP(sequence.subspan(origin, size));
                                     initial_ready[direction] = true;
                                 }
                                 match = initial_match[direction];
-                            } else match = longest(sequence.subspan(origin + consumed, remaining));
+                            } else { KRINON_LOOKUP_SITE(3); match = KRINON_NATURAL_LOOKUP(sequence.subspan(origin + consumed, remaining)); }
                             if (match.length == 0)
                                 return Failure{ErrorKind::Index, Stage::Seed, read.fragment, 1,
                                                "zero-length seed would not advance"};
@@ -348,7 +395,7 @@ Status KrinonSeedSearch::search(const MappingRead& read, SuffixSeedSearchResult&
                 if (config_.seedSearchLmax) {
                     const auto available = direction ? first + size - initial : size - initial;
                     const auto requested = std::min(config_.seedSearchLmax, available);
-                    const auto match = longest(sequence.subspan(origin + initial, requested));
+                    KRINON_LOOKUP_SITE(4); const auto match = KRINON_NATURAL_LOOKUP(sequence.subspan(origin + initial, requested));
                     const auto offset = direction ? first + size - initial - match.length : first + initial;
                     if (!store(out, match, offset, direction, split.mate))
                         return Failure{ErrorKind::Capacity, Stage::Seed, read.fragment, 1,
@@ -369,8 +416,34 @@ Result<std::shared_ptr<const ISeedFinder>> makeKrinonSeedFinder(
     auto reference = std::static_pointer_cast<const GenomeReferenceData>(bundle.reference);
     auto extension = std::static_pointer_cast<const KrinonSearchExtension>(
         bundle.findExtension(krinon_search_extension_id));
-    auto search = std::make_unique<KrinonSeedSearch>(index, reference, std::move(extension),
-                                                   plan->compatibility_policy);
+    const auto* setting = std::getenv("KRINON_SEED_GENOME");
+    const std::string_view requested = setting ? setting : "byte";
+    if (requested != "byte" && requested != "packed3")
+        return Failure{ErrorKind::Config, Stage::Seed, {}, 1,
+                       "KRINON_SEED_GENOME must be byte or packed3"};
+    std::unique_ptr<ISuffixSeedSearch> search;
+    const char* actual = "byte";
+    const char* reason = "none";
+    if (requested == "packed3") {
+        const auto layout = detail::inspectPackedSeedText(reference->storage().forward,
+            reference->synthetic(), index->physicalLength());
+        if (layout) {
+            const auto* pack_setting = std::getenv("KRINON_PACKED_PACKER");
+            const std::string_view pack_requested = pack_setting ? pack_setting : "scalar";
+            const auto selected = detail::selectPackedPacker(pack_requested, detail::packedPackerHasBmi2());
+            if (const auto* failure = std::get_if<Failure>(&selected)) return *failure;
+            const auto packer = std::get<detail::PackedPacker>(selected);
+            std::fprintf(stderr, "KRINON_PACKED_PACKER requested=%.*s actual=%s\n",
+                static_cast<int>(pack_requested.size()), pack_requested.data(), detail::packedPackerName(packer));
+            search = std::make_unique<KrinonPackedSeedSearch>(index, reference, extension,
+                plan->compatibility_policy, layout, packer);
+            actual = "packed3";
+        } else reason = layout.reason;
+    }
+    if (!search) search = std::make_unique<KrinonSeedSearch>(index, reference, extension,
+                                                           plan->compatibility_policy);
+    std::fprintf(stderr, "KRINON_SEED_GENOME requested=%.*s actual=%s reason=%s\n",
+        static_cast<int>(requested.size()), requested.data(), actual, reason);
     auto native_plan = std::make_shared<SeedSearchPlan>(*plan);
     native_plan->delivery.hit_order = HitOrder::BackendNative;
     return makeSuffixSeedFinder(std::move(index), std::move(reference), std::move(native_plan),

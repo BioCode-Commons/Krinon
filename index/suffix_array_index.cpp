@@ -353,8 +353,13 @@ Result<SearchIndexLease> SuffixArrayIndexBackend::load(const SearchIndexRequest&
         return indexError(ErrorKind::Index, "index payload exceeds stream limits");
     using Clock=std::chrono::steady_clock;
     const auto read_started=Clock::now();
-    const auto mapping=version==4 ? MappedIndexFile::open(request.artifact,bytes, load_prefix_ ? bytes :
-        static_cast<std::uint64_t>(header_bytes)+suffix_bytes+7) : nullptr;
+    std::shared_ptr<MappedIndexFile> mapping;
+    try {
+        if (version==4) mapping=MappedIndexFile::open(request.artifact,bytes, load_prefix_ ? bytes :
+            static_cast<std::uint64_t>(header_bytes)+suffix_bytes+7);
+    } catch (const IndexMappingError& error) {
+        return indexError(ErrorKind::Index,error.what());
+    }
     PackedSuffixArray suffixes;
     try {
         if (mapping) {

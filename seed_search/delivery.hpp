@@ -1,6 +1,7 @@
 #pragma once
 
 #include <utility>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -62,6 +63,21 @@ struct SeedHitBlock {
     MateId mate;
     std::optional<JunctionId> junction;
 };
+// Borrowed coordinate labels, immutable for the entire synchronous visit.
+// Invalid or unavailable selection metadata conservatively delivers the block.
+struct SeedBlockSelection {
+    std::array<std::span<const std::uint16_t>, 2> labels{};
+    unsigned bin_shift = 0;
+    std::uint16_t excluded_label = UINT16_MAX;
+    bool includes(GenomeOffset start, Orientation orientation) const noexcept {
+        const auto strand = static_cast<unsigned>(orientation);
+        if (strand >= labels.size() || bin_shift >= 64) return true;
+        const auto bins = labels[strand];
+        if (bins.empty()) return true;
+        const auto bin = start.value >> bin_shift;
+        return bin >= bins.size() || bins[bin] != excluded_label;
+    }
+};
 struct SeedHit {
     ChromosomeId chromosome;
     Orientation orientation;
@@ -85,10 +101,15 @@ public:
     // Produce at most max_hits logical hits; empty pages are allowed only at EOF.
     virtual Status next(std::uint64_t max_hits, SeedHitPage& out) = 0; // Reuse caller-owned capacity.
 };
+struct SuffixSeedNativeView;
+
 class ISeedOccurrenceSource {
 public:
     virtual ~ISeedOccurrenceSource() = default;
     virtual const OccurrenceSourceIdentity& identity() const noexcept = 0;
+    // Borrowed only during one synchronous build. The caller retains this source
+    // lease; no pointer/span may escape that call or survive a source reclaim.
+    virtual bool borrowNativeView(SuffixSeedNativeView&) const noexcept { return false; }
     // Fresh cursors support the anchor pass, distribution pass, and shadow replay.
     virtual Result<std::unique_ptr<ISeedHitCursor>> open(
         OccurrenceHandle) const = 0; // Caller supplies this source's handle; order is fixed by delivery.
@@ -121,6 +142,15 @@ public:
             for (const auto& block : hit.blocks)
                 if (!callback(block, hit.orientation)) return false;
             return true;
+        });
+    }
+    // Selection is per projected block (including each junction side). Neither
+    // labels nor callback escape this call. Rejected blocks do not cancel or
+    // suppress source errors; the first selected false callback stops delivery.
+    virtual Status visitSelectedBlocks(OccurrenceHandle handle, const SeedBlockSelection& selection,
+        const std::function<bool(const SeedHitBlock&, Orientation)>& callback) const {
+        return visitBlocks(handle, [&selection, &callback](const SeedHitBlock& block, Orientation orientation) {
+            return !selection.includes(block.genome_start, orientation) || callback(block, orientation);
         });
     }
     // Anchor pass needs only oriented genomic starts. A junction contributes

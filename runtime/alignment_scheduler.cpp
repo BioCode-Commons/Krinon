@@ -1,3 +1,4 @@
+#include <cstdio>
 #include "../splice_junction/table_writer.hpp"
 #include "alignment_scheduler.hpp"
 
@@ -90,7 +91,7 @@ Result<ParallelAlignReport> runParallelAlignment(
     IReadSource& source, IOutputSink& sink, std::span<const std::byte> header,
     const SjOutputConfig& config, const ReferenceMetadata& metadata,
     std::uint32_t threads, std::uint64_t target_bytes,
-    WorkspaceFactory workspace_factory, FragmentComputer compute) {
+    WorkspaceFactory workspace_factory, FragmentComputer compute,BatchComputer batch_compute) {
     if (!threads || threads > 256)
         return runtimeFailure("invalid worker count");
     const bool parallel_output = sink.concurrentWrites();
@@ -116,6 +117,7 @@ Result<ParallelAlignReport> runParallelAlignment(
             workers.emplace_back([&, id, parallel_input] {
                 try {
                     auto workspace = unwrap(workspace_factory());
+                    reductions[id].workspace_created=true;
                     LegacyRandomState random{};
                     random.engine.seed(777);
                     while (!stopped.load(std::memory_order_relaxed)) {
@@ -131,6 +133,19 @@ Result<ParallelAlignReport> runParallelAlignment(
                         done.output.fragments.reserve(task->fragments.size());
                         done.junctions.reserve(task->fragments.size());
                         done.statistics.reserve(task->fragments.size());
+                        if(batch_compute){
+                            const auto consume=[](void* context,FragmentEffects&& effects)->Status{
+                                auto& done=*static_cast<CompletedBatch*>(context);
+                                auto encoded=encodeSam(effects.fragment,effects.output);
+                                if(auto* f=std::get_if<Failure>(&encoded))return *f;
+                                done.sam_records+=effects.output.records.size();
+                                done.output.fragments.push_back(std::get<EncodedFragment>(std::move(encoded)));
+                                done.junctions.push_back(std::move(effects.junctions));
+                                done.statistics.push_back(effects.statistics);return std::monostate{};
+                            };
+                            unwrap(batch_compute(*task,*workspace,random,&done,consume,stopped));
+                            if(stopped.load(std::memory_order_relaxed))return;
+                        }else
                         for (auto& fragment : task->fragments) {
                             if (stopped.load(std::memory_order_relaxed)) return;
                             auto effects = unwrap(compute(std::move(fragment), *workspace, random));
@@ -142,6 +157,7 @@ Result<ParallelAlignReport> runParallelAlignment(
                         if (parallel_output) unwrap(sink.submit(std::move(done.output)));
                         else {
                             std::lock_guard lock(output_mutex);
+                            if(batch_compute&&stopped.load(std::memory_order_relaxed))return;
                             unwrap(sink.submit(std::move(done.output)));
                         }
                         reductions[id].add(task->id, done.junctions, done.statistics, done.sam_records);
@@ -154,6 +170,8 @@ Result<ParallelAlignReport> runParallelAlignment(
       catch (const std::exception& error) { fail(runtimeFailure(error.what())); }
     for (auto& worker : workers) worker.join();
     if (!failure) {
+        unsigned created=0,active=0;for(const auto& reduction:reductions){created+=reduction.workspace_created;active+=reduction.report.fragments!=0;}
+        std::fprintf(stderr,"alignment_workers requested=%u created=%u active=%u\n",threads,created,active);
         auto result = finishConcurrentAlignment(reductions, sink, config, metadata);
         if (const auto* error = std::get_if<Failure>(&result)) failure = *error;
         else return result;
@@ -163,5 +181,14 @@ Result<ParallelAlignReport> runParallelAlignment(
     return *failure;
 }
 
+
+Result<ParallelAlignReport> runParallelAlignment(
+    IReadSource& source,IOutputSink& sink,std::span<const std::byte> header,
+    const SjOutputConfig& config,const ReferenceMetadata& metadata,
+    std::uint32_t threads,std::uint64_t target_bytes,WorkspaceFactory workspace_factory,
+    FragmentComputer compute){
+    return runParallelAlignment(source,sink,header,config,metadata,threads,target_bytes,
+        std::move(workspace_factory),std::move(compute),{});
+}
 
 } // namespace krinon::star2711b

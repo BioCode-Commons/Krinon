@@ -83,6 +83,8 @@ public:
 
 } // namespace
 
+bool isStarAlignmentSelector(const IAlignmentSelector& s) noexcept { return dynamic_cast<const StarAlignmentSelector*>(&s)!=nullptr; }
+
 std::shared_ptr<const IAlignmentSelector> makeStarAlignmentSelector() {
     return std::make_shared<StarAlignmentSelector>();
 }

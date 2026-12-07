@@ -86,6 +86,50 @@ public:
             value |= read_word(source+8) << (64-shift);
         return value & mask_;
     }
+    // Width 33 is a specialized sequential decoder; Width 0 keeps all other
+    // packed formats on their existing random accessor. The caller chooses
+    // Width 33 only for a 33-bit array and consumes in-range ranks.
+    template<unsigned Width> class Reader {
+        static_assert(Width == 0 || Width == 33);
+    public:
+        Reader(const PackedSuffixArray& owner, std::size_t first)
+            : owner_(owner), rank_(first) {
+            if constexpr (Width == 33) {
+                bytes_ = owner.data_ + first*33/8;
+                shift_ = first%8;
+            }
+        }
+        std::uint64_t next() noexcept {
+            if constexpr (Width == 0) return owner_[rank_++];
+            else {
+                std::uint64_t word;
+                if constexpr (std::endian::native == std::endian::little)
+                    std::memcpy(&word, bytes_, 8);
+                else {
+                    word = 0;
+                    for (unsigned i=0; i<8; ++i) word |= std::uint64_t(bytes_[i]) << (8*i);
+                }
+                const auto result = (word >> shift_) & 0x1ffffffffULL;
+                ++shift_;
+                bytes_ += 4 + (shift_ >> 3);
+                shift_ &= 7;
+                return result;
+            }
+        }
+    private:
+        const PackedSuffixArray& owner_;
+        std::size_t rank_;
+        const std::uint8_t* bytes_ = nullptr;
+        unsigned shift_ = 0;
+    };
+    template<unsigned Width> Reader<Width> reader(std::size_t first) const {
+        return Reader<Width>(*this, first);
+    }
+    void prefetchRank(std::size_t rank) const noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+        __builtin_prefetch(data_ + rank*width_/8, 0, 1);
+#endif
+    }
     std::size_t size() const noexcept { return count_; }
     bool empty() const noexcept { return count_ == 0; }
     std::uint8_t bitWidth() const noexcept { return width_; }

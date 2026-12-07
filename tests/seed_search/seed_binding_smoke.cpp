@@ -1,5 +1,7 @@
 #include "../../runtime/reference_service.hpp"
 #include "../../seed_search/star_search.hpp"
+#include "../../seed_search/sa_delivery.hpp"
+#include "../../seed_search/sa_delivery_native.hpp"
 
 #include <algorithm>
 #include <array>
@@ -36,6 +38,256 @@ std::string snapshot(const StarSeedSearchResult& result) {
         out << ';' << p.read_start << ',' << p.length << ',' << p.direction << ',' << p.multiplicity
             << ',' << p.sa_begin << ',' << p.sa_end << ',' << p.fragment;
     return out.str();
+}
+
+class FixedPieceSearch final : public ISuffixSeedSearch {
+public:
+    explicit FixedPieceSearch(std::vector<SuffixSeedPiece> pieces) : pieces_(std::move(pieces)) {}
+    Status search(const MappingRead&, SuffixSeedSearchResult& out) const override {
+        out.pieces = pieces_;
+        out.splits.clear();
+        out.map_marker = 0;
+        return std::monostate{};
+    }
+private:
+    std::vector<SuffixSeedPiece> pieces_;
+};
+
+void checkFixedDelivery(const std::shared_ptr<const GenomeReferenceData>& reference,
+    const std::shared_ptr<const SuffixArrayIndex>& original_index,
+    const std::shared_ptr<const SeedSearchPlan>& plan) {
+    const auto real = reference->storage().forward.size();
+    const auto synthetic = reference->synthetic().size();
+    const auto overhang = reference->sjdbOverhang();
+    constexpr std::uint64_t length = 8;
+    if (real < length || overhang < length || synthetic < 2 * overhang + 1)
+        throw std::runtime_error("fixed delivery fixture requires real and junction sequences");
+    const auto forward_synthetic = 2 * real + 40;
+    const auto reverse_synthetic = forward_synthetic + synthetic + 20;
+    // The initial interval emits no blocks: donor-only, ending exactly at the
+    // split, and acceptor-only. No position is in a 20-byte physical guard.
+    std::vector<std::uint64_t> positions{
+        forward_synthetic, forward_synthetic + overhang - length, forward_synthetic + overhang,
+        0, real - length, real + 20, 2 * real + 20 - length,
+    };
+    for (std::size_t junction = 0; junction < reference->junctions().size(); ++junction) {
+        const auto base = junction * (2 * overhang + 1);
+        for (const auto within : {std::uint64_t{0}, overhang - length, overhang - length + 1,
+            overhang - 1, overhang, 2 * overhang - length}) {
+            const auto offset = base + within;
+            positions.push_back(forward_synthetic + offset);
+            positions.push_back(reverse_synthetic + synthetic - (offset + length));
+        }
+        // Identical ranks deliberately preserve repeated donor/acceptor pairs.
+        positions.push_back(forward_synthetic + base + overhang - 1);
+        positions.push_back(positions.back());
+    }
+    // Physical endpoints of both synthetic regions, still outside the guards.
+    positions.push_back(forward_synthetic + synthetic - length);
+    positions.push_back(reverse_synthetic);
+    const std::array<std::pair<std::uint64_t, std::uint64_t>, 4> regions{{
+        {0, real}, {real + 20, 2 * real + 20},
+        {forward_synthetic, forward_synthetic + synthetic}, {reverse_synthetic, reverse_synthetic + synthetic},
+    }};
+    std::array<bool, 4> seen_regions{};
+    for (const auto position : positions) {
+        bool valid = false;
+        for (unsigned region = 0; region < regions.size(); ++region) {
+            if (position >= regions[region].first && position + length <= regions[region].second) {
+                seen_regions[region] = valid = true;
+                break;
+            }
+        }
+        if (!valid) throw std::runtime_error("fixed delivery position touches a physical guard");
+    }
+    if (!std::all_of(seen_regions.begin(), seen_regions.end(), [](bool seen) { return seen; }))
+        throw std::runtime_error("fixed delivery fixture missed a physical region");
+    std::vector<SuffixSeedPiece> pieces;
+    for (std::uint64_t direction = 0; direction < 2; ++direction) {
+        for (std::uint64_t mate = 0; mate < 2; ++mate) {
+            const auto read_start = mate ? 23 : 3;
+            pieces.push_back({std::uint64_t(read_start), length, direction, positions.size(),
+                0, positions.size() - 1, mate});
+            pieces.push_back({std::uint64_t(read_start), length, direction, 3, 0, 2, mate});
+            // Start the packed reader at a nonzero/non-byte-aligned rank too.
+            pieces.push_back({std::uint64_t(read_start), length, direction, positions.size() - 1,
+                1, positions.size() - 1, mate});
+        }
+    }
+    const auto block_text = [](const SeedHitBlock& block, Orientation orientation) {
+        std::ostringstream out;
+        out << block.read_start.value << ',' << block.genome_start.value << ',' << block.length << ','
+            << unsigned(block.mate) << ',' << (block.junction ? block.junction->value : UINT64_MAX) << ','
+            << unsigned(orientation);
+        return out.str();
+    };
+    std::array<std::vector<std::vector<std::string>>, 2> generic_results;
+    for (const bool packed33 : {false, true}) {
+        auto suffixes = packed33 ? PackedSuffixArray::zeroed(positions.size(), 33) :
+            PackedSuffixArray(positions, original_index->physicalLength());
+        if (packed33)
+            for (std::size_t rank = 0; rank < positions.size(); ++rank) suffixes.set(rank, positions[rank]);
+        if ((suffixes.bitWidth() == 33) != packed33)
+            throw std::runtime_error("fixed delivery fixture did not select both packed-reader paths");
+        auto index = std::make_shared<SuffixArrayIndex>(original_index->identity(), reference,
+            std::filesystem::path{}, "fixed-delivery-test", 0, 0, original_index->physicalLength(),
+            std::move(suffixes), std::vector<PrefixRange>{}, StarPrefixIndex{}, false);
+        auto finder = makeSuffixSeedFinder(index, reference, plan,
+            std::make_unique<FixedPieceSearch>(pieces), "fixed-delivery-test");
+        auto workspace = checked(finder->createWorkspace({}, {}));
+        for (unsigned revert = 0; revert < 2; ++revert) {
+            MappingRead read{};
+            read.fragment = {0, 99};
+            read.budget = {0, 41, 40, 40};
+            read.revert_strand = revert;
+            read.mates = {{20, 20, {}, {{0}, {20}}, false}, {20, 20, {}, {{21}, {41}}, true}};
+            SeedBatch batch;
+            checked(finder->find(read, *workspace, batch));
+            SuffixSeedNativeView native_view;
+            if (!batch.occurrences->borrowNativeView(native_view)) throw std::runtime_error("missing native borrow");
+            bool saw_empty = false, saw_junction = false;
+            for (const auto& seed : batch.seeds) {
+                std::vector<std::string> cursor_blocks, visitor_blocks, direct_blocks;
+                std::vector<std::pair<SeedHitBlock, Orientation>> cursor_values;
+                std::optional<std::pair<std::uint64_t, std::uint64_t>> junction_starts;
+                auto cursor = checked(batch.occurrences->open(seed.occurrences));
+                std::uint64_t ordinal = 0;
+                SeedHitPage page{};
+                do {
+                    checked(cursor->next(2, page));
+                    for (const auto& hit : page.hits) {
+                        if (hit.visit_ordinal != ordinal++) throw std::runtime_error("fixed cursor ordinal changed");
+                        for (const auto& block : hit.blocks) {
+                            cursor_blocks.push_back(block_text(block, hit.orientation));
+                            cursor_values.emplace_back(block, hit.orientation);
+                        }
+                        if (hit.blocks.size() == 2 && !junction_starts)
+                            junction_starts = std::pair{hit.blocks[0].genome_start.value, hit.blocks[1].genome_start.value};
+                    }
+                } while (!page.end);
+                checked(batch.occurrences->visit(seed.occurrences, [&](const SeedHitView& hit) {
+                    for (const auto& block : hit.blocks) visitor_blocks.push_back(block_text(block, hit.orientation));
+                    if (hit.blocks.size() == 2) {
+                        saw_junction = true;
+                        const auto& donor = hit.blocks[0];
+                        const auto& acceptor = hit.blocks[1];
+                        if (!donor.junction || !acceptor.junction || donor.junction->value != acceptor.junction->value)
+                            throw std::runtime_error("fixed junction lost its paired annotation");
+                        const auto& junction = reference->junctions()[donor.junction->value];
+                        if (donor.genome_start.value + donor.length != junction.donor_sequence_begin.value + overhang ||
+                            acceptor.genome_start.value != junction.acceptor_sequence_begin.value ||
+                            acceptor.read_start.value != donor.read_start.value + donor.length ||
+                            donor.length + acceptor.length != length)
+                            throw std::runtime_error("fixed junction donor/acceptor order changed");
+                    }
+                    return true;
+                }));
+                checked(batch.occurrences->visitBlocks(seed.occurrences,
+                    [&](const SeedHitBlock& block, Orientation orientation) {
+                        direct_blocks.push_back(block_text(block, orientation)); return true;
+                    }));
+                if (direct_blocks != cursor_blocks || direct_blocks != visitor_blocks)
+                    throw std::runtime_error("fixed ordered block delivery differs from cursor/visitor");
+                saw_empty |= direct_blocks.empty();
+                // Every possible stop includes stopping after just the donor.
+                // For empty intervals, even an always-false callback is unused.
+                for (std::size_t stop = 1; stop <= cursor_blocks.size() + 1; ++stop) {
+                    std::vector<std::string> prefix;
+                    checked(batch.occurrences->visitBlocks(seed.occurrences,
+                        [&](const SeedHitBlock& block, Orientation orientation) {
+                            prefix.push_back(block_text(block, orientation)); return prefix.size() < stop;
+                        }));
+                    std::vector<std::string> native_prefix;
+                    checked(native_view.visitBlocks(seed.occurrences,
+                        [&](const SeedHitBlock& block, Orientation orientation) {
+                            native_prefix.push_back(block_text(block, orientation)); return native_prefix.size() < stop;
+                        }));
+                    if (native_prefix != prefix) throw std::runtime_error("native walker cancellation differs");
+                    const auto count = std::min(stop, cursor_blocks.size());
+                    if (prefix != std::vector<std::string>(cursor_blocks.begin(), cursor_blocks.begin() + count))
+                        throw std::runtime_error("fixed delivery cancellation changed an ordered prefix");
+                }
+                if (!packed33) generic_results[revert].push_back(direct_blocks);
+                else if (direct_blocks != generic_results[revert][seed.occurrences.set.value])
+                    throw std::runtime_error("33-bit and generic delivery differ on identical ranks");
+                // Filter the independent cursor stream, retaining order and
+                // duplicates. Both packed readers use these same selections.
+                for (unsigned mode = 0; mode < 10; ++mode) {
+                    std::array<std::vector<std::uint16_t>, 2> labels;
+                    for (auto& bins : labels) bins.assign(real + 1, mode == 0 ? 0 : UINT16_MAX);
+                    SeedBlockSelection selection{{labels[0], labels[1]}, 0, UINT16_MAX};
+                    if (mode == 2) {
+                        selection.bin_shift = 2;
+                        for (unsigned strand = 0; strand < 2; ++strand)
+                            for (std::size_t i = 0; i < labels[strand].size(); ++i)
+                                if ((i + strand) % 3 == 0) labels[strand][i] = 0;
+                    }
+                    if (mode == 3) selection.labels[0] = {}; // Empty metadata delivers conservatively.
+                    if (mode == 4) for (auto& bins : selection.labels) bins = bins.first(1); // OOB bins deliver.
+                    if (mode == 5 || mode == 6) selection.bin_shift = mode == 5 ? 64 : 65;
+                    if (mode == 7) {
+                        selection.excluded_label = 42;
+                        for (auto& bins : labels) for (std::size_t i = 0; i < bins.size(); ++i)
+                            bins[i] = i % 2 ? 42 : 7;
+                    }
+                    if (mode >= 8 && junction_starts) {
+                        const auto selected_start = mode == 8 ? junction_starts->first : junction_starts->second;
+                        for (auto& bins : labels) bins.at(selected_start) = 0;
+                        if (junction_starts->first == junction_starts->second)
+                            throw std::runtime_error("junction-side selection fixture has identical starts");
+                    }
+                    std::vector<std::string> expected;
+                    for (const auto& [block, orientation] : cursor_values) {
+                        const auto strand = static_cast<unsigned>(orientation);
+                        bool include = true;
+                        if (strand < 2 && selection.bin_shift < 64 && !selection.labels[strand].empty()) {
+                            const auto bin = block.genome_start.value / (std::uint64_t{1} << selection.bin_shift);
+                            if (bin < selection.labels[strand].size())
+                                include = selection.labels[strand][bin] != selection.excluded_label;
+                        }
+                        if (include) expected.push_back(block_text(block, orientation));
+                    }
+                    for (std::size_t stop = 1; stop <= expected.size() + 1; ++stop) {
+                        std::vector<std::string> actual;
+                        checked(batch.occurrences->visitSelectedBlocks(seed.occurrences, selection,
+                            [&](const SeedHitBlock& block, Orientation orientation) {
+                                actual.push_back(block_text(block, orientation)); return actual.size() < stop;
+                            }));
+                        std::vector<std::string> native_actual, bitmap_actual;
+                        checked(native_view.visitSelectedBlocks(seed.occurrences, selection,
+                            [&](const SeedHitBlock& block, Orientation orientation) {
+                                native_actual.push_back(block_text(block, orientation)); return native_actual.size() < stop;
+                            }));
+                        std::array<std::vector<std::uint64_t>, 2> bits;
+                        for (unsigned strand = 0; strand < 2; ++strand) {
+                            const auto bins = selection.labels[strand];
+                            bits[strand].resize(bins.size() / 64 + (bins.size() % 64 != 0));
+                            for (std::size_t bin = 0; bin < bins.size(); ++bin)
+                                if (bins[bin] != selection.excluded_label)
+                                    bits[strand][bin/64] |= std::uint64_t{1} << (bin%64);
+                        }
+                        const NativeSeedBlockSelection bitmap{selection, {bits[0], bits[1]}};
+                        checked(native_view.visitSelectedBlocks(seed.occurrences, bitmap,
+                            [&](const SeedHitBlock& block, Orientation orientation) {
+                                bitmap_actual.push_back(block_text(block, orientation)); return bitmap_actual.size() < stop;
+                            }));
+                        std::vector<std::string> prepared_actual;
+                        const PreparedNativeSeedBlockSelection prepared(bitmap);
+                        checked(native_view.visitSelectedBlocks(seed.occurrences, prepared,
+                            [&](const SeedHitBlock& block, Orientation orientation) {
+                                prepared_actual.push_back(block_text(block, orientation)); return prepared_actual.size() < stop;
+                            }));
+                        if (native_actual != actual || bitmap_actual != actual || prepared_actual != actual)
+                            throw std::runtime_error("native selected/bitmap ordered prefix differs");
+                        const auto count = std::min(stop, expected.size());
+                        if (actual != std::vector<std::string>(expected.begin(), expected.begin() + count))
+                            throw std::runtime_error("selected delivery changed a filtered cursor prefix");
+                    }
+                }
+            }
+            if (!saw_empty || !saw_junction) throw std::runtime_error("fixed delivery coverage was incomplete");
+        }
+    }
 }
 }
 
@@ -95,6 +347,7 @@ int main(int argc, char** argv) {
             std::string(star_seed_search_domain)};
         auto plan = std::make_shared<SeedSearchPlan>(SeedSearchPlan{
             delivery, std::nullopt, config, BackendOptions{}});
+        checkFixedDelivery(reference, index, plan);
         StarSeedAlgorithmFactory factory;
         auto finder = checked(factory.bind(index, reference, plan));
         auto workspace = checked(finder->createWorkspace({}, WorkspaceBudget{}));
@@ -254,6 +507,24 @@ int main(int argc, char** argv) {
         // workers must never generate aliasing source handles, even across ID
         // allocation blocks and repeated searches for the same fragment.
         workspace.reset();
+        {
+            SuffixSeedNativeView held;
+            if (!retained.occurrences->borrowNativeView(held)) throw std::runtime_error("retained native source lost borrow");
+            std::vector<std::uint64_t> old_blocks, native_blocks;
+            const auto handle = retained.seeds.front().occurrences;
+            checked(retained.occurrences->visitBlocks(handle, [&](const SeedHitBlock& b, Orientation) {
+                old_blocks.push_back(b.genome_start.value); return true;
+            }));
+            checked(held.visitBlocks(handle, [&](const SeedHitBlock& b, Orientation) {
+                native_blocks.push_back(b.genome_start.value); return true;
+            }));
+            if (old_blocks.empty() || old_blocks != native_blocks) throw std::runtime_error("retained native view changed after workspace destruction");
+            auto independent = checked(retained.occurrences->open(handle));
+            retained.occurrences.reset(); // Held is deliberately never used again.
+            SeedHitPage page;
+            checked(independent->next(10000, page));
+            if (page.hits.empty()) throw std::runtime_error("cursor snapshot depended on native borrow");
+        }
         checked(batch.occurrences->visit(batch.seeds.front().occurrences,
             [](const SeedHitView&) { return true; }));
         std::array<std::vector<std::uint64_t>, 8> ids;

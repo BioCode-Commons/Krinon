@@ -1,6 +1,12 @@
+#if KRINON_ENABLE_FLANK_OBSERVER
+#include "flank_observer.hpp"
+#endif
 #include "krinon_state.hpp"
+#include "krinon_splice_scan.hpp"
+#include "krinon_match_run.hpp"
 
 #include <algorithm>
+#include <cassert>
 
 namespace krinon::star2711b::krinon_stitch {
 
@@ -44,6 +50,165 @@ void HistoryPool::unpack(const PathState& state, std::array<Segment, block_capac
         out[--position] = nodes[id].segment;
 }
 
+std::uint64_t hashPath(const PathState& p) {
+    auto hash = hashSegment(p.last);
+    for (auto v : {p.history, p.first_read, p.first_genome, p.read_end, p.genome_end,
+                   std::uint64_t(p.first_seed), std::uint64_t(p.last_seed), std::uint64_t(p.blocks),
+                   std::uint64_t(p.score), p.counts.matches, p.counts.mismatches,
+                   p.counts.gaps, p.counts.gap_bases, p.counts.deletions, p.counts.deletion_bases,
+                   p.counts.insertions, p.counts.insertion_bases, p.counts.unique, p.counts.anchors}) mix(hash, v);
+    return hash;
+}
+
+PathState initialPath(const AlignmentWindow& window, std::uint32_t i) {
+    const auto& seed = window.seeds[i];
+    PathState path;
+    path.last = {seed.read_start.value, seed.genome_start.value, seed.length,
+                 seed.sjdb.encoded(), static_cast<unsigned>(seed.mate), {}};
+    path.first_read = path.last.read;
+    path.first_genome = path.last.genome;
+    path.read_end = path.last.read + path.last.length - 1;
+    path.genome_end = path.last.genome + path.last.length - 1;
+    path.first_seed = path.last_seed = i;
+    path.blocks = 1;
+    path.score = static_cast<Score>(seed.length);
+    path.counts.matches = seed.length;
+    path.counts.unique = seed.repeat_count == 1;
+    path.counts.anchors = seed.anchor || window.last_anchor == i;
+    return path;
+}
+
+namespace {
+Counts subtractCounts(const Counts& a, const Counts& b) {
+    return {a.matches - b.matches, a.mismatches - b.mismatches, a.gaps - b.gaps,
+        a.gap_bases - b.gap_bases, a.deletions - b.deletions, a.deletion_bases - b.deletion_bases,
+        a.insertions - b.insertions, a.insertion_bases - b.insertion_bases,
+        a.unique - b.unique, a.anchors - b.anchors};
+}
+void addCounts(Counts& a, const Counts& b) {
+    a.matches += b.matches; a.mismatches += b.mismatches;
+    a.gaps += b.gaps; a.gap_bases += b.gap_bases;
+    a.deletions += b.deletions; a.deletion_bases += b.deletion_bases;
+    a.insertions += b.insertions; a.insertion_bases += b.insertion_bases;
+    a.unique += b.unique; a.anchors += b.anchors;
+}
+}
+
+SeedPort StitchGraph::port(std::uint64_t read, std::uint64_t genome, bool end) {
+    // 10 read bits cover the existing 650-base compatibility limit. Reserve
+    // the high bit for exact, coordinate-only fallback nodes on larger inputs.
+    if (read < 1024 && genome < (1ULL << 52))
+        return {(genome << 11) | (read << 1) | std::uint64_t(end)};
+    for (std::uint64_t i = 0; i < overflow_nodes.size(); ++i) {
+        const auto& node = overflow_nodes[i];
+        if (node.read == read && node.genome == genome && node.end == end)
+            return {(1ULL << 63) | (i << 1) | std::uint64_t(end)};
+    }
+    const auto i = overflow_nodes.size();
+    overflow_nodes.push_back({read, genome, end});
+    return {(1ULL << 63) | (i << 1) | std::uint64_t(end)};
+}
+
+std::uint64_t StitchGraph::seed(const PathState& path) {
+    const auto edge = exons.size();
+    exons.push_back({port(path.last.read, path.last.genome, false),
+                     port(path.read_end + 1, path.genome_end + 1, true), path.last, absent, path.score,
+                     path.counts, path.read_end, path.genome_end});
+    return edge;
+}
+
+GraphStep StitchGraph::record(const PathState& from, const PathState& to,
+    std::uint64_t predecessor, const WindowSeed& target, const HistoryPool& histories, std::uint64_t target_exon) {
+    GraphStep step{exons.size(), absent, to.last_seed};
+#ifndef NDEBUG
+    step.context = hashPath(from);
+#endif
+    const auto delta = subtractCounts(to.counts, from.counts);
+    const auto end_port = target_exon == absent ? port(to.read_end + 1, to.genome_end + 1, true) : exons[target_exon].to;
+    if (from.blocks == to.blocks) {
+        exons.push_back({exons[predecessor].from, end_port, to.last,
+            predecessor, to.score - from.score, delta, to.read_end, to.genome_end});
+    } else {
+        std::array<Segment, block_capacity> segments;
+        histories.unpack(to, segments);
+        const auto& former = segments[to.blocks - 2];
+        // Target seed credit is carried by S_j -> E_j, exactly once. Connector
+        // corrections may be negative; unsigned counter deltas use modular
+        // arithmetic, just like the existing match-count adjustments.
+        Counts seed_credit;
+        seed_credit.matches = target.length;
+        seed_credit.unique = delta.unique;
+        seed_credit.anchors = delta.anchors;
+        step.connector = connectors.size();
+        const auto start_port = target_exon == absent ? port(target.read_start.value, target.genome_start.value, false) : exons[target_exon].from;
+        connectors.push_back({exons[predecessor].to, start_port, former.following,
+            former, to.last, subtractCounts(delta, seed_credit),
+            to.score - from.score - static_cast<Score>(target.length)});
+        exons.push_back({start_port, end_port, to.last, absent,
+            static_cast<Score>(target.length), seed_credit, to.read_end, to.genome_end});
+    }
+    return step;
+}
+
+GraphStep StitchGraph::rebase(const PathState& from, std::uint64_t prototype_length,
+    const GraphStep& prototype, std::uint64_t predecessor) {
+    // Copy before appending: either vector may reallocate until its workspace
+    // is configured with the fixed-capacity buffers.
+    auto exon = exons[prototype.exon];
+    GraphStep result{exons.size(), absent, prototype.target_seed};
+#ifndef NDEBUG
+    result.context = hashPath(from);
+#endif
+    if (prototype.connector != absent) {
+        auto connection = connectors[prototype.connector];
+        const auto adjusted_length = from.last.length + connection.former.length - prototype_length;
+        auto following = connection.former.following;
+        if (following.code == -2) {
+            following.left = from.last.following.left;
+            following.right = from.last.following.right;
+        }
+        connection.former = from.last;
+        connection.former.length = adjusted_length;
+        connection.former.following = following;
+        result.connector = connectors.size();
+        connectors.push_back(connection);
+    } else {
+        const auto adjusted_length = from.last.length + exon.segment.length - prototype_length;
+        const auto mate = exon.segment.mate;
+        const auto junction = exon.segment.junction;
+        exon.segment = from.last;
+        exon.segment.length = adjusted_length;
+        exon.segment.mate = mate;
+        exon.segment.junction = junction;
+        exon.segment.following.annotation = 0;
+        exon.segment.following.strand = 0;
+        exon.from = exons[predecessor].from;
+        exon.predecessor = predecessor;
+    }
+    exons.push_back(exon);
+    return result;
+}
+
+PathState StitchGraph::follow(const PathState& from, const GraphStep& step, HistoryPool& histories) const {
+    assert(step.context == hashPath(from));
+    auto result = from;
+    const auto& exon = exons[step.exon];
+    if (step.connector != absent) {
+        const auto& connection = connectors[step.connector];
+        result.history = histories.append(from.history, connection.former);
+        ++result.blocks;
+        result.score += connection.score;
+        addCounts(result.counts, connection.added);
+    }
+    result.last = exon.segment;
+    result.last_seed = step.target_seed;
+    result.read_end = exon.read_end;
+    result.genome_end = exon.genome_end;
+    result.score += exon.score;
+    addCounts(result.counts, exon.added);
+    return result;
+}
+
 ExtensionCache::Entry& ExtensionCache::slot(const ExtensionKey& key) {
     std::uint64_t hash = 0;
     for (auto part : {key.read, key.genome, key.length, key.previous_length, key.previous_mismatches,
@@ -53,8 +218,20 @@ ExtensionCache::Entry& ExtensionCache::slot(const ExtensionKey& key) {
 
 Extension TransitionEngine::extend(const ExtensionKey& key) {
     auto& entry = extensions.slot(key);
-    if (entry.generation == extensions.generation && entry.key == key) return entry.value;
+    if (entry.generation == extensions.generation && entry.key == key) {
+#if KRINON_ENABLE_FLANK_OBSERVER
+        if(auto* o=activeFlank();o&&o->accepts(*this,key)){++o->window.calls;++o->window.hits;}
+#endif
+        ++extensions.hits; return entry.value; }
+    ++extensions.misses;
+#if KRINON_ENABLE_FLANK_OBSERVER
+    FlankMiss flank_miss(activeFlank(),*this,key);
+#endif
     Extension result;
+    if (key.length >= 9 && read.mates.size() == 1 && match_run::enabled()) {
+        result = match_run::extendWord(sequence, genome, key, read.budget.mismatch_limit,
+            settings.common.outFilterMismatchNoverLmax);
+    } else {
     Score score = 0;
     std::uint64_t matches = 0, mismatches = 0;
     const auto maximum = read.budget.mismatch_limit;
@@ -64,10 +241,17 @@ Extension TransitionEngine::extend(const ExtensionKey& key) {
         const auto displacement = key.step * traversed;
         const auto g = key.genome + displacement;
         if (g == absent || genome[g] == BaseCode::GenomePadding) {
+#if KRINON_ENABLE_FLANK_OBSERVER
+            flank_miss.stop=1;
+#endif
             if (key.forced) result = {0, 0, maximum + 1, -999999999, true};
             break;
         }
         const auto base = sequence[key.read + displacement];
+#if KRINON_ENABLE_FLANK_OBSERVER
+        ++flank_miss.positions;
+        if(base==BaseCode::MateSpacer)flank_miss.stop=2;
+#endif
         if (base == BaseCode::MateSpacer) break;
         if (static_cast<unsigned>(base) > 3 || static_cast<unsigned>(genome[g]) > 3) continue;
         if (base == genome[g]) {
@@ -79,14 +263,23 @@ Extension TransitionEngine::extend(const ExtensionKey& key) {
                 result = {std::uint64_t(traversed + 1), matches, mismatches, score, true};
         } else {
             if (!key.forced && mismatches + key.previous_mismatches >= std::min(
-                    fraction * double(key.previous_length + key.length), double(maximum))) break;
+                    fraction * double(key.previous_length + key.length), double(maximum))) {
+#if KRINON_ENABLE_FLANK_OBSERVER
+                flank_miss.stop=3;
+#endif
+                break;
+            }
             ++mismatches;
             --score;
         }
     }
     if (key.forced && !result.performed && traversed > 0)
         result = {std::uint64_t(traversed), matches, mismatches, score, true};
+    }
     entry = {extensions.generation, key, result};
+#if KRINON_ENABLE_FLANK_OBSERVER
+    flank_miss.finish(key);
+#endif
     return result;
 }
 
@@ -115,7 +308,8 @@ void TransitionEngine::append(PathState& path, const Segment& segment) {
 }
 
 bool TransitionEngine::join(const PathState& from, std::uint32_t next,
-                            const Geometry& relation, PathState& to) {
+                            const Geometry& relation, PathState& to, TailDomain* domain) {
+    if (domain) *domain = {};
     if (from.blocks == block_capacity || relation.covered) return false;
     const auto& seed = window.seeds[next];
     to = from;
@@ -124,8 +318,14 @@ bool TransitionEngine::join(const PathState& from, std::uint32_t next,
     if (junction != absent && from.last.junction == junction && from.last.mate == mate &&
         seed.read_start.value == from.read_end + 1 && from.genome_end + 1 < seed.genome_start.value) {
         const auto& annotated = reference.junctions()[junction];
-        if (annotated.motif == Motif::Noncanonical &&
-            (seed.length <= annotated.shift_right || from.last.length <= annotated.shift_left)) return false;
+        if (annotated.motif == Motif::Noncanonical) {
+            if (seed.length <= annotated.shift_right) return false;
+            if (from.last.length <= annotated.shift_left) {
+                if (domain) domain->maximum = annotated.shift_left;
+                return false;
+            }
+            if (domain) domain->minimum = annotated.shift_left + 1;
+        }
         to.last.following = {static_cast<int>(annotated.motif), 1, static_cast<unsigned>(annotated.strand),
                              annotated.shift_left, annotated.shift_right};
         append(to, {seed.read_start.value, seed.genome_start.value, seed.length, junction, mate, {}});
@@ -135,33 +335,51 @@ bool TransitionEngine::join(const PathState& from, std::uint32_t next,
         to.last.following.annotation = 0;
         to.last.following.strand = 0;
         if (from.last.mate == mate) {
-            const SegmentTransitionKey key{from.last_seed, next, from.last.length};
-            auto& cached = transitions.slot(key);
-            if (cached.generation != transitions.generation || !(cached.key == key)) {
-                auto delta = to;
-                delta.counts = {};
-                delta.score = 0;
-                SegmentTransition value;
-                value.accepted = sameMate(delta, seed, relation, value.former, value.opens_block);
-                value.latter = delta.last;
-                value.added = delta.counts;
-                value.score = delta.score;
-                cached = {transitions.generation, key, value};
+            if (domain) {
+                // Domain discovery cannot reuse a cached transition. Apply its
+                // cumulative result directly, without constructing a cache key.
+                const auto following = to.last.following;
+                Segment completed;
+                bool opens_block = false;
+                if (!sameMate(to, seed, relation, completed, opens_block, domain)) {
+                    // sameMate only changes this boundary before rejecting.
+                    to.last.following = following;
+                    return false;
+                }
+                if (opens_block) {
+                    to.history = histories.append(to.history, completed);
+                    ++to.blocks;
+                }
+            } else {
+                const SegmentTransitionKey key{from.last_seed, next, to.last};
+                auto& cached = transitions.slot(key);
+                if (cached.generation != transitions.generation || !(cached.key == key)) {
+                    ++transitions.misses;
+                    auto delta = to;
+                    delta.counts = {};
+                    delta.score = 0;
+                    SegmentTransition value;
+                    if (!sameMate(delta, seed, relation, value.former, value.opens_block, domain)) return false;
+                    value.latter = delta.last;
+                    value.added = delta.counts;
+                    value.score = delta.score;
+                    cached = {transitions.generation, key, value};
+                } else ++transitions.hits;
+                const auto& delta = cached.value;
+                if (from.counts.mismatches + delta.added.mismatches > read.budget.mismatch_limit)
+                    return false;
+                to.score += delta.score;
+                to.counts.matches += delta.added.matches;
+                to.counts.mismatches += delta.added.mismatches;
+                to.counts.gaps += delta.added.gaps;
+                to.counts.gap_bases += delta.added.gap_bases;
+                to.counts.deletions += delta.added.deletions;
+                to.counts.deletion_bases += delta.added.deletion_bases;
+                to.counts.insertions += delta.added.insertions;
+                to.counts.insertion_bases += delta.added.insertion_bases;
+                if (delta.opens_block) { to.last = delta.former; append(to, delta.latter); }
+                else to.last = delta.latter;
             }
-            const auto& delta = cached.value;
-            if (!delta.accepted || from.counts.mismatches + delta.added.mismatches > read.budget.mismatch_limit)
-                return false;
-            to.score += delta.score;
-            to.counts.matches += delta.added.matches;
-            to.counts.mismatches += delta.added.mismatches;
-            to.counts.gaps += delta.added.gaps;
-            to.counts.gap_bases += delta.added.gap_bases;
-            to.counts.deletions += delta.added.deletions;
-            to.counts.deletion_bases += delta.added.deletion_bases;
-            to.counts.insertions += delta.added.insertions;
-            to.counts.insertion_bases += delta.added.insertion_bases;
-            if (delta.opens_block) { to.last = delta.former; append(to, delta.latter); }
-            else to.last = delta.latter;
         } else if (!crossMate(to, seed)) return false;
     }
     to.last.mate = mate;
@@ -175,7 +393,7 @@ bool TransitionEngine::join(const PathState& from, std::uint32_t next,
 }
 
 bool TransitionEngine::sameMate(PathState& path, const WindowSeed& seed, const Geometry& relation,
-                                Segment& completed, bool& opens_block) {
+                                Segment& completed, bool& opens_block, TailDomain* domain) {
     const auto& options = settings.common;
     const auto& scores = settings.score;
     const auto read_end = path.read_end, genome_end = path.genome_end;
@@ -207,30 +425,26 @@ bool TransitionEngine::sameMate(PathState& path, const WindowSeed& seed, const G
                 --displacement_score;
         } while (displacement_score + scores.scoreStitchSJshift >= 0 && int(path.last.length) + scan > 1);
 
-        Score best = -999999, selected_penalty = 0;
-        displacement_score = 0;
-        do {
-            displacement_score += (r(scan) == donor(scan) && r(scan) != acceptor(scan));
-            displacement_score -= (r(scan) != donor(scan) && r(scan) == acceptor(scan));
-            int code = -1;
-            Score penalty = 0;
-            if (deletion >= options.alignIntronMin) {
-                const std::array<unsigned, 4> bases{static_cast<unsigned>(donor(scan + 1)),
-                    static_cast<unsigned>(donor(scan + 2)), static_cast<unsigned>(acceptor(scan - 1)),
-                    static_cast<unsigned>(acceptor(scan))};
-                constexpr std::array<std::array<unsigned, 4>, 6> motifs{{
-                    {2,3,0,2}, {1,3,0,1}, {2,1,0,2}, {1,3,2,1}, {0,3,0,1}, {2,3,0,3}}};
-                code = 0;
-                for (unsigned i = 0; i < motifs.size(); ++i)
-                    if (bases == motifs[i]) { code = i + 1; break; }
-                penalty = code == 0 ? scores.scoreGapNoncan : code <= 2 ? 0 :
-                          code <= 4 ? scores.scoreGapGCAG : scores.scoreGapATAC;
-            }
-            const auto candidate = displacement_score + penalty;
-            if (candidate > best) { best = candidate; split = scan; motif = code; selected_penalty = penalty; }
-            ++scan;
-        } while (scan < int(next_end) - int(read_end));
+        // If the left scan stopped only at the tail boundary, a longer
+        // exon can expose a better split. Otherwise its left limit is fixed.
+        if (domain && displacement_score + scores.scoreStitchSJshift >= 0)
+            domain->maximum = path.last.length;
+        const splice_scan::Input scan_input{sequence, genome, read_end, genome_end, acceptor_end,
+            scan, int(next_end) - int(read_end), deletion >= options.alignIntronMin,
+            scores.scoreGapNoncan, scores.scoreGapGCAG, scores.scoreGapATAC};
+        const auto scanned = read.mates.size() == 1 ? splice_scan::scanConfigured(scan_input) :
+                                                     splice_scan::scanScalar(scan_input);
+        const auto best = scanned.best, selected_penalty = scanned.selected_penalty;
+        split = scanned.split;
+        motif = scanned.motif;
 
+        if (domain) {
+            domain->minimum = split < 0 ? std::uint64_t(1 - split) : 1;
+            // Preserve even unusual configurations near the legacy score
+            // sentinel; removing a prefix also changes its score offset.
+            if (best <= -999999 + std::int64_t(read.budget.legacy_Lread))
+                domain->minimum = domain->maximum = path.last.length;
+        }
         std::uint64_t left = 0, right = 0;
         while (genome_end + split >= left && donor(split - int(left)) == acceptor(split - int(left)) &&
                canonical(donor(split - int(left))) && left <= 255) ++left;
@@ -239,7 +453,11 @@ bool TransitionEngine::sameMate(PathState& path, const WindowSeed& seed, const G
                canonical(donor(split + int(right) + 1)) && right <= 255) ++right;
         if (motif <= 0) {
             split -= left;
-            if (int(path.last.length) + split < 1) return false;
+            if (int(path.last.length) + split < 1) {
+                if (domain) domain->maximum = std::min(domain->maximum, std::uint64_t(-split));
+                return false;
+            }
+            if (domain && split < 0) domain->minimum = std::max(domain->minimum, std::uint64_t(1 - split));
             right += left;
             left = 0;
         }
@@ -265,7 +483,12 @@ bool TransitionEngine::sameMate(PathState& path, const WindowSeed& seed, const G
         if (annotated) {
             motif = static_cast<int>(found->motif);
             if (motif == 0) {
-                if (relation.length <= found->shift_left || path.last.length <= found->shift_left) return false;
+                if (relation.length <= found->shift_left) return false;
+                if (path.last.length <= found->shift_left) {
+                    if (domain) domain->maximum = std::min(domain->maximum, std::uint64_t(found->shift_left));
+                    return false;
+                }
+                if (domain) domain->minimum = std::max(domain->minimum, std::uint64_t(found->shift_left) + 1);
                 split += found->shift_left;
                 if (read_end + split >= next_end) return false;
                 left = found->shift_left;
@@ -313,7 +536,10 @@ bool TransitionEngine::sameMate(PathState& path, const WindowSeed& seed, const G
         motif = -2;
     }
     if (path.counts.mismatches + mismatches > read.budget.mismatch_limit ||
-        !(motif < 0 || (motif < 7 && mismatches <= std::uint64_t(options.alignSJstitchMismatchNmax[(motif + 1) / 2]))))
+        // No boundary is created by an ungapped merge. The legacy 999 motif
+        // sentinel must not send this case through a splice-motif filter.
+        !(genome_gap == read_gap || motif < 0 ||
+          (motif < 7 && mismatches <= std::uint64_t(options.alignSJstitchMismatchNmax[(motif + 1) / 2]))))
         return false;
     path.counts.matches += matches;
     path.counts.mismatches += mismatches;

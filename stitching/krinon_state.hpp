@@ -1,17 +1,54 @@
 #pragma once
 
 #include "config.hpp"
+#include "../common/workspace.hpp"
 #include "candidate.hpp"
 #include "../reference/genome.hpp"
 #include "../reads/model.hpp"
 #include "../window/model.hpp"
 #include <array>
 #include <limits>
+#include <unordered_map>
 
 namespace krinon::star2711b::krinon_stitch {
 
 inline constexpr std::uint64_t absent = std::numeric_limits<std::uint64_t>::max();
 inline constexpr unsigned block_capacity = 20;
+
+// Internal storage can grow for the legacy paired path, or be frozen once
+// when a single-end workspace is created. Exhaustion never truncates search.
+struct WorkspaceCapacity {};
+template<class T> class WorkVector : public std::vector<T> {
+    using Base = std::vector<T>;
+    bool fixed_ = false;
+    void check(std::size_t n) const { if (fixed_ && n > Base::capacity()) throw WorkspaceCapacity{}; }
+public:
+    using Base::Base;
+    void freeze(std::size_t n) { Base::reserve(n); fixed_ = true; }
+    void reserve(std::size_t n) { check(n); if (!fixed_) Base::reserve(n); }
+    void resize(std::size_t n) { check(n); Base::resize(n); }
+    void assign(std::size_t n, const T& value) { check(n); Base::assign(n, value); }
+    void push_back(const T& value) { check(Base::size() + 1); Base::push_back(value); }
+    void push_back(T&& value) { check(Base::size() + 1); Base::push_back(std::move(value)); }
+};
+
+// Exact classification of the six legacy motifs. Unknown/spacer bases are
+// noncanonical; testing the combined high bits avoids four separate branches.
+inline unsigned spliceMotif(BaseCode a, BaseCode b, BaseCode c, BaseCode d) noexcept {
+    static constexpr auto table = [] {
+        std::array<unsigned char, 256> result{};
+        result[(2 << 6) | (3 << 4) | (0 << 2) | 2] = 1;
+        result[(1 << 6) | (3 << 4) | (0 << 2) | 1] = 2;
+        result[(2 << 6) | (1 << 4) | (0 << 2) | 2] = 3;
+        result[(1 << 6) | (3 << 4) | (2 << 2) | 1] = 4;
+        result[(0 << 6) | (3 << 4) | (0 << 2) | 1] = 5;
+        result[(2 << 6) | (3 << 4) | (0 << 2) | 3] = 6;
+        return result;
+    }();
+    const auto aa = static_cast<unsigned>(a), bb = static_cast<unsigned>(b);
+    const auto cc = static_cast<unsigned>(c), dd = static_cast<unsigned>(d);
+    return (aa | bb | cc | dd) < 4 ? table[(aa << 6) | (bb << 4) | (cc << 2) | dd] : 0;
+}
 
 struct WindowScoreBound {
     std::int64_t maximum = 0;
@@ -61,12 +98,23 @@ std::uint64_t hashSegment(const Segment&);
 class HistoryPool {
 public:
     void reset() { nodes.clear(); ++generation; }
+    std::size_t used() const noexcept { return nodes.size(); }
+    // Stable canonical indices are borrowed only within this pool generation.
+    Segment closedSegment(std::uint64_t id) const { return nodes[id].segment; }
+    std::uint64_t parentOf(std::uint64_t id) const { return nodes[id].parent; }
+    std::uint64_t epoch() const noexcept { return generation; }
+    std::array<std::size_t,2> capacitiesForOracle() const noexcept { return {nodes.capacity(),slots.size()}; }
+    void preallocate(std::size_t capacity) {
+        nodes.freeze(capacity);
+        slots.resize(capacity * 2); // capacity is a power of two
+    }
+    static std::size_t bytes(std::size_t capacity) { return capacity * (sizeof(Node) + 2 * sizeof(Slot)); }
     std::uint64_t append(std::uint64_t parent, const Segment& segment);
     void unpack(const PathState&, std::array<Segment, block_capacity>&) const;
 private:
     struct Node { std::uint64_t parent; Segment segment; std::uint64_t hash; };
     struct Slot { std::uint64_t generation = 0, node = 0; };
-    std::vector<Node> nodes;
+    WorkVector<Node> nodes;
     std::vector<Slot> slots = std::vector<Slot>(256);
     std::uint64_t generation = 0;
 };
@@ -87,7 +135,7 @@ public:
     void reset() { ++generation; }
     struct Entry { std::uint64_t generation = 0; ExtensionKey key{}; Extension value; };
     Entry& slot(const ExtensionKey&);
-    std::uint64_t generation = 0;
+    std::uint64_t generation = 0, hits = 0, misses = 0;
 private:
     std::array<Entry, 2048> entries{};
 };
@@ -104,16 +152,23 @@ struct Geometry {
 };
 Geometry geometry(const WindowSeed&, const WindowSeed&);
 
+// A same-mate transfer is reusable while changing only the open tail's start/length
+// within this interval. Outside it, the uncommon path must run the kernel.
+struct TailDomain {
+    std::uint64_t minimum = 1, maximum = absent;
+    bool contains(std::uint64_t length) const noexcept { return length >= minimum && length <= maximum; }
+};
+
 struct SegmentTransitionKey {
     std::uint32_t first = 0, second = 0;
-    std::uint64_t last_length = 0;
+    Segment tail;
     bool operator==(const SegmentTransitionKey&) const = default;
 };
 struct SegmentTransition {
     Segment former, latter;
     Counts added;
     Score score = 0;
-    bool accepted = false, opens_block = false;
+    bool opens_block = false;
 };
 class TransitionCache {
 public:
@@ -121,13 +176,70 @@ public:
     void reset() { ++generation; }
     Entry& slot(const SegmentTransitionKey& key) {
         std::uint64_t hash = key.first;
-        mix(hash, key.second); mix(hash, key.last_length);
+        mix(hash, key.second); mix(hash, key.tail.length); // equality still checks the complete tail
         return entries[hash % entries.size()];
     }
-    std::uint64_t generation = 0;
+    std::uint64_t generation = 0, hits = 0, misses = 0;
 private:
     std::array<Entry, 512> entries{};
 };
+
+// A port is a coordinate identity, never a seed identity. Equal positions
+// within the same bipartite class are the same node, regardless of provenance.
+struct SeedPort {
+    std::uint64_t key = 0;
+    bool isEnd() const noexcept { return key & 1; }
+    bool operator==(const SeedPort&) const = default;
+};
+struct ExonEdge {
+    SeedPort from, to;
+    Segment segment;
+    std::uint64_t predecessor = absent; // shared seed-chain witness for a merge
+    Score score = 0;                    // complete contribution of this step
+    Counts added;
+    std::uint64_t read_end = 0, genome_end = 0;
+};
+struct ConnectorEdge {
+    SeedPort from, to;
+    Boundary boundary;
+    Segment former, latter;
+    Counts added;
+    Score score = 0; // join delta minus the target seed's initial score
+};
+struct GraphStep {
+    std::uint64_t exon = absent, connector = absent;
+    std::uint32_t target_seed = 0; // edge/path bookkeeping, not node identity
+#ifndef NDEBUG
+    std::uint64_t context = 0;
+#endif
+};
+class StitchGraph {
+public:
+    void reset() { exons.clear(); connectors.clear(); overflow_nodes.clear(); }
+    void preallocate(std::size_t edges, std::size_t seeds) {
+        exons.freeze(edges); connectors.freeze(edges); overflow_nodes.freeze(2 * seeds);
+    }
+    static std::size_t bytes(std::size_t edges, std::size_t seeds) {
+        return edges * (sizeof(ExonEdge) + sizeof(ConnectorEdge)) + 2 * seeds * sizeof(Coordinate);
+    }
+    std::uint64_t seed(const PathState& path);
+    // Called ONLY after join succeeded for the actual path context.
+    GraphStep record(const PathState& from, const PathState& to,
+                     std::uint64_t predecessor, const WindowSeed& target,
+                     const HistoryPool& histories, std::uint64_t target_exon = absent);
+    PathState follow(const PathState&, const GraphStep&, HistoryPool&) const;
+    GraphStep rebase(const PathState&, std::uint64_t prototype_length,
+                     const GraphStep&, std::uint64_t predecessor);
+    WorkVector<ExonEdge> exons;
+    WorkVector<ConnectorEdge> connectors;
+private:
+    struct Coordinate { std::uint64_t read, genome; bool end; };
+    SeedPort port(std::uint64_t read, std::uint64_t genome, bool end);
+    WorkVector<Coordinate> overflow_nodes;
+};
+
+std::uint64_t hashPath(const PathState&);
+PathState initialPath(const AlignmentWindow&, std::uint32_t);
 
 class TransitionEngine {
 public:
@@ -139,7 +251,7 @@ public:
           sequence(read.encoded[(static_cast<unsigned>(window.orientation) ^ read.revert_strand) ? 2 : 0]),
           genome(reference.starGenome()) {}
     Extension extend(const ExtensionKey&);
-    bool join(const PathState&, std::uint32_t next, const Geometry&, PathState&);
+    bool join(const PathState&, std::uint32_t next, const Geometry&, PathState&, TailDomain* = nullptr);
     const GenomeReferenceData& reference;
     const MappingRead& read;
     const AlignmentWindow& window;
@@ -149,9 +261,19 @@ public:
     TransitionCache& transitions;
     std::span<const BaseCode> sequence, genome;
 private:
-    bool sameMate(PathState&, const WindowSeed&, const Geometry&, Segment& completed, bool& opens_block);
+    bool sameMate(PathState&, const WindowSeed&, const Geometry&, Segment& completed, bool& opens_block,
+                  TailDomain* = nullptr);
     bool crossMate(PathState&, const WindowSeed&);
     void append(PathState&, const Segment&);
 };
+
+// Original finish primitive exposed only for independent all-path bound oracles.
+std::optional<Score> finishPathForOracle(const PathState&, TransitionEngine&);
+std::optional<std::array<Score,2>> mateScoresForOracle(const StageWorkspace&);
+
+// Internal small-window reference used by exhaustive correctness tests. It
+// enumerates seed subsets independently of graph construction and interning.
+Status exhaustiveReference(const MappingRead&, const WindowBatch&, const ReferenceView&,
+                           const GenomeReferenceData&, const Settings&, CandidateSet&);
 
 } // namespace krinon::star2711b::krinon_stitch

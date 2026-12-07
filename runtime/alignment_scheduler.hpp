@@ -8,6 +8,7 @@
 #include "../common/workspace.hpp"
 
 #include <functional>
+#include <atomic>
 
 namespace krinon::star2711b {
 
@@ -22,6 +23,7 @@ struct WorkerAlignmentReduction {
         BatchId id;
         std::vector<JunctionObservation> observations;
     };
+    bool workspace_created = false;
     WorkerStatistics statistics{};
     ParallelAlignReport report;
     std::vector<JunctionBatch> batches;
@@ -35,6 +37,15 @@ Result<ParallelAlignReport> finishConcurrentAlignment(
 using WorkspaceFactory = std::function<Result<std::unique_ptr<StageWorkspace>>() >;
 using FragmentComputer = std::function<Result<FragmentEffects>(
     RawFragment&&, StageWorkspace&, LegacyRandomState&)>;
+
+// Optional batch capability; empty keeps the original per-fragment loop.
+using EffectsConsumer=Status(*)(void*,FragmentEffects&&);
+using BatchComputer=std::function<Status(ReadBatch&,StageWorkspace&,LegacyRandomState&,
+    void*,EffectsConsumer,const std::atomic<bool>&)>;
+Result<ParallelAlignReport> runParallelAlignment(
+    IReadSource&,IOutputSink&,std::span<const std::byte>,const SjOutputConfig&,
+    const ReferenceMetadata&,std::uint32_t,std::uint64_t,WorkspaceFactory,
+    FragmentComputer,BatchComputer);
 
 // Workers submit completed batches immediately. Non-concurrent sinks use a
 // writer mutex, without waiting for any input batch number. SJ observations

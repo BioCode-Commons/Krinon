@@ -116,9 +116,39 @@ void run(unsigned threads, unsigned failure, unsigned count, bool parallel_in, b
             throw std::runtime_error("alignment did not finish");
     }
 }
+void batchFailure(unsigned mode){
+ struct BatchSource final:IReadSource {
+  std::atomic<unsigned> next_id{0};std::atomic<bool> cancelled{false};unsigned count;
+  explicit BatchSource(unsigned n):count(n){}
+  bool concurrentReads()const noexcept override{return true;}
+  Result<std::optional<ReadBatch>> next(std::uint64_t)override{const auto n=next_id.fetch_add(1);if(n>=count)return std::optional<ReadBatch>{};ReadBatch batch{{n},{}};for(unsigned i=0;i<3;++i){RawFragment f{};f.id={0,n*3+i};batch.fragments.push_back(std::move(f));}return std::optional<ReadBatch>{std::move(batch)};}
+  void cancel()noexcept override{cancelled=true;}
+ } source(mode==3?2:1);
+ struct BatchSink final:IOutputSink {
+  std::atomic<unsigned> submitted{0};bool cancelled=false,finished=false;
+  Status begin(std::span<const std::byte>)override{return std::monostate{};}
+  Status submit(OutputBatch&&)override{++submitted;return std::monostate{};}
+  Status finish(std::span<const std::byte>,const WorkerStatistics&)override{finished=true;return std::monostate{};}
+  void cancel()noexcept override{cancelled=true;}
+ } sink;
+ ReferenceMetadata metadata{{{ChromosomeId{0},"chr",GenomeOffset{0},100}},GenomeOffset{100},"test"};std::atomic<bool> ready=false;std::atomic<unsigned> accepted=0;
+ BatchComputer compute=[&](ReadBatch& task,StageWorkspace&,LegacyRandomState&,void* context,EffectsConsumer emit,const std::atomic<bool>& stopped)->Status{
+  FragmentEffects e{};e.fragment=task.fragments[0].id;e.junctions.fragment=e.fragment;
+  auto status=emit(context,std::move(e));if(std::holds_alternative<Failure>(status))return status;++accepted;
+  if(mode==3){if(task.id.value==0){while(!ready.load())std::this_thread::yield();return injected();}ready=true;while(!stopped.load())std::this_thread::yield();return std::monostate{};}
+  if(mode==2)throw std::runtime_error("batch injected exception");return injected();
+ };
+ auto result=runParallelAlignment(source,sink,{},defaultStarSjOutputConfig(),metadata,mode==3?2:1,1,
+  []()->Result<std::unique_ptr<StageWorkspace>>{return std::unique_ptr<StageWorkspace>(std::make_unique<Workspace>());},
+  [](RawFragment&&,StageWorkspace&,LegacyRandomState&)->Result<FragmentEffects>{throw std::runtime_error("unexpected scalar call");},compute);
+ if(!std::holds_alternative<Failure>(result)||sink.submitted||!source.cancelled||!sink.cancelled||sink.finished||accepted!=(mode==3?2:1))throw std::runtime_error("failed/cancelled batch was published or reduction finished");
+ std::cout<<"batch scheduler mode="<<mode<<" local_effects="<<accepted<<" submits="<<sink.submitted<<" cancelled=1 finished=0\n";
+}
+
 }
 int main() {
     try {
+        for(unsigned mode:{1u,2u,3u})batchFailure(mode);
         for (unsigned threads : {1U,32U}) for (bool input : {false,true}) for (bool output : {false,true}) {
             run(threads,0,0,input,output);
             for (unsigned f=0;f<=5;++f) run(threads,f,1000,input,output);

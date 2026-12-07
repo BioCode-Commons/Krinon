@@ -74,7 +74,7 @@ Suffix construction/packing, prefix ranges, physical layout and extensions.
 | [index/native_index.hpp](index/native_index.hpp) | Reserved STAR native SA/prefix/synthetic-layout contracts; product indexing uses SuffixArrayIndex. |
 | [index/mapped_index_file.hpp](index/mapped_index_file.hpp) | Shared ownership of preloaded read-only index mappings; used by core SA and Krinon extension tables. |
 | [index/packed_suffix_array.cpp](index/packed_suffix_array.cpp) | Packed construction, mapped views with readable tails, shared ownership, and direct STAR-style packed entry access. |
-| [index/packed_suffix_array.hpp](index/packed_suffix_array.hpp) | LSB-first packed SA/SAi access with owning or read-only mapped storage and explicit lifetime contracts. |
+| [index/packed_suffix_array.hpp](index/packed_suffix_array.hpp) | LSB-first packed SA/SAi access, a sequential 33-bit reader and interval-start prefetch; owning or read-only mapped storage. |
 | [index/physical_sequence.cpp](index/physical_sequence.cpp) | Physical reference sequence for suffix sorting (implementation). |
 | [index/physical_sequence.hpp](index/physical_sequence.hpp) | Physical reference sequence for suffix sorting (declarations and types). |
 | [index/sais.cpp](index/sais.cpp) | SA-IS suffix-array construction (implementation). |
@@ -317,7 +317,7 @@ Module tests, integration comparisons, architecture checks and fixtures.
 | [tests/fixtures/star_rank_probe.gtf](tests/fixtures/star_rank_probe.gtf) | Small FASTA and GTF fixture for rank tests. |
 | [tests/fixtures/unmapped_read.fastq](tests/fixtures/unmapped_read.fastq) | FASTQ fixture expected to remain unmapped. |
 | [tests/index/genome_generate_smoke.cpp](tests/index/genome_generate_smoke.cpp) | Check reference and index generation and reload. |
-| [tests/index/packed_suffix_array.cpp](tests/index/packed_suffix_array.cpp) | Packed bit-pattern, overwrite, mapped ownership/read-only and exhaustive lane/tail bounds tests. |
+| [tests/index/packed_suffix_array.cpp](tests/index/packed_suffix_array.cpp) | Packed bit-pattern, overwrite, mapped ownership and sequential-reader tests across starts, short tails and nonzero guards. |
 | [tests/index/sais_correctness.cpp](tests/index/sais_correctness.cpp) | Check SA-IS output against a reference sorter. |
 | [tests/index/star_rank.cpp](tests/index/star_rank.cpp) | Independent terminated-string oracle for long repeats and finite-length rank ties. |
 | [tests/integration/star_cli.py](tests/integration/star_cli.py) | Build a real index and check SE/PE arguments, defaults, output prefixes and legacy equivalence; optional STAR comparison. |
@@ -401,7 +401,7 @@ Differential validation guidance and trace formats.
 | [index/krinon_extension.hpp](index/krinon_extension.hpp) | Packed prefix, sampled tail and LCP extension contracts. |
 | [index/krinon_extension.cpp](index/krinon_extension.cpp) | Build and persist the independent Krinon search extension. |
 | [seed_search/sa_delivery.hpp](seed_search/sa_delivery.hpp) | Native suffix seed records and shared delivery interface. |
-| [seed_search/sa_delivery.cpp](seed_search/sa_delivery.cpp) | Shared occurrence projection, exclusive source reuse and cursor snapshot lifetimes. |
+| [seed_search/sa_delivery.cpp](seed_search/sa_delivery.cpp) | Shared occurrence projection, exclusive source reuse and cursor snapshot lifetimes; sequential SA reads and next-native-piece prefetch. |
 | [seed_search/krinon_search.hpp](seed_search/krinon_search.hpp) | Independent Krinon seed query and finder binding. |
 | [seed_search/krinon_search.cpp](seed_search/krinon_search.cpp) | Sampled interval search, exact LCP boundaries and ordered seed scheduling. |
 | [window/krinon_window.hpp](window/krinon_window.hpp) | Alternative window factory. |
@@ -417,9 +417,20 @@ Differential validation guidance and trace formats.
 | [docs/KRINON_DP_DESIGN.zh-CN.md](docs/KRINON_DP_DESIGN.zh-CN.md) | Revised DP design and explicit user approval record. |
 | [docs/KRINON_PORT_STATUS.zh-CN.md](docs/KRINON_PORT_STATUS.zh-CN.md) | Port capabilities, reproduction commands and outstanding work. |
 | [stitching/krinon_stitch.hpp](stitching/krinon_stitch.hpp) | Independent single-end and paired-end DP factories. |
-| [stitching/krinon_state.hpp](stitching/krinon_state.hpp) | Private DP states, shared histories and exact caches. |
-| [stitching/krinon_transition.cpp](stitching/krinon_transition.cpp) | Rewritten segment transitions, junction scoring and end extensions. |
+| [stitching/krinon_state.hpp](stitching/krinon_state.hpp) | Private seed-port graph, complete path labels, shared histories and successful-transition caches. |
+| [stitching/krinon_transition.cpp](stitching/krinon_transition.cpp) | Context-checked transitions, successful graph edges, junction scoring and end extensions. |
 | [stitching/krinon_bound.cpp](stitching/krinon_bound.cpp) | Conservative window score bounds from relaxed terminal extensions, read spans and SJ rewards, before Krinon DP. |
-| [stitching/krinon_stitch.cpp](stitching/krinon_stitch.cpp) | Best-cell DP with necessary alternatives, ordered traceback and candidate retention. |
-| [tests/stitching/krinon_dp.cpp](tests/stitching/krinon_dp.cpp) | Exhaustive small-window oracle comparisons across budgets, ties, gaps, pairs and boundaries. |
+| [stitching/krinon_stitch.cpp](stitching/krinon_stitch.cpp) | Exact multi-label DAG search, final path checks and score-aware candidate retention. |
+| [tests/stitching/krinon_dp.cpp](tests/stitching/krinon_dp.cpp) | Exhaustive graph comparisons, context-dependent merges, mate retention and workspace isolation tests. |
+| [tests/stitching/se_workspace.cpp](tests/stitching/se_workspace.cpp) | Checks zero SE internal heap allocations across reused windows and explicit capacity failures. |
 | [tools/trace/mapping_stage_profile.cpp](tools/trace/mapping_stage_profile.cpp) | Diagnostic SE/PE stage and initialization timing, per-workspace workload and slowest-fragment stitching records using the existing ordered scheduler. |
+| [tests/stitching/transition_oracle.hpp](tests/stitching/transition_oracle.hpp) | Independent STAR transfer and ungapped-scoring oracle; graph topology and score-ledger checks. |
+| [tools/benchmark/compare_sam_fragments.cpp](tools/benchmark/compare_sam_fragments.cpp) | Exact all-field SAM multiset comparison by fragment; ordinal indexing and FASTQ identity/extraction. |
+| [tools/benchmark/explain_stitch_diff.py](tools/benchmark/explain_stitch_diff.py) | Score/coverage witnesses and ungapped-ablation evidence for changed SAM fragments. |
+| [tests/integration/test_fragment_comparison.py](tests/integration/test_fragment_comparison.py) | Fragment comparison, duplicate multiplicity and FASTQ identity regression tests. |
+| [tests/integration/test_stitch_explanations.py](tests/integration/test_stitch_explanations.py) | Candidate-retention explanations and exact ablation-replay checks. |
+
+| seed_search/anchor_pair.hpp / .cpp | Two nonoverlapping raw-singleton anchors at one complete locus; natural reverse query cache reuse. |
+| pipeline/single_end/anchor_pair.hpp / .cpp | Optional pair-certificate mapper, old single-seed finish and synchronous shadow visitor. |
+| tests/pipeline/anchor_pair.cpp | Pair certificate, exact continuation/query reuse, both strands and actual two-mismatch secondary limitation. |
+| tools/trace/anchor_pair_shadow.cpp | Fixed streaming shadow with separate reverse query cost and complete evidence. |
