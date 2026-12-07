@@ -2,7 +2,7 @@
 #include "krinon_search.hpp"
 #include <limits>
 namespace krinon::star2711b {
-AnchorPairReason projectAnchorPair(const GenomeReferenceData &ref, std::uint64_t p, std::uint64_t P,
+AnchorPairReason projectContinuousAnchor(const GenomeReferenceData &ref, std::uint64_t p, std::uint64_t P,
                                    std::uint64_t L, AnchorPairHit &h) noexcept {
     const auto R = ref.storage().forward.size();
     if (!P || P >= L || L > 255 || R > (std::numeric_limits<std::uint64_t>::max() - 40) / 2)
@@ -167,7 +167,7 @@ Status KrinonSeedSearch::searchAnchorPair(const MappingRead &read, SuffixSeedSea
                                     else {
                                         AnchorPairHit hit;
                                         hit.prefix.rank = hit.full.rank = match.suffixes.begin;
-                                        state.reason = projectAnchorPair(
+                                        state.reason = projectContinuousAnchor(
                                             *reference_, index_->suffixArray()[hit.prefix.rank],
                                             match.length, length, hit);
                                         if (state.reason == AnchorPairReason::Accepted) {
