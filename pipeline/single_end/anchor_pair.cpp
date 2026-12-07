@@ -1,51 +1,128 @@
 #include "anchor_pair.hpp"
+#include "../../seed_search/native_capability.hpp"
+#include "../../stitching/krinon_state.hpp"
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 namespace krinon::star2711b {
-Status makeAnchorPairWindow(const AnchorPairHit &h, const GenomeReferenceData &ref,
-                            const WindowConfig &c, WindowBatch &out) {
-    auto status = makeFullUniqueWindow(h.prefix, ref, c, out);
-    if (std::holds_alternative<Failure>(status))
-        return status;
-    out.windows[0].seeds[0].read_start = ReadOffset{
-        h.full.orientation == Orientation::Reverse ? h.full.length - h.prefix.length : 0};
-    return std::monostate{};
-}
-bool anchorPairPostcondition(const AnchorPairHit &h, const MappingRead &r,
-                             const CandidateSet &set) noexcept {
-    const auto L = h.full.length, m = h.mismatches;
-    if (!m || m > 2 || m > r.budget.mismatch_limit || set.markers.normal_early_stop ||
-        set.markers.legacy_map_marker || !set.markers.diagnostics.empty() ||
-        set.candidates.size() != 1 || !set.best || set.best->value != 0 ||
-        set.windows.size() != 1 || set.windows[0].ordered.size() != 1 ||
-        set.windows[0].ordered[0].value != 0)
-        return false;
-    const auto &c = set.candidates[0];
-    const auto &x = c.metrics;
-    if (c.id.value || c.chromosome.value != h.full.chromosome.value ||
-        c.orientation != h.full.orientation || c.original_read_orientation != h.full.orientation ||
-        c.single_mate != MateId::First || c.read_start.value || c.original_read_start.value ||
-        c.read_length != L || c.genome_start.value != h.full.genome_start.value ||
-        c.genome_length != L || c.blocks.size() != 1 || !c.boundaries.empty() ||
-        x.matches != L - m || x.mismatches != m || x.mapped_length != L || x.gap_count ||
-        x.gap_bases || x.deletion_count || x.deletion_bases || x.insertion_count ||
-        x.insertion_bases || x.has_splice)
-        return false;
-    const auto &b = c.blocks[0];
-    return b.read_start.value == 0 && b.genome_start.value == h.full.genome_start.value &&
-           b.length == L && b.mate == MateId::First && !b.sjdb;
-}
 namespace {
-class Workspace final : public StageWorkspace {
-    WorkspaceIdentity identity_;
-
-  public:
-    Workspace(std::string id, std::unique_ptr<StageWorkspace> s, std::unique_ptr<StageWorkspace> w,
-              std::unique_ptr<StageWorkspace> t, bool enabled)
-        : identity_{"anchor-pair-se-v1", 1, std::move(id)}, seed(std::move(s)),
-          window(std::move(w)), stitch(std::move(t)), eligible(enabled) {
-        single.windows.resize(1);
-        single.windows[0].seeds.reserve(1);
+// Fixed eligibility policy. Explicit values avoid an algorithm-to-runtime
+// dependency. Unsupported scoring or selection policies use complete fallback.
+SeedConfig supportedSeed() { return {50, 0, 1.0, 10000, 1000, 12, 5, 10, 0}; }
+ScoreConfig supportedScore() { return {0, -8, -4, -8, -2, -2, -2, -2, 1, 2, -0.25}; }
+SelectionConfig supportedSelection() { return {1, 10, {}, "Old_2.4", "OneBestScore"}; }
+StitchCommonConfig supportedStitch() {
+    return {21,     0,     5,       3,    {0, -1, 0, 0}, 0,      0.66,
+            100,    10000, "Local", true, false,         "None", "RemoveInconsistentStrands",
+            "None", 0.3,   1};
+}
+bool equal(const SeedConfig &a, const SeedConfig &b) {
+    return a.seedSearchStartLmax == b.seedSearchStartLmax && a.seedSearchLmax == b.seedSearchLmax &&
+           a.seedSearchStartLmaxOverLread == b.seedSearchStartLmaxOverLread &&
+           a.seedMultimapNmax == b.seedMultimapNmax && a.seedPerReadNmax == b.seedPerReadNmax &&
+           a.seedSplitMin == b.seedSplitMin && a.seedMapMin == b.seedMapMin &&
+           a.maxNsplit == b.maxNsplit && a.outFilterMatchNmin == b.outFilterMatchNmin;
+}
+bool equal(const ScoreConfig &a, const ScoreConfig &b) {
+    return a.scoreGap == b.scoreGap && a.scoreGapNoncan == b.scoreGapNoncan &&
+           a.scoreGapGCAG == b.scoreGapGCAG && a.scoreGapATAC == b.scoreGapATAC &&
+           a.scoreDelOpen == b.scoreDelOpen && a.scoreDelBase == b.scoreDelBase &&
+           a.scoreInsOpen == b.scoreInsOpen && a.scoreInsBase == b.scoreInsBase &&
+           a.scoreStitchSJshift == b.scoreStitchSJshift && a.sjdbScore == b.sjdbScore &&
+           a.scoreGenomicLengthLog2scale == b.scoreGenomicLengthLog2scale;
+}
+bool equal(const StitchCommonConfig &a, const StitchCommonConfig &b) {
+    return a.alignIntronMin == b.alignIntronMin && a.alignIntronMax == b.alignIntronMax &&
+           a.alignSJoverhangMin == b.alignSJoverhangMin &&
+           a.alignSJDBoverhangMin == b.alignSJDBoverhangMin &&
+           a.alignSJstitchMismatchNmax == b.alignSJstitchMismatchNmax &&
+           a.alignSplicedMateMapLmin == b.alignSplicedMateMapLmin &&
+           a.alignSplicedMateMapLminOverLmate == b.alignSplicedMateMapLminOverLmate &&
+           a.alignTranscriptsPerWindowNmax == b.alignTranscriptsPerWindowNmax &&
+           a.alignTranscriptsPerReadNmax == b.alignTranscriptsPerReadNmax &&
+           a.alignEndsType == b.alignEndsType &&
+           a.alignSoftClipAtReferenceEnds == b.alignSoftClipAtReferenceEnds &&
+           a.insertion_flush_right == b.insertion_flush_right &&
+           a.outFilterIntronMotifs == b.outFilterIntronMotifs &&
+           a.outFilterIntronStrands == b.outFilterIntronStrands &&
+           a.outSAMstrandField == b.outSAMstrandField &&
+           a.outFilterMismatchNoverLmax == b.outFilterMismatchNoverLmax &&
+           a.outFilterMultimapScoreRange == b.outFilterMultimapScoreRange;
+}
+bool equal(const WindowConfig &a, const WindowConfig &b) {
+    return a.winAnchorMultimapNmax == b.winAnchorMultimapNmax && a.winBinNbits == b.winBinNbits &&
+           a.winBinChrNbits == b.winBinChrNbits && a.winBinN == b.winBinN &&
+           a.winAnchorDistNbins == b.winAnchorDistNbins && a.winFlankNbins == b.winFlankNbins &&
+           a.seedPerWindowNmax == b.seedPerWindowNmax &&
+           a.seedNoneLociPerWindow == b.seedNoneLociPerWindow &&
+           a.alignWindowsPerReadNmax == b.alignWindowsPerReadNmax &&
+           a.winReadCoverageRelativeMin == b.winReadCoverageRelativeMin &&
+           a.winReadCoverageBasesMin == b.winReadCoverageBasesMin;
+}
+bool equal(const CompatibilityLimits &a, const CompatibilityLimits &b) {
+    return a.max_combined_read_length == b.max_combined_read_length &&
+           a.max_name_length == b.max_name_length && a.max_blocks == b.max_blocks &&
+           a.max_multimaps == b.max_multimaps && a.max_sj_repeat_search == b.max_sj_repeat_search;
+}
+bool equal(const SelectionConfig &a, const SelectionConfig &b) {
+    return a.outFilterMultimapScoreRange == b.outFilterMultimapScoreRange &&
+           a.outFilterMultimapNmax == b.outFilterMultimapNmax &&
+           a.outSAMmultNmax == b.outSAMmultNmax && a.outMultimapperOrder == b.outMultimapperOrder &&
+           a.outSAMprimaryFlag == b.outSAMprimaryFlag;
+}
+// The hint chooses work, not a search cutoff: all original seeds and windows exist.
+bool dualEndHint(const AlignmentWindow &window, std::uint64_t length) {
+    const WindowSeed *prefix = nullptr;
+    const WindowSeed *suffix = nullptr;
+    for (const auto &seed : window.seeds) {
+        if (seed.mate != MateId::First || seed.sjdb || !seed.length || seed.length >= length)
+            continue;
+        if (seed.read_start.value == 0 && (!prefix || seed.length > prefix->length))
+            prefix = &seed;
+        if (seed.read_start.value <= length && seed.length == length - seed.read_start.value &&
+            (!suffix || seed.length > suffix->length))
+            suffix = &seed;
     }
+    return prefix && suffix && prefix != suffix &&
+           suffix->genome_start.value >= suffix->read_start.value &&
+           prefix->genome_start.value == suffix->genome_start.value - suffix->read_start.value;
+}
+
+bool validWindow(const AlignmentWindow &window, const MappingRead &read,
+                 const GenomeReferenceData &genome, std::size_t maximum_seeds) {
+    const auto &chromosomes = genome.storage().metadata.chromosomes;
+    if (window.chromosome.value >= chromosomes.size() ||
+        static_cast<unsigned>(window.orientation) > 1 || window.seeds.size() > maximum_seeds ||
+        (window.last_anchor && *window.last_anchor >= window.seeds.size()))
+        return false;
+    const auto &chromosome = chromosomes[window.chromosome.value];
+    const auto length = read.budget.legacy_Lread;
+    std::uint64_t first_genome = UINT64_MAX, last_genome = 0;
+    for (const auto &seed : window.seeds) {
+        if (seed.mate != MateId::First || !seed.length || seed.read_start.value > length ||
+            seed.length > length - seed.read_start.value ||
+            seed.genome_start.value < chromosome.start.value)
+            return false;
+        const auto offset = seed.genome_start.value - chromosome.start.value;
+        if (offset > chromosome.length || seed.length > chromosome.length - offset ||
+            seed.genome_start.value > genome.starGenome().size() ||
+            seed.length > genome.starGenome().size() - seed.genome_start.value)
+            return false;
+        first_genome = std::min(first_genome, seed.genome_start.value);
+        last_genome = std::max(last_genome, seed.genome_start.value + seed.length);
+    }
+    // The original geometry stores gaps in int. Keep all adjusted differences
+    // representable rather than certifying a window across integer wraparound.
+    return !window.seeds.empty() &&
+           last_genome - first_genome <= std::uint64_t(std::numeric_limits<int>::max()) - length;
+}
+
+class Workspace final : public StageWorkspace {
+  public:
+    Workspace(std::string semantic, std::unique_ptr<StageWorkspace> s,
+              std::unique_ptr<StageWorkspace> w, std::unique_ptr<StageWorkspace> t, bool enabled)
+        : seed(std::move(s)), window(std::move(w)), stitch(std::move(t)), eligible(enabled),
+          identity_{"anchor-window-certificate-v1", 1, std::move(semantic)} {}
     const WorkspaceIdentity &identity() const noexcept override { return identity_; }
     void reset() noexcept override {
         seed->reset();
@@ -54,109 +131,59 @@ class Workspace final : public StageWorkspace {
     }
     std::unique_ptr<StageWorkspace> seed, window, stitch;
     SeedBatch seeds;
-    WindowBatch windows, single;
-    CandidateSet trial;
+    WindowBatch windows;
     bool eligible;
-};
-class Mapper final : public ISingleCandidateMapper {
-    ReferenceLease reference_;
-    const GenomeReferenceData *genome_;
-    std::shared_ptr<const ISeedFinder> seed_;
-    std::shared_ptr<const IWindowBuilder> window_;
-    std::shared_ptr<const ISingleStitcher> stitch_;
-    SingleCandidateMappingConfig config_;
-    struct Attempt {
-        const Mapper &mapper;
-        const SingleMappingRead &read;
-        Workspace &workspace;
-    };
-    static Result<AnchorPairDecision> attempt(void *p, const AnchorPairHit &hit) {
-        auto &a = *static_cast<Attempt *>(p);
-        auto &w = a.workspace;
-        const auto &self = a.mapper;
-        auto status = makeAnchorPairWindow(hit, *self.genome_, self.config_.window, w.single);
-        if (auto *f = std::get_if<Failure>(&status))
-            return *f;
-        status =
-            self.stitch_->stitchSingle(a.read, w.single, self.reference_->view(),
-                                       self.config_.stitch, self.config_.score, *w.stitch, w.trial);
-        if (auto *f = std::get_if<Failure>(&status))
-            return *f;
-        const bool accepted = anchorPairPostcondition(hit, a.read.view(), w.trial);
-        if (!accepted)
-            w.trial = {};
-        return accepted ? AnchorPairDecision::Accept : AnchorPairDecision::Decline;
-    }
 
+  private:
+    WorkspaceIdentity identity_;
+};
+
+class Mapper final : public ISingleCandidateMapper {
   public:
-    Mapper(ReferenceLease r, std::shared_ptr<const ISeedFinder> s,
-           std::shared_ptr<const IWindowBuilder> w, std::shared_ptr<const ISingleStitcher> t,
-           SingleCandidateMappingConfig c)
-        : reference_(std::move(r)),
-          genome_(dynamic_cast<const GenomeReferenceData *>(reference_.get())), seed_(std::move(s)),
-          window_(std::move(w)), stitch_(std::move(t)), config_(std::move(c)) {}
-    std::string_view backendId() const noexcept override { return "anchor-pair-se-v1"; }
+    Mapper(ReferenceLease reference, std::shared_ptr<const ISeedFinder> seed,
+           std::shared_ptr<const IWindowBuilder> window,
+           std::shared_ptr<const ISingleStitcher> stitch, SingleCandidateMappingConfig config)
+        : reference_(std::move(reference)),
+          genome_(dynamic_cast<const GenomeReferenceData *>(reference_.get())),
+          seed_(std::move(seed)), window_(std::move(window)), stitch_(std::move(stitch)),
+          config_(std::move(config)) {}
+    std::string_view backendId() const noexcept override { return "anchor-window-certificate-v1"; }
     Result<std::unique_ptr<StageWorkspace>>
-    createWorkspace(const WorkspaceBudget &b) const override {
+    createWorkspace(const WorkspaceBudget &budget) const override {
         const auto view = reference_->view();
-        auto s = seed_->createWorkspace(config_.limits, b);
-        if (auto *e = std::get_if<Failure>(&s))
-            return *e;
-        auto w = window_->createWorkspace(config_.window, view, config_.limits, b);
-        if (auto *e = std::get_if<Failure>(&w))
-            return *e;
-        auto t = stitch_->createWorkspace(config_.stitch, config_.score, view, config_.limits, b);
-        if (auto *e = std::get_if<Failure>(&t))
-            return *e;
+        auto seed = seed_->createWorkspace(config_.limits, budget);
+        if (auto *failure = std::get_if<Failure>(&seed))
+            return *failure;
+        auto window = window_->createWorkspace(config_.window, view, config_.limits, budget);
+        if (auto *failure = std::get_if<Failure>(&window))
+            return *failure;
+        auto stitch =
+            stitch_->createWorkspace(config_.stitch, config_.score, view, config_.limits, budget);
+        if (auto *failure = std::get_if<Failure>(&stitch))
+            return *failure;
         return std::unique_ptr<StageWorkspace>(std::make_unique<Workspace>(
-            std::string(view.semantic_id), std::get<std::unique_ptr<StageWorkspace>>(std::move(s)),
-            std::get<std::unique_ptr<StageWorkspace>>(std::move(w)),
-            std::get<std::unique_ptr<StageWorkspace>>(std::move(t)),
-            b.scratch_bytes_max == UINT64_MAX && b.hit_page_size == 128));
+            std::string(view.semantic_id),
+            std::get<std::unique_ptr<StageWorkspace>>(std::move(seed)),
+            std::get<std::unique_ptr<StageWorkspace>>(std::move(window)),
+            std::get<std::unique_ptr<StageWorkspace>>(std::move(stitch)),
+            budget.scratch_bytes_max == UINT64_MAX && budget.hit_page_size == 128));
     }
     Status mapSingle(const SingleMappingRead &typed, StageWorkspace &base,
                      CandidateSet &out) const override {
         auto &w = static_cast<Workspace &>(base);
+        const auto &read = typed.view();
+        const auto view = reference_->view();
         w.reset();
-        w.trial = {};
-        AnchorPairProbe probe;
-        Attempt context{*this, typed, w};
-        probe.context = &context;
-        probe.callback = attempt;
-        struct ClearBorrow {
-            AnchorPairProbe &probe;
-            ~ClearBorrow() {
-                probe.context = nullptr;
-                probe.callback = nullptr;
-            }
-        } clear{probe};
-        auto status = w.eligible ? findAnchorPair(*seed_, typed.view(), *w.seed, w.seeds, probe)
-                                 : seed_->find(typed.view(), *w.seed, w.seeds);
+        auto status = seed_->find(read, *w.seed, w.seeds);
         if (std::holds_alternative<Failure>(status))
             return status;
-        const auto view = reference_->view();
-        // Full-read unique has priority. The two-anchor path is still approximate:
-        // alternatives omitted here can change selection and NH/HI/MAPQ later.
-        if (probe.whole.hit) {
-            status = makeFullUniqueWindow(*probe.whole.hit, *genome_, config_.window, w.single);
-            if (std::holds_alternative<Failure>(status))
-                return status;
-            return stitch_->stitchSingle(typed, w.single, view, config_.stitch, config_.score,
-                                         *w.stitch, out);
-        }
-        if (probe.accepted) {
-            out = std::move(w.trial);
-            return std::monostate{};
-        }
-        // Rejection has already continued the original query/store loop. Do not
-        // restart seeding or publish trial selection/output/statistics effects.
         if (w.seeds.markers.normal_early_stop) {
             out = {};
             out.generation = view.generation;
             out.markers = w.seeds.markers;
             return std::monostate{};
         }
-        status = window_->build(typed.view(), w.seeds, view, config_.window, *w.window, w.windows);
+        status = window_->build(read, w.seeds, view, config_.window, *w.window, w.windows);
         if (std::holds_alternative<Failure>(status))
             return status;
         if (w.windows.markers.normal_early_stop) {
@@ -165,28 +192,156 @@ class Mapper final : public ISingleCandidateMapper {
             out.markers = w.windows.markers;
             return std::monostate{};
         }
+        if (w.eligible && certify(typed, w, out))
+            return std::monostate{};
+        // The original window order decides all failures and results on decline.
         return stitch_->stitchSingle(typed, w.windows, view, config_.stitch, config_.score,
                                      *w.stitch, out);
     }
-};
-} // namespace
-Result<std::shared_ptr<const ISingleCandidateMapper>> makeAnchorPairMapper(
-    ReferenceLease r, std::shared_ptr<const ISeedFinder> s, std::shared_ptr<const IWindowBuilder> w,
-    std::shared_ptr<const ISingleStitcher> t, const SingleCandidateMappingConfig &c,
-    const SelectionConfig &select, bool se) {
-    auto original = makeFullUniqueMapper(r, s, w, t, c, select, se);
-    if (auto *f = std::get_if<Failure>(&original))
-        return *f;
-    if (std::get<std::shared_ptr<const ISingleCandidateMapper>>(original)->backendId() !=
-        "full-unique-se-v1") {
-        std::fprintf(
-            stderr, "anchor_pair requested=anchor-pair actual=legacy reason=unsupported_binding\n");
-        return original;
+
+  private:
+    bool certify(const SingleMappingRead &typed, Workspace &w, CandidateSet &out) const {
+        const auto &read = typed.view();
+        const auto length = read.budget.legacy_Lread;
+        if (read.mates.size() != 1 || !length || length > config_.limits.max_combined_read_length ||
+            read.mates[0].combined_forward_interval.begin.value != 0 ||
+            read.mates[0].combined_forward_interval.end.value != length ||
+            read.encoded[0].size() != length || read.encoded[2].size() != length ||
+            !w.windows.markers.diagnostics.empty())
+            return false;
+        const auto &common = config_.stitch.common;
+        const auto W = common.alignTranscriptsPerWindowNmax, P = common.alignTranscriptsPerReadNmax;
+        if (!W || W >= P)
+            return false;
+        const AlignmentWindow *first = nullptr;
+        const AlignmentWindow *preferred = nullptr;
+        std::uint64_t count = 0;
+        for (const auto &window : w.windows.windows) {
+            if (!window.alive || window.seeds.empty())
+                continue;
+            ++count;
+            if (!validWindow(window, read, *genome_, config_.window.seedPerWindowNmax))
+                return false;
+            if (!first)
+                first = &window;
+            if (!preferred && dualEndHint(window, length))
+                preferred = &window;
+        }
+        // N*W < P guarantees that the original capacity stop cannot hide this window.
+        if (!preferred || preferred == first || count > (P - 1) / W)
+            return false;
+        for (const auto &window : w.windows.windows)
+            if (window.alive && !window.seeds.empty() && &window != preferred &&
+                window.seeds.size() > 2)
+                return false;
+        // For <=2 seeds the original solver has at most three finished paths and
+        // no competing arrivals. Its smallest preallocation already covers them.
+        // Unknown/limited workspace budgets bypass this path before any trial.
+        try {
+            WindowBatch single;
+            single.generation = w.windows.generation;
+            single.markers = w.windows.markers;
+            single.windows.push_back(
+                *preferred); // Preserve every real window field and seed order.
+            // Reuse the caller's ordinary output: no second owned candidate buffer.
+            // The stitcher resets it before work, and all delivered blocks are owned.
+            const auto status = stitch_->stitchSingle(
+                typed, single, reference_->view(), config_.stitch, config_.score, *w.stitch, out);
+            if (std::holds_alternative<Failure>(status) || !out.best ||
+                out.best->value >= out.candidates.size() || out.candidates.size() > W ||
+                out.markers.normal_early_stop || !out.markers.diagnostics.empty() ||
+                out.markers.legacy_map_marker != w.windows.markers.legacy_map_marker)
+                return decline(w, out);
+            const auto score = out.candidates[out.best->value].metrics.score;
+            const auto threshold =
+                std::int64_t(score) - std::max(0, common.outFilterMultimapScoreRange);
+            for (const auto &window : w.windows.windows) {
+                if (!window.alive || window.seeds.empty() || &window == preferred)
+                    continue;
+                const auto bound = krinon_stitch::windowScoreBound(
+                    *genome_, read, window, std::max(0, config_.score.sjdbScore), threshold);
+                // Strictness preserves all highest-score ties and the whole selection
+                // range. Equality or the unbounded sentinel always declines.
+                if (bound.maximum >= threshold)
+                    return decline(w, out);
+            }
+            // True SE has one mate: global mate best >= local best, so it cannot
+            // enlarge WindowResults' local retention range. The real window's
+            // results are unchanged by earlier windows. All other windows are now
+            // below selection range; local order, best and RNG consumption remain.
+            // A one-window solve already emits contiguous IDs from zero while
+            // preserving WindowId; selection is still called once by the pipeline.
+            return true;
+        } catch (...) {
+            // Speculation cannot publish an exception before an earlier window.
+            // run() resets mate scores; solve() resets graph, pools, caches and
+            // results on its next real window. No selection/RNG/output ran here.
+            return decline(w, out);
+        }
     }
-    std::fprintf(
-        stderr, "anchor_pair requested=anchor-pair actual=anchor-pair seed=legacy_byte "
-                "window=legacy stitch=legacy true_SE=1 Pmin=32 ratio=1/2 mismatch_max=2 Qmin=14\n");
-    return std::shared_ptr<const ISingleCandidateMapper>(
-        std::make_shared<Mapper>(std::move(r), std::move(s), std::move(w), std::move(t), c));
+    static bool decline(Workspace &w, CandidateSet &out) noexcept {
+        out = {};
+        w.stitch->reset();
+        return false;
+    }
+    ReferenceLease reference_;
+    const GenomeReferenceData *genome_;
+    std::shared_ptr<const ISeedFinder> seed_;
+    std::shared_ptr<const IWindowBuilder> window_;
+    std::shared_ptr<const ISingleStitcher> stitch_;
+    SingleCandidateMappingConfig config_;
+};
+// One local copied window, <=50 seeds, and fixed state are the only extra
+// storage. Trial candidates use the existing output and are destroyed before
+// fallback. These conservative ABI bounds include the transient copy itself.
+static_assert(sizeof(WindowSeed) <= 64 && sizeof(AlignmentWindow) <= 128);
+static_assert(sizeof(WindowBatch) <= 128 && sizeof(Workspace) <= 512);
+} // namespace
+
+Result<std::shared_ptr<const ISingleCandidateMapper>> makeAnchorPairMapper(
+    ReferenceLease r, std::shared_ptr<const ISeedFinder> seed,
+    std::shared_ptr<const IWindowBuilder> window, std::shared_ptr<const ISingleStitcher> stitch,
+    const SingleCandidateMappingConfig &c, const SelectionConfig &select, bool truly_single_end) {
+    if (!r || !seed || !window || !stitch)
+        return Failure{
+            ErrorKind::Config, Stage::Plan, {}, 1, "window certificate needs all kernels"};
+    const auto *genome = dynamic_cast<const GenomeReferenceData *>(r.get());
+    const auto *sc = nativeByteSeedConfig(*seed);
+    bool supported =
+        truly_single_end && genome && nativeByteReference(*seed) == genome && sc &&
+        equal(*sc, supportedSeed()) && window->backendId() == "krinon-window-v1" &&
+        stitch->backendId() == "krinon-single-stitch-v1" &&
+        equal(c.stitch.common, supportedStitch()) &&
+        c.stitch.force_end_extension == std::array<bool, 2>{false, false} &&
+        equal(c.score, supportedScore()) && krinon_stitch::scoreBoundApplicable(c.score) &&
+        equal(c.limits, CompatibilityLimits{650, 1024, 20, 10000, 255}) &&
+        equal(select, supportedSelection()) &&
+        select.outFilterMultimapScoreRange == c.stitch.common.outFilterMultimapScoreRange &&
+        !std::getenv("KRINON_STITCH_GRAPH_STATS");
+    if (genome) {
+        const auto bits = std::min<std::uint32_t>(16, genome->storage().chromosome_bin_bits);
+        supported =
+            supported &&
+            equal(c.window,
+                  WindowConfig{50, bits, genome->storage().chromosome_bin_bits - bits,
+                               (genome->storage().forward.size() + genome->synthetic().size()) /
+                                       (1ULL << bits) +
+                                   1,
+                               9, 4, 50, 10, 10000, 0, 0});
+    }
+    if (!supported) {
+        std::fprintf(
+            stderr, "anchor_pair requested=anchor-pair actual=legacy reason=uncertified_binding\n");
+        return composeSingleCandidateMapper(std::move(r), std::move(seed), std::move(window),
+                                            std::move(stitch), c);
+    }
+    if (auto status = window->validateSeedContract(seed->outputContract(), c.window);
+        std::holds_alternative<Failure>(status))
+        return std::get<Failure>(status);
+    std::fprintf(stderr,
+                 "anchor_pair requested=anchor-pair actual=window-score-certificate seed=complete "
+                 "window=complete stitch=legacy true_SE=1 strict_score_range=1\n");
+    return std::shared_ptr<const ISingleCandidateMapper>(std::make_shared<Mapper>(
+        std::move(r), std::move(seed), std::move(window), std::move(stitch), c));
 }
 } // namespace krinon::star2711b

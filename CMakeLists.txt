@@ -59,7 +59,7 @@ add_library(krinon_sa_index STATIC index/suffix_array_index.cpp
     index/packed_suffix_array.cpp index/star_prefix.cpp index/physical_sequence.cpp index/extension.cpp index/krinon_extension.cpp)
 target_link_libraries(krinon_sa_index PUBLIC krinon_reference krinon_genomegenerate)
 
-add_library(krinon_seed STATIC seed_search/star_search.cpp seed_search/sa_delivery.cpp seed_search/krinon_search.cpp seed_search/full_unique.cpp seed_search/anchor_pair.cpp)
+add_library(krinon_seed STATIC seed_search/star_search.cpp seed_search/sa_delivery.cpp seed_search/krinon_search.cpp)
 target_link_libraries(krinon_seed PUBLIC krinon_sa_index)
 add_library(krinon_window STATIC window/star_window.cpp window/krinon_window.cpp)
 target_link_libraries(krinon_window PUBLIC krinon_contracts)
@@ -82,7 +82,7 @@ target_link_libraries(krinon_stats PUBLIC krinon_contracts)
 add_library(krinon_output STATIC output/file_sink.cpp)
 target_link_libraries(krinon_output PUBLIC krinon_sam krinon_stats)
 
-add_library(krinon_single_mapping STATIC pipeline/single_end/mapping_composition.cpp pipeline/single_end/full_unique.cpp pipeline/single_end/anchor_pair.cpp)
+add_library(krinon_single_mapping STATIC pipeline/single_end/mapping_composition.cpp pipeline/single_end/anchor_pair.cpp)
 target_link_libraries(krinon_single_mapping PUBLIC krinon_seed krinon_window krinon_stitching)
 add_library(krinon_paired_mapping STATIC pipeline/paired_end/mapping_composition.cpp)
 target_link_libraries(krinon_paired_mapping PUBLIC krinon_seed krinon_window krinon_stitching)
