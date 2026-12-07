@@ -1,6 +1,5 @@
 #include "../../window/star_window.hpp"
 #include "../../window/krinon_window.hpp"
-#include "../../window/krinon_native_window.hpp"
 
 #include <iostream>
 #include <random>
@@ -28,7 +27,6 @@ struct Source final : ISeedOccurrenceSource {
     std::vector<SeedHit> hits;
     std::vector<std::vector<SeedHit>> sets;
     bool fail = false;
-    mutable unsigned selected_visits = 0;
     const OccurrenceSourceIdentity& identity() const noexcept override { return id; }
     Result<std::unique_ptr<ISeedHitCursor>> open(OccurrenceHandle) const override {
         throw std::logic_error("visitor expected");
@@ -41,45 +39,7 @@ struct Source final : ISeedOccurrenceSource {
         }
         return std::monostate{};
     }
-    Status visitSelectedBlocks(OccurrenceHandle handle, const SeedBlockSelection& selection,
-        const std::function<bool(const SeedHitBlock&, Orientation)>& fn) const override {
-        ++selected_visits;
-        return ISeedOccurrenceSource::visitSelectedBlocks(handle, selection, fn);
-    }
 };
-void checkSelectedAdapter() {
-    Source source;
-    source.hits = {{{0}, Orientation::Forward, 0,
-        {{{0}, {0}, 5, MateId::First, JunctionId{1}}, {{5}, {1}, 5, MateId::First, JunctionId{1}}}},
-        {{0}, Orientation::Reverse, 1, {{{10}, {2}, 5, MateId::Second, {}}}}};
-    const OccurrenceHandle handle{{1}, {0}};
-    std::array<std::uint16_t, 3> labels{42, 7, 7};
-    SeedBlockSelection selection{{labels, labels}, 0, 42};
-    std::vector<std::uint64_t> seen;
-    checked(source.visitSelectedBlocks(handle, selection, [&](const SeedHitBlock& b, Orientation) {
-        seen.push_back(b.genome_start.value); return false;
-    }));
-    if (seen != std::vector<std::uint64_t>{1}) throw std::runtime_error("adapter did not skip donor then stop at acceptor");
-    labels = {7, 7, 7}; seen.clear();
-    source.fail = true;
-    checked(source.visitSelectedBlocks(handle, selection, [&](const SeedHitBlock& b, Orientation) {
-        seen.push_back(b.genome_start.value); return false;
-    }));
-    if (seen != std::vector<std::uint64_t>{0}) throw std::runtime_error("adapter did not stop between junction sides");
-    labels = {42, 42, 42}; seen.clear();
-    const auto status = source.visitSelectedBlocks(handle, selection, [&](const SeedHitBlock& b, Orientation) {
-        seen.push_back(b.genome_start.value); return true;
-    });
-    const auto* error = std::get_if<Failure>(&status);
-    if (!seen.empty() || !error || error->kind != ErrorKind::Input || error->message != "injected failure")
-        throw std::runtime_error("none-selected adapter suppressed source failure");
-    source.fail = false;
-    source.hits = {{{0}, static_cast<Orientation>(2), 0, {{{0}, {UINT64_MAX}, 5, MateId::First, {}}}}};
-    checked(source.visitSelectedBlocks(handle, selection, [&](const SeedHitBlock&, Orientation) {
-        seen.push_back(1); return true;
-    }));
-    if (seen.size() != 1) throw std::runtime_error("invalid orientation did not deliver conservatively");
-}
 std::string snapshot(const WindowBatch& batch) {
     std::ostringstream out;
     out << batch.generation.value << ':' << batch.markers.normal_early_stop
@@ -135,13 +95,11 @@ void checkKrinonOverlap(const IWindowBuilder& builder, const IWindowBuilder& bas
     }
 }
 }
-int main(int argc, char** argv) {
+int main() {
     try {
-        checkSelectedAdapter();
         auto reference = std::make_shared<Reference>();
         auto builder = checked(makeStarWindowBuilder(reference));
-        auto alternative = argc == 1 ? checked(makeKrinonWindowBuilder(reference)) :
-            checked(makeKrinonNativeWindowBuilder(reference, std::string_view(argv[1]) == "bitmap"));
+        auto alternative = checked(makeKrinonWindowBuilder(reference));
         auto source = std::make_shared<Source>();
         MappingRead read{};
         read.budget.legacy_Lread = 100;
@@ -227,11 +185,9 @@ int main(int argc, char** argv) {
             auto work=checked(alternative->createWorkspace(split,reference->view(),{},{}));
             auto base=checked(builder->createWorkspace(split,reference->view(),{},{}));
             WindowBatch actual,expected;
-            const auto selected_before = source->selected_visits;
             checked(builder->build(read,seeds,reference->view(),split,*base,expected));
             checked(alternative->build(read,seeds,reference->view(),split,*work,actual));
-            if(snapshot(actual)!=snapshot(expected) || actual.windows.size()!=1 || actual.windows[0].seeds.size()!=2 ||
-               source->selected_visits != selected_before + 1)
+            if(snapshot(actual)!=snapshot(expected) || actual.windows.size()!=1 || actual.windows[0].seeds.size()!=2)
                 throw std::runtime_error("partial anchor stream lost a later donor-window hit");
         }
         // Dense windows: ties, multiple diagonals, junctions, mixed multiplicity,

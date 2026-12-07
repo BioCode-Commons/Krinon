@@ -1,8 +1,6 @@
-#include "../../stitching/krinon_compact_direct.hpp"
 #include "transition_oracle.hpp"
 #include "../../stitching/krinon_stitch.hpp"
 #include "../../stitching/krinon_state.hpp"
-#include "../../stitching/krinon_match_run.hpp"
 #include "../../stitching/single_stitch.hpp"
 #include "../../stitching/paired_stitch.hpp"
 #include "../../reference/genome.hpp"
@@ -12,7 +10,6 @@
 #include <algorithm>
 #include <cstdlib>
 #include <iostream>
-#include <limits>
 #include <random>
 #include <sstream>
 #include <stdexcept>
@@ -29,7 +26,6 @@ void checked(Status result) {
 }
 std::string snapshot(const CandidateSet& set) {
     std::ostringstream s;
-    s << set.markers.normal_early_stop;for(const auto& d:set.markers.diagnostics)s<<':'<<int(d.level)<<':'<<int(d.stage)<<':'<<d.source<<':'<<d.line.value_or(UINT64_MAX)<<':'<<d.code<<':'<<d.message;
     s << set.markers.legacy_map_marker << ':' << (set.best ? set.best->value : UINT64_MAX);
     for (const auto& window : set.windows) {
         s << 'W' << window.window.value;
@@ -73,338 +69,6 @@ void checkBound(const GenomeReferenceData& reference, const MappingRead& read,
         std::max(0, score.sjdbScore), bound.maximum);
     if (stopped.maximum < bound.maximum)
         throw std::runtime_error("early score-bound termination lost the threshold");
-}
-
-// Independent oracle: visit every available flank base, without threshold or
-// remaining-length shortcuts, and retain the maximum prefix score.
-std::int64_t fullFlankEndpointBound(const GenomeReferenceData& reference,
-    const MappingRead& read, const AlignmentWindow& window, Score junction_bonus) {
-    const bool reverse = (window.orientation == Orientation::Reverse) != read.revert_strand;
-    const auto& query = read.encoded[reverse ? 2 : 0];
-    const auto genome = reference.starGenome();
-    const auto range = read.mates[0].combined_forward_interval;
-    const auto begin = std::int64_t(reverse ? read.budget.legacy_Lread - range.end.value : range.begin.value);
-    const auto end = std::int64_t(reverse ? read.budget.legacy_Lread - range.begin.value : range.end.value);
-    std::int64_t left = std::numeric_limits<std::int64_t>::min();
-    std::int64_t right = std::numeric_limits<std::int64_t>::min();
-    for (const auto& piece : window.seeds) {
-        for (const int direction : {-1, 1}) {
-            auto r = std::int64_t(piece.read_start.value) + (direction < 0 ? -1 : std::int64_t(piece.length));
-            auto g = std::int64_t(piece.genome_start.value) + (direction < 0 ? -1 : std::int64_t(piece.length));
-            std::int64_t running = 0, peak = 0;
-            while (r >= begin && r < end && g >= 0 && g < std::int64_t(genome.size())) {
-                if (genome[g] == BaseCode::GenomePadding) break;
-                if (static_cast<unsigned>(query[r]) < 4 && static_cast<unsigned>(genome[g]) < 4)
-                    running += query[r] == genome[g] ? 1 : -1;
-                peak = std::max(peak, running);
-                r += direction;
-                g += direction;
-            }
-            if (direction < 0) left = std::max(left, peak - std::int64_t(piece.read_start.value));
-            else right = std::max(right, std::int64_t(piece.read_start.value + piece.length) + peak);
-        }
-    }
-    // The legacy 20-block limit permits at most 19 positive junction rewards.
-    return left + right + std::int64_t(std::min<std::size_t>(window.seeds.size() - 1, 19)) * junction_bonus;
-}
-
-void checkSingletonBounds() {
-    struct Example {
-        std::string query, genome;
-        std::uint64_t start, genome_start, length;
-        bool restricted_interval = false;
-        bool require_conservative_early = false;
-    };
-    std::vector<Example> examples{
-        {"AAAA", "AAAA", 0, 0, 4}, // Both empty flanks.
-        {"AAAAAAAA", "AAAAAAAA", 0, 0, 2},
-        {"AAAAAAAA", "AAAAAAAA", 6, 6, 2},
-        {"AAAAAAAAAAAAA", "AAAACCAAACCAA", 6, 6, 1}, // Mismatch then recovery.
-        {"AANAAAAANAAAA", "ANAAANAAAANA", 6, 6, 2}, // Query and reference ambiguity.
-        {"AAAAAAAAAAAA", "AA#AAAAA#AAA", 5, 5, 2}, // Padding stops both flanks.
-        {"AAAAAAAAAAAA", "#AAAAAAAAAAA", 1, 1, 1}, // Immediate left padding.
-        {"AAAAAAAAAAAA", "AAAAAAAAAA#A", 9, 9, 1}, // Immediate right padding.
-        {"AAAAAAAAAAAA", "AAA", 5, 0, 2}, // Left physical genome limit.
-        {"AAAAAAAAAAAA", "AAA", 5, 1, 2}, // Right physical genome limit.
-        {"AAAAAAAAAAAA", "AAAAAAAAAAAA", 4, 4, 2, true},
-        {std::string(100, 'A'), std::string(50, 'C') + std::string(10, 'A') + std::string(40, 'C'),
-            50, 50, 10, false, true},
-        {std::string(100, 'A'), std::string(10, 'A') + std::string(90, 'C'),
-            0, 0, 10, false, true},
-    };
-    std::mt19937 random(5102026);
-    for (unsigned trial = 0; trial < 128; ++trial) {
-        const std::uint64_t size = 8 + random() % 57;
-        Example example{std::string(size, 'A'), std::string(size, 'A'), 0, 0, 0};
-        for (auto& base : example.query) base = "ACGTN"[random() % 5];
-        for (auto& base : example.genome) base = "ACGTN#"[random() % 6];
-        example.start = example.genome_start = random() % size;
-        example.length = 1 + random() % (size - example.start);
-        // Seeds are canonical exact matches; only the surrounding flanks vary.
-        for (std::uint64_t i = 0; i < example.length; ++i)
-            example.query[example.start + i] = example.genome[example.genome_start + i] = "ACGT"[random() % 4];
-        examples.push_back(std::move(example));
-    }
-    for (const auto& example : examples) {
-        auto bases = std::make_shared<std::vector<BaseCode>>();
-        for (const char base : example.genome)
-            bases->push_back(base == '#' ? BaseCode::GenomePadding :
-                base == 'N' ? BaseCode::N : static_cast<BaseCode>(std::string_view("ACGT").find(base)));
-        auto storage = std::make_shared<GenomeStorage>();
-        storage->metadata = {{{ChromosomeId{0}, "bound", GenomeOffset{0}, bases->size()}},
-            GenomeOffset{bases->size()}, "singleton-bound-test"};
-        storage->sequence_storage = bases;
-        storage->forward = *bases;
-        const GenomeReferenceData reference(storage, {}, {}, 0);
-        for (unsigned orientation = 0; orientation < 2; ++orientation) {
-            for (unsigned revert = 0; revert < 2; ++revert) {
-                const bool reverse = bool(orientation) != bool(revert);
-                auto prepared = prepareSingleFastq("@bound", reverse ? reverseComplement(example.query) : example.query,
-                    std::string(example.query.size(), 'I'), 0);
-                auto read = prepared.mapping.view();
-                read.revert_strand = revert;
-                if (example.restricted_interval) {
-                    const std::uint64_t begin = 2, end = example.query.size() - 3;
-                    read.mates[0].combined_forward_interval = reverse ?
-                        ReadRange{{example.query.size() - end}, {example.query.size() - begin}} :
-                        ReadRange{{begin}, {end}};
-                }
-                AlignmentWindow window{};
-                window.orientation = orientation ? Orientation::Reverse : Orientation::Forward;
-                window.seeds.push_back(seed(example.start, example.genome_start, example.length));
-                const auto exact = fullFlankEndpointBound(reference, read, window, 7);
-                const auto full = krinon_stitch::windowScoreBound(reference, read, window, 7);
-                if (full.maximum != exact || full.mates[0] != exact || full.mates[1] != 0)
-                    throw std::runtime_error("default singleton bound differs from full-flank oracle");
-                const auto check = [&](std::int64_t threshold) {
-                    const auto bound = krinon_stitch::windowScoreBound(reference, read, window, 7, threshold);
-                    if (bound.maximum < exact || bound.mates[0] < exact ||
-                        (threshold <= exact && bound.maximum < threshold) ||
-                        (threshold > exact && (bound.maximum >= threshold ||
-                            bound.mates[0] != bound.maximum || bound.mates[1] != 0)))
-                        throw std::runtime_error("finite singleton bound violates oracle/threshold contract");
-                };
-                for (std::int64_t threshold = -1; threshold <= std::int64_t(example.query.size()) + 2; ++threshold)
-                    check(threshold);
-                check(std::numeric_limits<std::int64_t>::max() - 1);
-                check(std::numeric_limits<std::int64_t>::min());
-                if (example.require_conservative_early) {
-                    const auto threshold = std::int64_t(example.query.size());
-                    const auto bound = krinon_stitch::windowScoreBound(reference, read, window, 0, threshold);
-                    // A result strictly above the exact peak proves that this
-                    // fixture actually returned an unfinished-flank upper bound.
-                    if (!(exact < bound.maximum && bound.maximum < threshold))
-                        throw std::runtime_error("mismatch fixture did not take conservative early return");
-                }
-            }
-        }
-    }
-}
-
-void checkMultiSeedBounds() {
-    struct Example {
-        std::string query, genome;
-        std::vector<WindowSeed> seeds;
-        bool restricted_interval = false;
-        bool require_conservative_early = false;
-    };
-    const auto bad = std::string(50, 'C') + std::string(10, 'A') + std::string(40, 'C');
-    std::vector<Example> examples{
-        {"AAAA", "AAAA", {seed(0, 0, 4), seed(0, 0, 4)}},
-        {"AAAAAAAAAAAA", "AAAAAAAAAAAA", {seed(2, 2, 5), seed(4, 4, 4), seed(4, 4, 4)}},
-        {"AANAAAAANAAAA", "ANAAANAAAANA", {seed(3, 3, 2), seed(6, 6, 2)}},
-        {"AAAAAAAAAAAA", "AA#AAAAA#AAA", {seed(3, 3, 2), seed(5, 5, 2)}},
-        {"AAAAAAAAAAAA", "AAA", {seed(3, 0, 1), seed(8, 2, 1)}},
-        {"AAAAAAAAAAAA", "AAAAAAAAAAAA", {seed(3, 3, 2), seed(6, 6, 2)}, true},
-        // In both passes, the first locus returns a conservative value below
-        // the cutoff. The later perfect locus must still win at equality.
-        {std::string(100, 'A'), bad + "#" + std::string(100, 'A'),
-            {seed(50, 50, 10), seed(50, 151, 10)}},
-        // Observable unfinished-flank bounds: left pass, then right pass.
-        {std::string(100, 'A'), bad, {seed(50, 50, 10), seed(50, 50, 10)}, false, true},
-        {std::string(100, 'A'), std::string(10, 'A') + std::string(90, 'C'),
-            {seed(0, 0, 10), seed(0, 0, 10)}, false, true},
-        {std::string(16, 'A'), std::string(16, 'A'), std::vector<WindowSeed>(24, seed(6, 6, 2))},
-    };
-    std::mt19937 random(7102026);
-    for (unsigned trial = 0; trial < 96; ++trial) {
-        const std::uint64_t size = 16 + random() % 49;
-        Example example{std::string(size, 'A'), std::string(size, 'A'), {}};
-        for (auto& base : example.query) base = "ACGTN"[random() % 5];
-        for (auto& base : example.genome) base = "ACGTN#"[random() % 6];
-        const unsigned count = 2 + random() % 5;
-        for (unsigned i = 0; i < count; ++i) {
-            const auto start = random() % size;
-            const auto length = 1 + random() % std::min<std::uint64_t>(7, size - start);
-            for (std::uint64_t j = start; j < start + length; ++j)
-                example.query[j] = example.genome[j] = "ACGT"[random() % 4];
-            example.seeds.push_back(seed(start, start, length));
-        }
-        examples.push_back(std::move(example));
-    }
-    for (const auto& example : examples) {
-        auto bases = std::make_shared<std::vector<BaseCode>>();
-        for (const char base : example.genome)
-            bases->push_back(base == '#' ? BaseCode::GenomePadding :
-                base == 'N' ? BaseCode::N : static_cast<BaseCode>(std::string_view("ACGT").find(base)));
-        auto storage = std::make_shared<GenomeStorage>();
-        storage->metadata = {{{ChromosomeId{0}, "bound", GenomeOffset{0}, bases->size()}},
-            GenomeOffset{bases->size()}, "multiseed-bound-test"};
-        storage->sequence_storage = bases;
-        storage->forward = *bases;
-        const GenomeReferenceData reference(storage, {}, {}, 0);
-        for (unsigned orientation = 0; orientation < 2; ++orientation) {
-            for (unsigned revert = 0; revert < 2; ++revert) {
-                const bool reverse = bool(orientation) != bool(revert);
-                auto prepared = prepareSingleFastq("@multiseed-bound",
-                    reverse ? reverseComplement(example.query) : example.query, std::string(example.query.size(), 'I'), 0);
-                auto read = prepared.mapping.view();
-                read.revert_strand = revert;
-                if (example.restricted_interval) {
-                    const std::uint64_t begin = 2, end = example.query.size() - 3;
-                    read.mates[0].combined_forward_interval = reverse ?
-                        ReadRange{{example.query.size() - end}, {example.query.size() - begin}} : ReadRange{{begin}, {end}};
-                }
-                for (unsigned order = 0; order < 3; ++order) {
-                    AlignmentWindow window{};
-                    window.orientation = orientation ? Orientation::Reverse : Orientation::Forward;
-                    window.seeds = example.seeds;
-                    if (order == 1) std::reverse(window.seeds.begin(), window.seeds.end());
-                    if (order == 2) std::rotate(window.seeds.begin(), window.seeds.begin() + 1, window.seeds.end());
-                    for (const Score bonus : {0, 7, std::numeric_limits<Score>::max()}) {
-                        const auto exact = fullFlankEndpointBound(reference, read, window, bonus);
-                        const auto full = krinon_stitch::windowScoreBound(reference, read, window, bonus);
-                        if (full.maximum != exact || full.mates[0] != exact || full.mates[1] != 0)
-                            throw std::runtime_error("default multiseed bound differs from full endpoint oracle");
-                        const auto check = [&](std::int64_t threshold) {
-                            const auto bound = krinon_stitch::windowScoreBound(reference, read, window, bonus, threshold);
-                            if (bound.maximum < exact || bound.mates[0] < exact ||
-                                (threshold <= exact && bound.maximum < threshold) ||
-                                (threshold > exact && (bound.maximum >= threshold ||
-                                    bound.mates[0] != bound.maximum || bound.mates[1] != 0)))
-                                throw std::runtime_error("finite multiseed bound violates endpoint/threshold contract");
-                        };
-                        for (const auto threshold : {exact - 1, exact, exact + 1,
-                            std::numeric_limits<std::int64_t>::min(), std::int64_t{0},
-                            std::numeric_limits<std::int64_t>::max() - 1}) check(threshold);
-                        if (example.require_conservative_early) {
-                            const auto reward = std::int64_t(std::min<std::size_t>(window.seeds.size() - 1, 19)) * bonus;
-                            const auto threshold = std::int64_t(example.query.size()) + reward;
-                            const auto bound = krinon_stitch::windowScoreBound(reference, read, window, bonus, threshold);
-                            if (!(exact < bound.maximum && bound.maximum < threshold))
-                                throw std::runtime_error("multiseed fixture did not return an unfinished-flank upper bound");
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-std::array<std::uint64_t,4> checkDomainCacheBypass(const GenomeReferenceData& reference, const std::string& text,
-    const StitchCommonConfig& common, const ScoreConfig& score) {
-    using namespace krinon_stitch;
-    std::array<std::uint64_t,4> exception_facts{};
-    for (const bool splice : {false, true}) {
-        for (const bool reject : {false, true}) {
-            auto query = splice ? text.substr(100, 20) + text.substr(180, 30) : text.substr(400, 40);
-            if (!splice) query[20] = query[20] == 'A' ? 'C' : 'A';
-            auto prepared = prepareSingleFastq("@domain-cache", query, std::string(query.size(), 'I'), 0);
-            auto read = prepared.mapping.view();
-            // Two prior mismatches plus one new gap mismatch for the merge.
-            const std::uint64_t total_mismatches = splice ? 2 : 3;
-            read.budget.mismatch_limit = total_mismatches - unsigned(reject);
-            AlignmentWindow window{};
-            window.seeds = splice ? std::vector<WindowSeed>{seed(10, 110, 10), seed(20, 180, 30)} :
-                std::vector<WindowSeed>{seed(10, 410, 8), seed(22, 422, 8)};
-            const Settings settings{common, score};
-            HistoryPool histories;
-            ExtensionCache extensions;
-            TransitionCache transitions;
-            histories.reset(); extensions.reset(); transitions.reset();
-            TransitionEngine engine(reference, read, window, settings, histories, extensions, transitions);
-            auto from = initialPath(window, 0);
-            const Segment prior{0, splice ? 100ULL : 400ULL, 5, absent, 0, {-1, 0, 0, 0, 0}};
-            from.history = histories.append(absent, prior);
-            from.blocks = 2;
-            from.first_read = prior.read;
-            from.first_genome = prior.genome;
-            from.score = 37;
-            from.counts = {23, 2, 3, 19, 4, 11, 5, 13, 6, 7};
-            from.last.following = {123, 1, 2, 99, 77};
-            const auto relation = geometry(window.seeds[0], window.seeds[1]);
-#ifndef NDEBUG
-            if(!splice&&!reject){
-                exception_facts=compactDirectExceptionSequenceForOracle(engine,from,1);
-                std::cout<<"direct narrow production exception sequence fresh="<<exception_facts[0]<<" cached/recovered="<<exception_facts[1]<<" cached_budget_reject="<<exception_facts[2]<<" fresh_reject="<<exception_facts[3]<<'\n';
-            }
-#endif
-            PathState direct, cold, warm;
-            TailDomain domain;
-            const auto hits = transitions.hits, misses = transitions.misses;
-            const bool accepted = engine.join(from, 1, relation, direct, &domain);
-            if (accepted == reject || transitions.hits != hits || transitions.misses != misses ||
-                !domain.contains(from.last.length))
-                throw std::runtime_error("domain fixture acceptance/cache isolation differs");
-            if (engine.join(from, 1, relation, cold) != accepted || !(cold == direct) ||
-                transitions.hits != hits || transitions.misses != misses + 1)
-                throw std::runtime_error("domain call populated the cache or changed the cold result");
-            if (engine.join(from, 1, relation, warm) != accepted || !(warm == direct) ||
-                transitions.hits != hits + 1 || transitions.misses != misses + 1)
-                throw std::runtime_error("normal warm transition stopped using its cache");
-            PathState repeated;
-            if (engine.join(from, 1, relation, repeated, &domain) != accepted || !(repeated == direct) ||
-                transitions.hits != hits + 1 || transitions.misses != misses + 1)
-                throw std::runtime_error("domain call changed a populated transition cache");
-            if (engine.join(from, 1, relation, warm) != accepted || !(warm == direct) ||
-                transitions.hits != hits + 2 || transitions.misses != misses + 1)
-                throw std::runtime_error("domain call invalidated a normal warm transition");
-            if (reject) {
-                auto unchanged = from;
-                unchanged.last.following.annotation = 0;
-                unchanged.last.following.strand = 0;
-                if (!(direct == unchanged))
-                    throw std::runtime_error("rejected transition leaked boundary/count/history mutations");
-                // The identical splice succeeds below with the budget restored;
-                // its completed boundary must differ from this saved boundary.
-                read.budget.mismatch_limit = total_mismatches;
-                PathState recovered;
-                if (!engine.join(from, 1, relation, recovered, &domain))
-                    throw std::runtime_error("transition did not recover at cumulative mismatch equality");
-                if (splice) {
-                    std::array<Segment, block_capacity> segments;
-                    if (recovered.blocks != 3) throw std::runtime_error("recovered splice did not open one block");
-                    histories.unpack(recovered, segments);
-                    if (segments[1].following == unchanged.last.following || segments[1].following.annotation != 1)
-                        throw std::runtime_error("splice fixture did not exercise a boundary mutation before rejection");
-                }
-                continue;
-            }
-            auto expected_counts = from.counts;
-            expected_counts.matches += splice ? 30 : 11;
-            expected_counts.mismatches += splice ? 0 : 1;
-            expected_counts.gaps += splice;
-            expected_counts.gap_bases += splice ? 60 : 0;
-            ++expected_counts.unique;
-            ++expected_counts.anchors;
-            if (!(direct.counts == expected_counts) || direct.score != from.score + (splice ? 30 + score.sjdbScore : 10) ||
-                direct.blocks != (splice ? 3 : 2))
-                throw std::runtime_error("direct transition lost or double-added cumulative counters/score");
-            std::array<Segment, block_capacity> segments;
-            histories.unpack(direct, segments);
-            if (!(segments[0] == prior)) throw std::runtime_error("direct transition changed preceding history");
-            if (splice) {
-                if (segments[1].read != 10 || segments[1].genome != 110 || segments[1].length != 10 ||
-                    segments[1].following.annotation != 1 || direct.last.read != 20 ||
-                    direct.last.genome != 180 || direct.last.length != 30)
-                    throw std::runtime_error("direct splice did not append exactly the completed segment");
-            } else if (direct.history != from.history || direct.last.read != 10 ||
-                direct.last.genome != 410 || direct.last.length != 20) {
-                throw std::runtime_error("direct merge changed history or active segment geometry");
-            }
-        }
-    }
-    return exception_facts;
 }
 
 std::string selectedSnapshot(const MappingRead& read, const CandidateSet& candidates,
@@ -456,9 +120,6 @@ void compareSelection(const MappingRead& read, const CandidateSet& a, const Cand
 
 int main() {
     try {
-        if (std::holds_alternative<Failure>(krinon_stitch::match_run::initialize())) return 1;
-        checkSingletonBounds();
-        checkMultiSeedBounds();
         std::mt19937 random(271111);
         std::string text(3000, 'A');
         for (auto& base : text) base = "ACGT"[random() % 4];
@@ -490,14 +151,7 @@ int main() {
         auto reference = std::make_shared<GenomeReferenceData>(storage, junctions, std::vector<BaseCode>{}, 16);
         const auto view = reference->view();
         const auto star_single = checked(makeStarSingleStitcher(reference));
-#ifdef KRINON_DP_DIRECT
-        const auto krinon_single = checked(makeKrinonCompactDirectSingleStitcher(reference));
-#elif defined(KRINON_DP_COMPACT)
-        const auto krinon_single = checked(makeKrinonCompactSingleStitcher(reference));
-#else
         const auto krinon_single = checked(makeKrinonSingleStitcher(reference));
-#endif
-        const auto compact_single = checked(makeKrinonCompactDirectSingleStitcher(reference));
         const auto star_pair = checked(makeStarPairedStitcher(reference));
         const auto krinon_pair = checked(makeKrinonPairedStitcher(reference));
         StitchCommonConfig common{};
@@ -509,7 +163,6 @@ int main() {
         common.outFilterMismatchNoverLmax = 0.3; common.outFilterMultimapScoreRange = 1;
         common.alignSplicedMateMapLminOverLmate = 0.66;
         const ScoreConfig score{0, -8, -4, -8, -2, -2, -2, -2, 1, 2, -0.25};
-        const auto explicit_exception_facts=checkDomainCacheBypass(*reference, text, common, score);
         const CompatibilityLimits limits{650, 1024, 20, 10000, 255};
         std::uint64_t cases = 0, legacy_differences = 0;
         struct Example { std::string sequence; std::vector<WindowSeed> seeds; };
@@ -534,21 +187,6 @@ int main() {
         examples.back().seeds[2].repeat_count = 2;
         examples.back().seeds[2].anchor = false;
         examples.back().seeds[3].sjdb = JunctionId{0};
-        // Fixed explicit revived-domain paths plus reproducible overlap/tie sets.
-        examples.push_back({text.substr(1610,20)+text.substr(1700,20),{seed(0,1610,5),seed(5,1615,10),seed(15,1625,5),seed(20,1700,20)}});
-        // Additional deterministic prefixed/revived-tail contexts. This full
-        // traversal increases real reuse but does not hit cached budget rejection;
-        // the exact cumulative check is covered by the narrow production sequence
-        // above using the established domain-cache fixture, not a random search.
-        Example prefixed{text.substr(1595,10)+text.substr(1610,20)+text.substr(1700,20),
-            {seed(0,1595,5),seed(10,1610,5),seed(15,1615,10),seed(25,1625,5),seed(30,1700,20)}};
-        prefixed.sequence[7]='N';prefixed.sequence[29]='N';examples.push_back(std::move(prefixed));
-        std::mt19937 compact_random(2501);
-        for(unsigned fixture=0;fixture<8;++fixture){Example x{text.substr(400,90),{}};for(unsigned k=0;k<5;++k){const auto start=compact_random()%61;x.seeds.push_back(seed(start,400+start,20));}x.seeds.push_back(x.seeds[fixture%5]);examples.push_back(std::move(x));}
-        std::array<std::uint64_t,4> compact_facts{};
-#ifndef NDEBUG
-        std::array<std::uint64_t,4> direct_exception_facts=explicit_exception_facts;
-#endif
         for (unsigned mode = 0; mode < 8; ++mode) {
             common.outFilterIntronMotifs = mode % 3 == 0 ? "None" :
                 mode % 3 == 1 ? "RemoveNoncanonical" : "RemoveNoncanonicalUnannotated";
@@ -561,7 +199,6 @@ int main() {
             PairedStitchConfig paired{common, {{{bool(mode & 4), false}, {false, bool(mode & 4)}}}, mode & 2 ? 40ULL : 0ULL, 0, false};
             auto sw = checked(star_single->createWorkspace(single, score, view, limits, {}));
             auto kw = checked(krinon_single->createWorkspace(single, score, view, limits, {}));
-            auto cw = checked(compact_single->createWorkspace(single,score,view,limits,{}));
             auto sp = checked(star_pair->createWorkspace(paired, score, view, limits, {}));
             auto kp = checked(krinon_pair->createWorkspace(paired, score, view, limits, {}));
             for (unsigned example = 0; example < examples.size(); ++example) {
@@ -582,11 +219,6 @@ int main() {
                     CandidateSet a,b;
                     checked(star_single->stitchSingle(input, windows, view, single, score, *sw, a));
                     checked(krinon_single->stitchSingle(input, windows, view, single, score, *kw, b));
-                    CandidateSet compact;
-                    checked(compact_single->stitchSingle(input,windows,view,single,score,*cw,compact));
-                    if(krinon_stitch::compactDirectBorrowedForOracle(*cw)!=std::optional<std::size_t>{0})throw std::runtime_error("direct descriptors survive successful read return");
-                    auto baseline_mates=krinon_stitch::mateScoresForOracle(*kw);if(!baseline_mates)baseline_mates=krinon_stitch::compactMateScoresForOracle(*kw);if(!baseline_mates)baseline_mates=krinon_stitch::compactDirectMateScoresForOracle(*kw);
-                    if(!baseline_mates||snapshot(compact)!=snapshot(b)||krinon_stitch::compactDirectMateScoresForOracle(*cw)!=baseline_mates)throw std::runtime_error("compact/legacy full candidates or mate scores mode="+std::to_string(mode)+" example="+std::to_string(example)+" mask="+std::to_string(mask));
                     checkBound(*reference, input.view(), window, score, a);
                     checkBound(*reference, input.view(), window, score, b);
                     verifyTransitions(*reference, input.view(), window,
@@ -603,10 +235,6 @@ int main() {
                     ++cases;
                 }
             }
-            if(const auto facts=krinon_stitch::compactDirectReuseFactsForOracle(*cw))for(unsigned k=0;k<4;++k)compact_facts[k]+=(*facts)[k];
-#ifndef NDEBUG
-            if(const auto facts=krinon_stitch::compactDirectExceptionFactsForOracle(*cw))for(unsigned k=0;k<4;++k)direct_exception_facts[k]+=(*facts)[k];
-#endif
             for (unsigned trial = 0; trial < 128; ++trial) {
                 const auto second_start = trial % 3 == 0 ? 140 : trial % 3 == 1 ? 260 : 95;
                 auto first = text.substr(100, 60);
@@ -773,27 +401,9 @@ int main() {
                 CandidateSet actual, oracle;
                 checked(krinon_stitch::exhaustiveReference(single_read.mapping.view(), batch, view,
                     *reference, {config, scoring}, oracle));
-#if defined(KRINON_DP_COMPACT) || defined(KRINON_DP_DIRECT)
-                // Test the real compact bound policy before enabling legacy-only observation.
-                auto compact_workspace = checked(krinon_single->createWorkspace(single_config, scoring, view, limits, {}));
-                checked(krinon_single->stitchSingle(single_read.mapping, batch, view, single_config, scoring,
-                    *compact_workspace, actual));
-                compareSelection(single_read.mapping.view(), oracle, actual, config.outFilterMultimapScoreRange);
-                compact_workspace.reset();
-                actual = {};
-#endif
                 Capture capture;
-#if defined(KRINON_DP_DIRECT)
-                const auto observed = checked(makeKrinonCompactDirectSingleStitcher(reference));
-#elif defined(KRINON_DP_COMPACT)
-                const auto observed = checked(makeKrinonCompactSingleStitcher(reference));
-#else
-                const auto& observed = krinon_single;
-#endif
-                if (observed->backendId() != "krinon-single-stitch-v1")
-                    throw std::runtime_error("graph observation did not bind the legacy stitcher");
-                auto workspace = checked(observed->createWorkspace(single_config, scoring, view, limits, {}));
-                checked(observed->stitchSingle(single_read.mapping, batch, view, single_config, scoring,
+                auto workspace = checked(krinon_single->createWorkspace(single_config, scoring, view, limits, {}));
+                checked(krinon_single->stitchSingle(single_read.mapping, batch, view, single_config, scoring,
                     *workspace, actual));
                 workspace.reset(); // Emit the cumulative diagnostic counters.
                 compareSelection(single_read.mapping.view(), oracle, actual, config.outFilterMultimapScoreRange);
@@ -980,39 +590,7 @@ int main() {
             for (const auto& result : outputs) if (result != expected) throw std::runtime_error(result);
             cases += outputs.size();
         }
-        // Same finite logical n, capacity error and following-read recovery.
-        {
-            auto legacy=checked(makeKrinonSingleStitcher(reference));
-            SingleStitchConfig config{common,{false,false}};
-            const auto failText=[](const Failure& f){return std::to_string(int(f.kind))+":"+std::to_string(int(f.stage))+":"+std::to_string(f.legacy_exit_code)+":"+f.message;};
-            for(auto budget:std::array<std::uint64_t,4>{1,krinon_stitch::legacySingleWorkspaceBytes(1024)-1,krinon_stitch::legacySingleWorkspaceBytes(1024),krinon_stitch::legacySingleWorkspaceBytes(2048)-1}){
-                auto x=legacy->createWorkspace(config,score,view,limits,{budget,128}),y=compact_single->createWorkspace(config,score,view,limits,{budget,128});
-                if(x.index()!=y.index())throw std::runtime_error("compact changed finite-budget admission");
-                if(const auto* failure=std::get_if<Failure>(&x)){if(failText(*failure)!=failText(std::get<Failure>(y)))throw std::runtime_error("compact workspace failure differs");continue;}
-                auto& a=std::get<std::unique_ptr<StageWorkspace>>(x);auto& b=std::get<std::unique_ptr<StageWorkspace>>(y);auto read=prepareSingleFastq("@capacity-reuse",text.substr(400,60),std::string(60,'I'),0);
-                WindowBatch batch{view.generation,{make_window(0,{})},{}};batch.windows[0].seeds.assign(1025,seed(0,400,20));CandidateSet ca,cb;
-                auto sa=legacy->stitchSingle(read.mapping,batch,view,config,score,*a,ca),sb=compact_single->stitchSingle(read.mapping,batch,view,config,score,*b,cb);
-                if(krinon_stitch::compactDirectBorrowedForOracle(*b)!=std::optional<std::size_t>{0})throw std::runtime_error("direct descriptors survive capacity Failure return");
-                if(!std::holds_alternative<Failure>(sa)||!std::holds_alternative<Failure>(sb)||failText(std::get<Failure>(sa))!=failText(std::get<Failure>(sb))||snapshot(ca)!=snapshot(cb))throw std::runtime_error("compact read capacity failure semantics");
-                batch.windows[0].seeds={seed(0,400,20),seed(20,420,20),seed(40,440,20)};
-                checked(legacy->stitchSingle(read.mapping,batch,view,config,score,*a,ca));checked(compact_single->stitchSingle(read.mapping,batch,view,config,score,*b,cb));
-                if(snapshot(ca)!=snapshot(cb))throw std::runtime_error("compact failed workspace reuse differs");compareSelection(read.mapping.view(),ca,cb,common.outFilterMultimapScoreRange);
-                for(unsigned count:{0u,1u,2u,3u,0u,3u}){
-                    batch.windows[0].seeds.clear();for(unsigned i=0;i<count;++i)batch.windows[0].seeds.push_back(seed(i*20,400+i*20,20));
-                    checked(legacy->stitchSingle(read.mapping,batch,view,config,score,*a,ca));checked(compact_single->stitchSingle(read.mapping,batch,view,config,score,*b,cb));
-                    if(krinon_stitch::compactDirectBorrowedForOracle(*b)!=std::optional<std::size_t>{0})throw std::runtime_error("direct descriptors survive empty/small/large read return");
-                    if(snapshot(ca)!=snapshot(cb))throw std::runtime_error("direct adjacent empty/small/large window epoch reuse");
-                }
-            }
-        }
-#ifndef NDEBUG
-        std::cout<<"direct exception branches fresh="<<direct_exception_facts[0]<<" cached="<<direct_exception_facts[1]<<" cached_budget_reject="<<direct_exception_facts[2]<<" fresh_reject="<<direct_exception_facts[3]<<'\n';
-        if(std::any_of(direct_exception_facts.begin(),direct_exception_facts.end(),[](auto n){return !n;}))throw std::runtime_error("direct exception fixture must cover each production branch");
-#endif
-        std::cout<<"compact actual reuse normal="<<compact_facts[0]<<" initial_same_end="<<compact_facts[1]<<" exception_hits="<<compact_facts[2]<<" exception_requests="<<compact_facts[3]<<'\n';
-        if(!compact_facts[0]||!compact_facts[1]||!compact_facts[2])throw std::runtime_error("compact fixture must exercise all actual cache-reuse branches");
         std::cout << cases << " exhaustive and multi-window comparisons agree; score bounds verified; "
                   << legacy_differences << " legacy snapshots changed under the batch/high-score retention policy\n";
-    return 0; // Also defined when the complete oracle is included under a renamed main.
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

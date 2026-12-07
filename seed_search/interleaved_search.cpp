@@ -1,36 +1,16 @@
 #include "interleaved_search.hpp"
-#include "interleaved_diagnostic.hpp"
-#include "interleaved_test_events.hpp"
-#include "anchor_pair.hpp"
-#include <chrono>
 namespace krinon::star2711b {
-namespace {using Clock=std::chrono::steady_clock;std::uint64_t nanos(Clock::time_point p){return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-p).count();}}
-InterleavedSearchTask KrinonSeedSearch::searchInterleaved(InterleavedFrame& frame, const MappingRead& read, SuffixSeedSearchResult& out, AnchorUniqueProbe& audit) const {
-    const auto setup=audit.profile?Clock::now():Clock::time_point{};
-    auto& probe=audit.whole;
-    probe.profile=audit.profile;probe.stop_on_hit=true;
-    audit.pair={};
-    audit.accepted=audit.attempted=audit.cut_reached=false;audit.hit.reset();audit.reason=AnchorUniqueReason::ReadGuard;
-    audit.length=read.budget.legacy_Lread;audit.prefix=audit.raw_begin=audit.raw_end=0;
-    audit.guard_ns=audit.callback_ns=audit.remaining_seed_ns=audit.delivery_ns=0;
-    if(audit.profile)audit.guard_ns=nanos(setup);
-    const auto guard_start=probe.profile?Clock::now():Clock::time_point{};
-    probe.hit.reset();probe.guard_ns=probe.remaining_seed_ns=probe.initial_queries=0;
-    probe.reason=fullUniqueReadGuard(read,config_);
-    if(probe.profile)probe.guard_ns+=nanos(guard_start);
-    const bool eligible=probe.reason==FullUniqueReason::NoQuery;
-    if(eligible)audit.reason=AnchorUniqueReason::NoQuery;
-    Clock::time_point cut{};std::uint64_t guard_before_cut=0;
-    struct EndTimer { AnchorUniqueProbe& a; Clock::time_point& cut;std::uint64_t& guard_before;
-      ~EndTimer(){a.pair.unused=a.pair.prefetched&&!a.pair.reused;if(a.profile&&cut!=Clock::time_point{}){const auto total=nanos(cut),extra=a.guard_ns-guard_before+a.callback_ns+a.pair.reverse_lookup_ns;a.remaining_seed_ns=total>=extra?total-extra:0;}}
-    } timer{audit,cut,guard_before_cut};
+InterleavedSearchTask KrinonSeedSearch::searchInterleaved(InterleavedFrame &frame,
+                                                          const MappingRead &read,
+                                                          SuffixSeedSearchResult &out) const {
     out.splits.clear();
     out.pieces.clear();
     out.counters = {};
     out.map_marker = 0;
     const auto length = read.budget.legacy_Lread;
-    if (length == 0) co_return std::monostate{};
-    auto& counters = out.counters;
+    if (length == 0)
+        co_return std::monostate{};
+    auto &counters = out.counters;
     unsigned mate = 0;
     std::uint64_t position = 0;
     while (position < length && out.splits.size() < config_.maxNsplit) {
@@ -41,20 +21,25 @@ InterleavedSearchTask KrinonSeedSearch::searchInterleaved(InterleavedFrame& fram
             continue;
         }
         const auto start = position;
-        do { ++position; } while (position < length && static_cast<unsigned>(read.encoded[0][position]) < 4);
+        do {
+            ++position;
+        } while (position < length && static_cast<unsigned>(read.encoded[0][position]) < 4);
         counters.no_good_piece_length = std::max(counters.no_good_piece_length, position - start);
         if (position - start >= config_.seedSplitMin)
-            out.splits.push_back({{ReadOffset{start}, ReadOffset{position}}, static_cast<MateId>(mate)});
+            out.splits.push_back(
+                {{ReadOffset{start}, ReadOffset{position}}, static_cast<MateId>(mate)});
     }
-    const auto splits = index_->suffixArray().empty() ? std::span<const SplitSegment>{} : std::span<const SplitSegment>(out.splits);
-    const auto spacing = std::min(config_.seedSearchStartLmax,
-        static_cast<std::uint64_t>(config_.seedSearchStartLmaxOverLread * (length - 1)));
-    for (const auto& split : splits) {
+    const auto splits = index_->suffixArray().empty() ? std::span<const SplitSegment>{}
+                                                      : std::span<const SplitSegment>(out.splits);
+    const auto spacing =
+        std::min(config_.seedSearchStartLmax,
+                 static_cast<std::uint64_t>(config_.seedSearchStartLmaxOverLread * (length - 1)));
+    for (const auto &split : splits) {
         const auto first = split.read.begin.value;
         const auto size = split.read.end.value - first;
         if (config_.seedSearchStartLmax && spacing == 0)
             co_return Failure{ErrorKind::Config, Stage::Seed, read.fragment, 1,
-                           "seed start step is zero"};
+                              "seed start step is zero"};
         const auto starts = config_.seedSearchStartLmax && spacing < size ? size / spacing + 1 : 1;
         const auto stride = size / starts;
         bool omit_reverse_first = false;
@@ -73,126 +58,52 @@ InterleavedSearchTask KrinonSeedSearch::searchInterleaved(InterleavedFrame& fram
                         if (!prefixes_ready[source]) {
                             if (!initial_ready[source]) {
                                 const auto source_origin = source ? length - first - size : first;
-                                if(eligible)++audit.pair.initial_queries[source];
-                                KRINON_LOOKUP_SITE(0); initial_match[source] = (co_await InterleavedLookup(*this, std::span(read.encoded[source ? 2 : 0]).subspan(source_origin, size)));
+                                initial_match[source] = (co_await InterleavedLookup(
+                                    *this, std::span(read.encoded[source ? 2 : 0])
+                                               .subspan(source_origin, size)));
                                 initial_ready[source] = true;
                             }
-                            if(source==1&&audit.pair.prefetched&&!audit.pair.reused){audit.pair.reused=true;audit.pair.consumed_by=1;}
                             out.prefixes[source].resize(starts);
-                            preparePrefixes(initial_match[source], size, stride, out.prefixes[source]);
+                            preparePrefixes(initial_match[source], size, stride,
+                                            out.prefixes[source]);
                             prefixes_ready[source] = true;
                         }
                         // A completed tail is the opposite query's prefix.
                         // Keep its native SA interval and source direction.
-                        const auto& prefix = out.prefixes[source][start];
+                        const auto &prefix = out.prefixes[source][start];
                         const auto offset = direction ? first : first + initial;
-                        if (!store(out, {prefix.length, {prefix.begin, prefix.end}},
-                                   offset, source, split.mate))
+                        if (!store(out, {prefix.length, {prefix.begin, prefix.end}}, offset, source,
+                                   split.mate))
                             co_return Failure{ErrorKind::Capacity, Stage::Seed, read.fragment, 1,
-                                           "seedPerReadNmax exceeded"};
+                                              "seedPerReadNmax exceeded"};
                     } else {
                         while (consumed + config_.seedMapMin < size) {
                             const auto remaining = size - consumed;
                             Match match;
                             if (consumed == 0) {
                                 if (!initial_ready[direction]) {
-                                    if(eligible)++audit.pair.initial_queries[direction];
-                                    KRINON_LOOKUP_SITE(1); initial_match[direction] = (co_await InterleavedLookup(*this, sequence.subspan(origin, size)));
+                                    initial_match[direction] = (co_await InterleavedLookup(
+                                        *this, sequence.subspan(origin, size)));
                                     initial_ready[direction] = true;
                                 }
-                                if(direction==1&&audit.pair.prefetched&&!audit.pair.reused){audit.pair.reused=true;audit.pair.consumed_by=2;}
                                 match = initial_match[direction];
-                                if(eligible && direction==0 && start==0 && first==0 && consumed==0) {
-                                    ++probe.initial_queries;
-                                    const auto before=probe.profile?Clock::now():Clock::time_point{};
-                                    if(out.splits.size()!=1 || size!=length)probe.reason=FullUniqueReason::Split;
-                                    else if(match.length!=length)probe.reason=FullUniqueReason::Partial;
-                                    else if(match.suffixes.end-match.suffixes.begin!=1)probe.reason=FullUniqueReason::Multiple;
-                                    else {
-                                        FullUniqueHit hit;hit.rank=match.suffixes.begin;
-                                        probe.reason=projectFullUnique(*reference_,index_->suffixArray()[hit.rank],length,hit);
-                                        if(probe.reason==FullUniqueReason::Eligible)probe.hit=hit;
-                                    }
-                                    if(probe.profile)probe.guard_ns+=nanos(before);
-                                    const auto facts=audit.profile?Clock::now():Clock::time_point{};
-                                    audit.prefix=match.length;audit.raw_begin=match.suffixes.begin;audit.raw_end=match.suffixes.end;
-                                    if(probe.hit){audit.reason=AnchorUniqueReason::Whole;if(audit.profile)audit.guard_ns+=nanos(facts);co_return std::monostate{};}
-                                    // One synchronous attempt while initial_match[0] is alive and
-                                    // before store. Decline continues this exact loop and interval.
-                                    if(audit.profile){audit.guard_ns+=nanos(facts);guard_before_cut=audit.guard_ns;cut=Clock::now();}audit.cut_reached=true;
-                                    const auto extra=audit.profile?Clock::now():Clock::time_point{};
-                                    if(out.splits.size()!=1||size!=length)audit.reason=AnchorUniqueReason::Split;
-                                    else if(match.length==length)audit.reason=AnchorUniqueReason::Whole;
-                                    else if(match.suffixes.end-match.suffixes.begin!=1)audit.reason=AnchorUniqueReason::Multiple;
-                                    else if(match.length<32||2*match.length<length)audit.reason=AnchorUniqueReason::Short;
-                                    else {
-                                        AnchorUniqueHit hit;hit.prefix.rank=hit.full.rank=match.suffixes.begin;
-                                        audit.reason=projectAnchorUnique(*reference_,index_->suffixArray()[hit.prefix.rank],match.length,length,hit);
-                                        if(audit.reason==AnchorUniqueReason::Accepted) {
-                                            for(std::uint64_t q=match.length;q<length;++q) {
-                                                const auto base=genome_[hit.full.physical+q];
-                                                if(base>3){audit.reason=AnchorUniqueReason::Noncanonical;break;}
-                                                if(base!=static_cast<unsigned>(sequence[q])){++hit.mismatches;audit.pair.last_mismatch=q;}
-                                                if(hit.mismatches>2){audit.reason=AnchorUniqueReason::TooManyMismatch;break;}
-                                                if(hit.mismatches>read.budget.mismatch_limit){audit.reason=AnchorUniqueReason::MismatchBudget;break;}
-                                            }
-                                            audit.hit=hit;
-                                            if(audit.reason==AnchorUniqueReason::Accepted&&hit.mismatches==0)
-                                                co_return Failure{ErrorKind::Internal,Stage::Seed,read.fragment,1,"partial singleton has zero mismatches at its full locus"};
-                                        }
-                                    }
-                                    if(audit.profile)audit.guard_ns+=nanos(extra);
-                                    if(audit.reason==AnchorUniqueReason::Accepted) {
-                                        const auto short_start=audit.profile?Clock::now():Clock::time_point{};
-                                        audit.pair.suffix=length-1-audit.pair.last_mismatch;
-                                        if(audit.pair.suffix<14)audit.reason=AnchorUniqueReason::PairShort;
-                                        if(audit.profile)audit.guard_ns+=nanos(short_start);
-                                        if(audit.reason==AnchorUniqueReason::Accepted){
-                                            const auto reverse_start=audit.profile?Clock::now():Clock::time_point{};
-                                            // Original full natural direction1 query: no store, prefix or coverage mutation.
-                                            ++audit.pair.initial_queries[1];
-                                            KRINON_LOOKUP_SITE(2); initial_match[1]=(co_await InterleavedLookup(*this, std::span(read.encoded[2]).subspan(0,length)));
-                                            initial_ready[1]=true;audit.pair.prefetched=true;
-                                            if(audit.profile)audit.pair.reverse_lookup_ns+=nanos(reverse_start);
-                                            const auto certificate_start=audit.profile?Clock::now():Clock::time_point{};
-                                            const auto& reverse=initial_match[1];
-                                            audit.pair.reverse_length=reverse.length;audit.pair.reverse_begin=reverse.suffixes.begin;audit.pair.reverse_end=reverse.suffixes.end;
-                                            if(reverse.length!=audit.pair.suffix||reverse.suffixes.end-reverse.suffixes.begin!=1)audit.reason=AnchorUniqueReason::PairMatch;
-                                            else {
-                                                audit.pair.reverse_physical=index_->suffixArray()[reverse.suffixes.begin];
-                                                if(!anchorPairProjection(*reference_,*audit.hit,audit.pair.reverse_physical,audit.pair.suffix))audit.reason=AnchorUniqueReason::PairProjection;
-                                            }
-                                            if(audit.profile)audit.guard_ns+=nanos(certificate_start);
-                                        }
-                                    }
-                                    if(audit.reason==AnchorUniqueReason::Accepted) {
-                                        audit.attempted=true;
-                                        if(!audit.callback)co_return Failure{ErrorKind::Internal,Stage::Seed,read.fragment,1,"anchor callback missing"};
-#ifdef KRINON_INTERLEAVE_DIAGNOSTIC
-                                        // The timer is destroyed before any resume/suspend or decision handling.
-                                        auto decision=[&]{InterleavedDiagnosticTimer timer(&audit.callback_ns);return audit.callback(audit.context,*audit.hit);}();
-#else
-                                        const auto callback_start=audit.profile?Clock::now():Clock::time_point{};
-                                        auto decision=audit.callback(audit.context,*audit.hit);
-                                        if(audit.profile)audit.callback_ns+=nanos(callback_start);
-#endif
-                                        if(auto* failure=std::get_if<Failure>(&decision)){if(!failure->fragment)failure->fragment=read.fragment;co_return *failure;}
-                                        audit.accepted=std::get<AnchorUniqueDecision>(decision)==AnchorUniqueDecision::Accept;
-                                        if(!audit.accepted)audit.reason=AnchorUniqueReason::Postcondition;
-                                        if(audit.accepted&&audit.stop_on_accept)co_return std::monostate{};
-                                    }
-                                }
-                            } else { KRINON_LOOKUP_SITE(3); match = (co_await InterleavedLookup(*this, sequence.subspan(origin + consumed, remaining))); }
+                            } else {
+                                match = (co_await InterleavedLookup(
+                                    *this, sequence.subspan(origin + consumed, remaining)));
+                            }
                             if (match.length == 0)
                                 co_return Failure{ErrorKind::Index, Stage::Seed, read.fragment, 1,
-                                               "zero-length seed would not advance"};
-                            const auto offset = direction ? first + size - consumed - match.length : first + consumed;
+                                                  "zero-length seed would not advance"};
+                            const auto offset = direction ? first + size - consumed - match.length
+                                                          : first + consumed;
                             if (!store(out, match, offset, direction, split.mate))
-                                co_return Failure{ErrorKind::Capacity, Stage::Seed, read.fragment, 1,
-                                               "seedPerReadNmax exceeded"};
+                                co_return Failure{ErrorKind::Capacity, Stage::Seed, read.fragment,
+                                                  1, "seedPerReadNmax exceeded"};
                             if (direction == 0 && start == 0 && consumed == 0 &&
-                                first + match.length == size) omit_reverse_first = true;
-                            if (match.length == remaining) covered = remaining;
+                                first + match.length == size)
+                                omit_reverse_first = true;
+                            if (match.length == remaining)
+                                covered = remaining;
                             consumed += match.length;
                         }
                     }
@@ -200,19 +111,24 @@ InterleavedSearchTask KrinonSeedSearch::searchInterleaved(InterleavedFrame& fram
                 if (config_.seedSearchLmax) {
                     const auto available = direction ? first + size - initial : size - initial;
                     const auto requested = std::min(config_.seedSearchLmax, available);
-                    KRINON_LOOKUP_SITE(4); const auto match = (co_await InterleavedLookup(*this, sequence.subspan(origin + initial, requested)));
-                    const auto offset = direction ? first + size - initial - match.length : first + initial;
+                    const auto match = (co_await InterleavedLookup(
+                        *this, sequence.subspan(origin + initial, requested)));
+                    const auto offset =
+                        direction ? first + size - initial - match.length : first + initial;
                     if (!store(out, match, offset, direction, split.mate))
                         co_return Failure{ErrorKind::Capacity, Stage::Seed, read.fragment, 1,
-                                       "seedPerReadNmax exceeded"};
+                                          "seedPerReadNmax exceeded"};
                 }
             }
         }
     }
-    if (length < config_.outFilterMatchNmin) out.map_marker = 999910;
-    else if (out.splits.empty()) out.map_marker = 999904;
-    else if (counters.all_alignments == 0) out.map_marker = 999901;
+    if (length < config_.outFilterMatchNmin)
+        out.map_marker = 999910;
+    else if (out.splits.empty())
+        out.map_marker = 999904;
+    else if (counters.all_alignments == 0)
+        out.map_marker = 999901;
     co_return std::monostate{};
 }
 
-}
+} // namespace krinon::star2711b

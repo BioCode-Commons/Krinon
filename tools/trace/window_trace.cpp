@@ -68,16 +68,14 @@ MappingRead prepare(const std::string& sequence, const std::string* mate2,
 int main(int argc, char** argv) {
     if (argc < 4) {
         std::cerr << "Usage: window-trace KRINON_INDEX_DIR FIRST.fastq "
-                     "[SECOND.fastq] OUTPUT.tsv [--stitch-delimiters]\n";
+                     "[SECOND.fastq] OUTPUT.tsv\n";
         return 2;
     }
     try {
         const bool paired = argc >= 5 && argv[4][0] != '-';
         MappingBackendOptions backends;
-        bool stitch_delimiters = false;
         for (int i = paired ? 5 : 4; i < argc; ++i) {
             const std::string_view flag(argv[i]);
-            if (flag == "--stitch-delimiters") { stitch_delimiters = true; continue; }
             if (++i == argc) throw std::runtime_error("missing backend value");
             if (flag == "--seed-backend") backends.seed = argv[i];
             else if (flag == "--window-backend") backends.window = argv[i];
@@ -157,10 +155,7 @@ int main(int argc, char** argv) {
                            << (seed.sjdb ? seed.sjdb->value :
                                std::numeric_limits<std::uint64_t>::max()) << '\n';
                 }
-                if (stitch_delimiters)
-                    output << "STITCH_WINDOW_END\t" << name << '\t' << window.id.value << '\n';
             }
-            if (stitch_delimiters) output << "STITCH_READ_END\t" << name << '\n';
         }
         if (paired && std::getline(second, mate_name))
             throw std::runtime_error("mate 2 contains extra records");

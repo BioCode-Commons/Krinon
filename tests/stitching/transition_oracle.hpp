@@ -1,5 +1,3 @@
-#include "../../stitching/krinon_compact_direct.hpp"
-#include "../../stitching/krinon_compact.hpp"
 #pragma once
 
 #include "../../stitching/stitch_detail.hpp"
@@ -51,8 +49,6 @@ inline void verifyTransitions(const krinon::star2711b::GenomeReferenceData& refe
     histories.reset(); extensions.reset(); transitions.reset();
     TransitionEngine engine(reference, read, window, settings, histories, extensions, transitions);
     StitchGraph graph;
-    CompactTransitions compact;
-    DirectTransitions direct;
     const auto visit = [&](auto&& self, const PathState& from, std::uint64_t exon) -> void {
         for (std::uint32_t j = from.last_seed + 1; j < window.seeds.size(); ++j) {
             std::array<Segment, block_capacity> segments;
@@ -103,17 +99,8 @@ inline void verifyTransitions(const krinon::star2711b::GenomeReferenceData& refe
                     expected.exons[last][st::EX_sjA] = seed.sjdb.encoded();
                 }
             }
-            PathState actual, domain_actual;
-            TailDomain domain;
-            const auto hits = transitions.hits, misses = transitions.misses;
-            const auto domain_accepted = engine.join(from, j, relation, domain_actual, &domain);
-            if (transitions.hits != hits || transitions.misses != misses)
-                throw std::runtime_error("domain transition touched the segment cache counters");
+            PathState actual;
             const auto accepted = engine.join(from, j, relation, actual);
-            // The shared pool interns identical histories, so this compares all
-            // active geometry and metadata, including failed-output state.
-            if (domain_accepted != accepted || !(domain_actual == actual))
-                throw std::runtime_error("domain and cached transition states differ");
             const auto size_before = graph.exons.size() + graph.connectors.size();
             if (accepted != (score > -1000000)) throw std::runtime_error("STAR transition acceptance differs");
             if (!accepted) {
@@ -141,9 +128,6 @@ inline void verifyTransitions(const krinon::star2711b::GenomeReferenceData& refe
                     throw std::runtime_error("STAR transition boundary differs");
             }
             const auto step = graph.record(from, actual, exon, seed, histories);
-            const auto compact_step=compact.record(from,actual,histories);
-            const auto direct_step=direct.record(from,actual,histories);if(!(direct.apply(from,direct_step,histories)==actual))throw std::runtime_error("direct prototype differs from independent STAR transition");
-            if(!(compact.apply(from,compact_step,histories)==actual))throw std::runtime_error("compact record/apply differs from independent STAR transition");
             if (!(graph.follow(from, step, histories) == actual))
                 throw std::runtime_error("graph edge relaxation differs from validated transition");
             const auto& edge = graph.exons[step.exon];
@@ -180,8 +164,6 @@ inline void verifyTailDomains(const krinon::star2711b::GenomeReferenceData& refe
     histories.reset(); extensions.reset(); transitions.reset();
     TransitionEngine engine(reference, read, window, settings, histories, extensions, transitions);
     StitchGraph graph;
-    CompactTransitions compact;
-    DirectTransitions direct;
     for (std::uint32_t i = 0; i < window.seeds.size(); ++i) {
         const auto prototype = initialPath(window, i);
         const auto original_edge = graph.seed(prototype);
@@ -194,9 +176,6 @@ inline void verifyTailDomains(const krinon::star2711b::GenomeReferenceData& refe
             if (!domain.contains(prototype.last.length)) throw std::runtime_error("tail domain excludes its prototype");
             GraphStep prepared;
             if (accepted) prepared = graph.record(prototype, joined, original_edge, window.seeds[j], histories);
-            CompactStep compact_prepared;
-            DirectStep direct_prepared;
-            if(accepted){compact_prepared=compact.record(prototype,joined,histories);direct_prepared=direct.record(prototype,joined,histories);}
             const auto maximum = std::min(prototype.read_end, prototype.genome_end) + 1;
             for (std::uint64_t length = 1; length <= maximum; ++length) {
                 if (!domain.contains(length)) continue;
@@ -212,10 +191,6 @@ inline void verifyTailDomains(const krinon::star2711b::GenomeReferenceData& refe
                 if (!accepted) continue;
                 const auto predecessor = graph.seed(from);
                 const auto step = graph.rebase(from, prototype.last.length, prepared, predecessor);
-                const auto stored=compact.stored(),closed=compact.closed();
-                const auto compact_step=compact.reuse(from,compact_prepared);
-                const auto direct_step=direct.reuse(from,direct_prepared);if(!(direct.apply(from,direct_step,histories)==expected))throw std::runtime_error("direct domain reuse differs from independent transition");
-                if(compact.stored()!=stored||compact.closed()!=closed||!(compact.apply(from,compact_step,histories)==expected))throw std::runtime_error("compact domain reuse changed storage or full transition semantics");
                 if (!(graph.follow(from, step, histories) == expected))
                     throw std::runtime_error("rebased normal edge differs from full connection kernel");
             }

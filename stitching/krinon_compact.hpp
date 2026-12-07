@@ -8,8 +8,6 @@ namespace krinon_stitch {
 // because compact descriptors occupy less storage.
 std::size_t legacySingleWorkspaceBytes(std::size_t n);
 std::size_t compactSingleWorkspaceBytes(std::size_t n);
-std::optional<std::array<std::uint64_t,4>> compactReuseFactsForOracle(const StageWorkspace&);
-std::optional<std::array<Score,2>> compactMateScoresForOracle(const StageWorkspace&);
 struct CompactStep {
     std::uint64_t descriptor=absent;
     bool inherited=false;

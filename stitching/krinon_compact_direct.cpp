@@ -626,10 +626,7 @@ private:
         DirectStep step; TailDomain domain;
         std::uint64_t mismatch_delta, next;
     };
-#ifndef NDEBUG
-    // Validation-only: fresh success / cached success / cached budget reject / fresh reject.
-    std::array<std::uint64_t,4> debug_exception_facts{};
-#endif
+
     std::optional<DirectStep> exceptionalStep(TransitionEngine& engine, const PathState& path,
         std::uint32_t target, const Geometry& relation, std::uint64_t& head,
         PathState& next, bool& fresh) {
@@ -639,22 +636,13 @@ private:
             if (!cached.domain.contains(path.last.length)) continue;
             ++exception_cache_hits;
             if (path.counts.mismatches + cached.mismatch_delta > engine.read.budget.mismatch_limit) {
-#ifndef NDEBUG
-                ++debug_exception_facts[2];
-#endif
                 return {};
             }
-#ifndef NDEBUG
-            ++debug_exception_facts[1];
-#endif
             return transfers.reuse(path, cached.step);
         }
         ++exception_checks;
         TailDomain domain;
         if (!engine.join(path, target, relation, next, &domain)) {
-#ifndef NDEBUG
-            ++debug_exception_facts[3];
-#endif
             return {};
         }
         const auto step = transfers.record(path, next, histories);
@@ -664,7 +652,6 @@ private:
         head = id;
         fresh = true; // Only after descriptor/capacity/cache commits; next is complete.
 #ifndef NDEBUG
-        ++debug_exception_facts[0];
         assert(next == transfers.apply(path,step,histories)); // Complete state, not only score.
 #endif
         return step;
@@ -702,44 +689,6 @@ private:
 public:
     std::size_t borrowedCount()const noexcept{return transfers.stored();}
     void clearBorrowed()noexcept{transfers.invalidateBorrowed();}
-    std::array<std::uint64_t,4> reuseFacts()const{return {normal_edge_reuses,same_end_reuses,exception_cache_hits,exception_requests};}
-#ifndef NDEBUG
-    std::array<std::uint64_t,4> exceptionFacts()const{return debug_exception_facts;}
-    std::array<std::uint64_t,4> exceptionSequenceForOracle(TransitionEngine& engine,const PathState& from,std::uint32_t target){
-        const auto need=[](bool yes,const char* why){if(!yes)throw std::runtime_error(why);};
-        const auto relation=geometry(engine.window.seeds[from.last_seed],engine.window.seeds[target]);
-        std::uint64_t head=absent;bool fresh=true;PathState next=from;
-        const auto first=exceptionalStep(engine,from,target,relation,head,next,fresh);
-        need(first.has_value()&&fresh,"direct exception oracle fresh first arrival");
-        PathState expected;TailDomain domain;
-        need(engine.join(from,target,relation,expected,&domain)&&next==expected,"direct fresh complete join state");
-        CompactTransitions prior;const auto oldstep=prior.record(from,expected,histories);
-        StitchGraph graph;const auto graphstep=graph.record(from,expected,graph.seed(from),engine.window.seeds[target],histories);
-        const auto equal=[&](const PathState& actual){
-            const auto old=prior.apply(from,oldstep,histories),legacy=graph.follow(from,graphstep,histories);
-            std::array<Segment,block_capacity> a,b,c;histories.unpack(actual,a);histories.unpack(old,b);histories.unpack(legacy,c);
-            need(actual==expected&&actual==old&&actual==legacy&&std::equal(a.begin(),a.begin()+actual.blocks,b.begin())&&std::equal(a.begin(),a.begin()+actual.blocks,c.begin()),"direct exception old25/Graph full state and unpacked history");
-        };
-        equal(next);const auto accepted=next;
-        fresh=true;next=from;const auto cached=exceptionalStep(engine,from,target,relation,head,next,fresh);
-        need(cached.has_value()&&!fresh&&next==from,"direct cached result leaves fresh output untouched");equal(transfers.apply(from,*cached,histories));
-        const auto delta=accepted.counts.mismatches-from.counts.mismatches;
-        need(delta==1&&from.counts.mismatches==2&&engine.read.budget.mismatch_limit==3,"existing domain-cache mismatch fixture identity");
-        auto over=from;++over.counts.mismatches;--over.counts.matches;over.score-=2;
-        need(over.counts.mismatches<=engine.read.budget.mismatch_limit,"rejected predecessor itself remains within budget");
-        fresh=true;next=from;const auto rejected=exceptionalStep(engine,over,target,relation,head,next,fresh);
-        need(!rejected&&!fresh&&next==from,"cached cumulative mismatch rejection resets fresh and leaves output untouched");
-        PathState rejectedExpected;need(!engine.join(over,target,relation,rejectedExpected,&domain),"independent join rejects same cumulative mismatch");
-        std::uint64_t emptyHead=absent;fresh=true;next=from;const auto coldRejected=exceptionalStep(engine,over,target,relation,emptyHead,next,fresh);
-        need(!coldRejected&&!fresh&&emptyHead==absent&&next==rejectedExpected,"fresh rejection complete state/flag/cache order");
-        std::array<Segment,block_capacity> rejectedParts,expectedParts;histories.unpack(next,rejectedParts);histories.unpack(rejectedExpected,expectedParts);
-        need(std::equal(rejectedParts.begin(),rejectedParts.begin()+next.blocks,expectedParts.begin()),"fresh rejection unpacked history unchanged");
-        fresh=true;next=over;const auto recovered=exceptionalStep(engine,from,target,relation,head,next,fresh);
-        need(recovered.has_value()&&!fresh&&next==over,"cached recovery after both rejection paths");equal(transfers.apply(from,*recovered,histories));
-        need(debug_exception_facts==std::array<std::uint64_t,4>{1,2,1,1},"direct exception sequence exact production branch counts");
-        transfers.invalidateBorrowed();return debug_exception_facts;
-    }
-#endif
     static std::size_t allocationBytes(std::size_t n) {
         const auto bytes = [](std::size_t n) {
             const auto seeds = std::min<std::size_t>(n, 16384);
@@ -943,30 +892,10 @@ private:
 };
 
  } // namespace
-std::optional<std::array<std::uint64_t,4>> compactDirectReuseFactsForOracle(const StageWorkspace& base){const auto* w=dynamic_cast<const DirectWorkspace*>(&base);return w?std::optional(w->reuseFacts()):std::nullopt;}
-#ifndef NDEBUG
-std::optional<std::array<std::uint64_t,4>> compactDirectExceptionFactsForOracle(const StageWorkspace& base){const auto* w=dynamic_cast<const DirectWorkspace*>(&base);return w?std::optional(w->exceptionFacts()):std::nullopt;}
-std::array<std::uint64_t,4> compactDirectExceptionSequenceForOracle(TransitionEngine& source,const PathState& path,std::uint32_t target){
-    DirectWorkspace workspace("direct-exception-oracle",source.settings,"krinon-compact-direct-single-stitch-v1",true);
-    workspace.preallocate({legacySingleWorkspaceBytes(1024),128});workspace.histories.reset();workspace.extensions.reset();workspace.transitions.reset();
-    // Rebuild the prefix in this owner's pool; never transfer a bare history ID.
-    std::array<Segment,block_capacity> parts;source.histories.unpack(path,parts);auto from=path;from.history=absent;
-    for(unsigned i=0;i+1<path.blocks;++i)from.history=workspace.histories.append(from.history,parts[i]);
-    TransitionEngine engine(source.reference,source.read,source.window,workspace.settings,workspace.histories,workspace.extensions,workspace.transitions);
-    return workspace.exceptionSequenceForOracle(engine,from,target);
-}
-#endif
-std::optional<std::size_t> compactDirectBorrowedForOracle(const StageWorkspace& base){const auto* w=dynamic_cast<const DirectWorkspace*>(&base);return w?std::optional(w->borrowedCount()):std::nullopt;}
 std::size_t compactDirectSingleWorkspaceBytes(std::size_t n){return DirectWorkspace::allocationBytes(n);}
-std::optional<std::array<Score,2>> compactDirectMateScoresForOracle(const StageWorkspace& base){
- const auto* w=dynamic_cast<const DirectWorkspace*>(&base);return w?std::optional(w->mate_scores):std::nullopt;
-}
 } // namespace krinon_stitch
 
 Result<std::shared_ptr<const ISingleStitcher>> makeKrinonCompactDirectSingleStitcher(ReferenceLease reference) {
-#if KRINON_ENABLE_PATH_SHAPE
-    return makeKrinonSingleStitcher(std::move(reference));
-#endif
     const auto* stats=std::getenv("KRINON_STITCH_GRAPH_STATS");
     if(stats&&std::string_view(stats)=="1")return makeKrinonSingleStitcher(std::move(reference));
     const auto initialized = krinon_stitch::splice_scan::initialize();

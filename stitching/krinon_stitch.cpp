@@ -2,12 +2,6 @@
 #include "krinon_state.hpp"
 #include "krinon_splice_scan.hpp"
 #include "krinon_match_run.hpp"
-#if KRINON_ENABLE_FLANK_OBSERVER
-#include "flank_observer.hpp"
-#endif
-#if KRINON_ENABLE_PATH_SHAPE
-#include "path_shape.hpp"
-#endif
 
 #include <algorithm>
 #include <cmath>
@@ -37,9 +31,6 @@ struct FinishedPath {
 };
 
 bool finish(const PathState& path, TransitionEngine& engine, FinishedPath& result) {
-#if KRINON_ENABLE_FLANK_OBSERVER
-    FlankFinishScope flank_finish;
-#endif
     const auto& config = engine.settings.common;
     const auto length = engine.read.budget.legacy_Lread;
     if (path.read_end == 0) return false;
@@ -324,27 +315,7 @@ public:
     }
     void solve(TransitionEngine& engine) {
         using Clock = std::chrono::steady_clock;
-#if KRINON_ENABLE_PATH_SHAPE
-        auto* shape = activePathShape();
-        const bool timed = diagnostics || shape;
-        ShapeWork shape_work; bool shape_complete = false;
-        if (shape) shape->beginWindow(engine.window.seeds.size(), engine.window.last_anchor ? std::int64_t(*engine.window.last_anchor) : -1);
-        ShapeWindowScope shape_scope(shape, shape_work, shape_complete);
-        const auto old_build=build_ns, old_search=search_ns, old_finish=finish_ns;
-        const auto old_pairs=pairs_seen, old_expanded=expanded, old_finals=finals, old_rejected=rejected_finals;
-        const auto complete_shape = [&](Clock::time_point start) {
-            if (!shape) return;
-            shape_work.build_ns=build_ns-old_build; shape_work.finish_ns=finish_ns-old_finish;
-            shape_work.search_ns=search_ns-old_search-shape_work.finish_ns;
-            shape_work.solve_ns=std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-start).count();
-            shape_work.pairs=pairs_seen-old_pairs;shape_work.expanded=expanded-old_expanded;
-            shape_work.finals=finals-old_finals;shape_work.rejected=rejected_finals-old_rejected;
-            shape_work.states=states.size();shape_work.histories=histories.used();
-            shape_work.graph_nodes=graph.exons.size()+graph.connectors.size();shape_complete=true;
-        };
-#else
         const bool timed = diagnostics;
-#endif
         FinishedPath finished;
         const auto started = timed ? Clock::now() : Clock::time_point{};
         const auto& seeds = engine.window.seeds;
@@ -418,9 +389,6 @@ public:
                     continue;
                 }
                 const auto step = graph.record(initial[i], next, initial_edges[i], seeds[j], histories, initial_edges[j]);
-#if KRINON_ENABLE_PATH_SHAPE
-                if (shape) shape->successfulRecord();
-#endif
                 if (sparse_single) success_edges.push_back({j, relation, step, domain, next.counts.mismatches});
                 else pairs.emplace(index, step);
             }
@@ -437,9 +405,6 @@ public:
             if (sparse_single) for (std::size_t i = 0; i < count; ++i)
                 states.push_back({initial[i], absent, initial_edges[i]});
             const auto emit = [&](const PathState& path, std::initializer_list<std::uint32_t> chain) {
-#if KRINON_ENABLE_PATH_SHAPE
-                if (shape) shape->newState(path.last_seed);
-#endif
                 const auto anchor = engine.window.last_anchor;
                 if (anchor && *anchor > path.last_seed && path.counts.anchors == 0) return;
                 ++finals;
@@ -473,9 +438,6 @@ public:
                 finish_ns += elapsed;
                 search_ns += elapsed;
             }
-#if KRINON_ENABLE_PATH_SHAPE
-            complete_shape(started);
-#endif
             return;
         }
         const auto record = [&](const PathState& path, std::uint64_t parent, std::uint64_t exon) {
@@ -492,9 +454,6 @@ public:
                 }
                 if (replace) { old.parent = parent; old.exon = exon; }
                 ++merged;
-#if KRINON_ENABLE_PATH_SHAPE
-                if (shape) shape->duplicate();
-#endif
                 return true;
             };
             const auto slot = hash & (label_slots.size() - 1);
@@ -508,9 +467,6 @@ public:
             }
             const auto id = states.size();
             states.push_back({path, parent, exon});
-#if KRINON_ENABLE_PATH_SHAPE
-            if (shape) shape->newState(path.last_seed);
-#endif
             if (sparse_single) {
                 auto& bucket = label_slots[slot];
                 states.back().hash = hash;
@@ -530,9 +486,6 @@ public:
             if (engine.window.last_anchor == i) break;
         }
         for (std::uint32_t i = 0; i < count; ++i) {
-#if KRINON_ENABLE_PATH_SHAPE
-            if (shape) shape->process(i);
-#endif
             std::size_t bucket_position = 0;
             for (auto id = sparse_single ? end_heads[i] : (at_end[i].empty() ? absent : at_end[i][0]);
                  id != absent;
@@ -584,9 +537,6 @@ public:
                     } else {
                         if (!engine.join(path, j, relation, next)) return;
                         step = graph.record(path, next, node.exon, seeds[j], histories, initial_edges[j]);
-#if KRINON_ENABLE_PATH_SHAPE
-                        if (shape) shape->successfulRecord();
-#endif
                     }
                     ++expanded;
                     record(graph.follow(path, step, histories), id, step.exon);
@@ -615,9 +565,6 @@ public:
         peak_edges = std::max(peak_edges, std::uint64_t(graph.exons.size() + graph.connectors.size()));
         peak_labels = std::max(peak_labels, std::uint64_t(states.size()));
         if (timed) search_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - built).count();
-#if KRINON_ENABLE_PATH_SHAPE
-        complete_shape(started);
-#endif
     }
     void solveExhaustive(TransitionEngine& engine) {
         histories.reset(); extensions.reset(); transitions.reset();
@@ -687,9 +634,6 @@ private:
         TailDomain domain;
         if (!engine.join(path, target, relation, next, &domain)) return {};
         const auto step = graph.record(path, next, exon, engine.window.seeds[target], histories, initial_edges[target]);
-#if KRINON_ENABLE_PATH_SHAPE
-        if (auto* shape = activePathShape()) shape->successfulRecord();
-#endif
         const auto id = exceptional_edges.size();
         exceptional_edges.push_back({step, domain, path.last.length,
             next.counts.mismatches - path.counts.mismatches, head});
@@ -868,14 +812,8 @@ Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceV
             if (skip) continue;
         }
         TransitionEngine engine(reference, read, window, scratch.settings, scratch.histories, scratch.extensions, scratch.transitions);
-#if KRINON_ENABLE_FLANK_OBSERVER
-        FlankWindowScope flank_window(engine, !exhaustive);
-#endif
         if (exhaustive) scratch.solveExhaustive(engine);
         else scratch.solve(engine);
-#if KRINON_ENABLE_FLANK_OBSERVER
-        flank_window.complete();
-#endif
         if (scratch.results.size() == 0) continue;
         WindowCandidates candidates{window.id, {}};
         candidates.ordered.reserve(scratch.results.size());

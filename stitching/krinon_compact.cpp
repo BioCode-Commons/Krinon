@@ -675,7 +675,6 @@ private:
         return chain_left.size() > chain_right.size();
     }
 public:
-    std::array<std::uint64_t,4> reuseFacts()const{return {normal_edge_reuses,same_end_reuses,exception_cache_hits,exception_requests};}
     static std::size_t allocationBytes(std::size_t n) {
         const auto bytes = [](std::size_t n) {
             const auto seeds = std::min<std::size_t>(n, 16384);
@@ -875,17 +874,10 @@ private:
 };
 
  } // namespace
-std::optional<std::array<std::uint64_t,4>> compactReuseFactsForOracle(const StageWorkspace& base){const auto* w=dynamic_cast<const CompactWorkspace*>(&base);return w?std::optional(w->reuseFacts()):std::nullopt;}
 std::size_t compactSingleWorkspaceBytes(std::size_t n){return CompactWorkspace::allocationBytes(n);}
-std::optional<std::array<Score,2>> compactMateScoresForOracle(const StageWorkspace& base){
- const auto* w=dynamic_cast<const CompactWorkspace*>(&base);return w?std::optional(w->mate_scores):std::nullopt;
-}
 } // namespace krinon_stitch
 
 Result<std::shared_ptr<const ISingleStitcher>> makeKrinonCompactSingleStitcher(ReferenceLease reference) {
-#if KRINON_ENABLE_PATH_SHAPE
-    return makeKrinonSingleStitcher(std::move(reference));
-#endif
     const auto* stats=std::getenv("KRINON_STITCH_GRAPH_STATS");
     if(stats&&std::string_view(stats)=="1")return makeKrinonSingleStitcher(std::move(reference));
     const auto initialized = krinon_stitch::splice_scan::initialize();

@@ -1,9 +1,6 @@
-#include "../pipeline/single_end/splice_pair.hpp"
 #include "defaults.hpp"
 #include "../pipeline/single_end/interleaved_pipeline.hpp"
 #include "../pipeline/single_end/candidate_reuse.hpp"
-#include "../pipeline/single_end/full_unique.hpp"
-#include "../pipeline/single_end/anchor_unique.hpp"
 #include "../pipeline/single_end/anchor_pair.hpp"
 #include "../pipeline/single_end/resolved_reuse.hpp"
 #include <cstdlib>
@@ -105,15 +102,13 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& options) {
         const std::string_view candidate_mode=candidate_setting?candidate_setting:"legacy";
         if(candidate_mode!="legacy"&&candidate_mode!="full-unique"&&candidate_mode!="anchor-unique"&&candidate_mode!="anchor-pair"&&candidate_mode!="splice-pair")throw std::runtime_error("KRINON_SE_CANDIDATE must be legacy, full-unique, anchor-unique, anchor-pair or splice-pair");
         const auto reuse_mode=candidateReuseModeFromEnvironment();
-        const bool enable_unique=candidate_mode=="full-unique"&&!profile&&reuse_mode==CandidateReuseMode::Off;
-        const bool enable_splice=candidate_mode=="splice-pair"&&!profile&&reuse_mode==CandidateReuseMode::Off&&resolvedReuseModeFromEnvironment()==ResolvedReuseMode::Off;
-        const bool enable_pair=candidate_mode=="anchor-pair"&&!profile&&reuse_mode==CandidateReuseMode::Off;
-        const bool enable_anchor=candidate_mode=="anchor-unique"&&!profile&&reuse_mode==CandidateReuseMode::Off;
-        auto mapper = checked(enable_splice?makeSplicePairMapper(reference,finder,builder,stitcher,candidate_config,defaultStarSelectionConfig(),true):enable_pair?makeAnchorPairMapper(reference,finder,builder,stitcher,candidate_config,defaultStarSelectionConfig(),true):enable_anchor?makeAnchorUniqueMapper(reference,finder,builder,stitcher,candidate_config,defaultStarSelectionConfig(),true):enable_unique?makeFullUniqueMapper(reference,finder,builder,stitcher,candidate_config,defaultStarSelectionConfig(),true,FullUniqueMode::Normal):composeSingleCandidateMapper(reference, finder,builder, stitcher, candidate_config));
-        if(candidate_mode=="full-unique"&&!enable_unique)std::fprintf(stderr,"full_unique requested=full-unique actual=legacy reason=stage_profile_or_reuse\n");
-        if(candidate_mode=="anchor-unique"&&!enable_anchor)std::fprintf(stderr,"anchor_unique requested=anchor-unique actual=legacy reason=stage_profile_or_reuse\n");
-        if(candidate_mode=="anchor-pair"&&!enable_pair)std::fprintf(stderr,"anchor_pair requested=anchor-pair actual=legacy reason=stage_profile_or_reuse\n");
-        if(candidate_mode=="splice-pair"&&!enable_splice)std::fprintf(stderr,"splice_pair requested=splice-pair actual=legacy reason=stage_profile_or_reuse\n");
+        const auto resolved_mode=resolvedReuseModeFromEnvironment();
+        const bool enable_pair=candidate_mode=="anchor-pair"&&!profile&&options.threads<=32&&reuse_mode==CandidateReuseMode::Off&&resolved_mode==ResolvedReuseMode::Off;
+        auto mapper=checked(enable_pair?makeAnchorPairMapper(reference,finder,builder,stitcher,candidate_config,defaultStarSelectionConfig(),true):composeSingleCandidateMapper(reference,finder,builder,stitcher,candidate_config));
+        if(candidate_mode=="full-unique"||candidate_mode=="anchor-unique"||candidate_mode=="splice-pair")
+            std::fprintf(stderr,"se_candidate requested=%.*s actual=legacy reason=withdrawn_no_best_score_certificate\n",int(candidate_mode.size()),candidate_mode.data());
+        if(candidate_mode=="anchor-pair"&&!enable_pair)
+            std::fprintf(stderr,"anchor_pair requested=anchor-pair actual=legacy reason=stage_profile_or_reuse\n");
         mapper = checked(bindCandidateReuse(mapper, *finder, options.mapping_backends.window,
             options.mapping_backends.stitch, profile, reuse_mode));
         auto selector = makeStarAlignmentSelector();
@@ -129,58 +124,13 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& options) {
         auto pipeline = checked(composeSinglePipeline(reference,
             SingleKernelBundle{mapper, selector, projector}, pipeline_config));
         pipeline = checked(bindResolvedReuse(pipeline,reference,projector,pipeline_config,
-            ResolvedReuseConfig{resolvedReuseModeFromEnvironment(),{},{}},
-            enable_unique && mapper->backendId()=="full-unique-se-v1" && options.threads<=32));
+            ResolvedReuseConfig{resolvedReuseModeFromEnvironment(),{}},
+            false));
         pipeline=checked(bindInterleavedSinglePipeline(reference,SingleKernelBundle{mapper,selector,projector},pipeline_config,pipeline,interleave_mode,
             enable_pair&&options.threads<=32&&resolvedReuseModeFromEnvironment()==ResolvedReuseMode::Off));
         BatchComputer batch_compute;
-#ifdef KRINON_INTERLEAVE_DIAGNOSTIC
-        InterleavedBatchAudit diagnostic;diagnostic.aggregate_only=true;
-        std::mutex diagnostic_mutex;
-        std::uint64_t observer_merge_ns=0;
-        if(const auto* batch=dynamic_cast<const IInterleavedSinglePipeline*>(pipeline.get()))
-            batch_compute=[pipeline,batch,&diagnostic,&diagnostic_mutex,&observer_merge_ns](ReadBatch& reads,StageWorkspace& workspace,LegacyRandomState& rng,void* context,EffectsConsumer emit,const std::atomic<bool>& cancelled){
-                InterleavedBatchAudit a;a.aggregate_only=true;
-                auto status=batch->computeBatch(reads,workspace,rng,context,emit,cancelled,&a);
-                if(std::holds_alternative<Failure>(status))return status;
-                if(!a.successful(reads.fragments.size())||a.completion_order.capacity()!=0)
-                    throw std::runtime_error("interleave diagnostic successful-batch invariant");
-                const auto before=std::chrono::steady_clock::now();
-                std::lock_guard lock(diagnostic_mutex);
-                diagnostic.admitted+=a.admitted;
-                diagnostic.completed+=a.completed;
-                diagnostic.refilled+=a.refilled;
-                diagnostic.backpressure_steps+=a.backpressure_steps;
-                diagnostic.scalar_fallbacks+=a.scalar_fallbacks;
-                diagnostic.management_passes+=a.management_passes;
-                diagnostic.batch_ns+=a.batch_ns;
-                diagnostic.normal_ns+=a.normal_ns;
-                diagnostic.pinned_ns+=a.pinned_ns;
-                diagnostic.callback_normal_ns+=a.callback_normal_ns;
-                diagnostic.callback_pinned_ns+=a.callback_pinned_ns;
-                diagnostic.completion_ns+=a.completion_ns;
-                diagnostic.scalar_ns+=a.scalar_ns;
-                diagnostic.batch_scopes+=a.batch_scopes;
-                diagnostic.progress_scopes+=a.progress_scopes;
-                diagnostic.completion_scopes+=a.completion_scopes;
-                diagnostic.scalar_scopes+=a.scalar_scopes;
-                diagnostic.whole_reads+=a.whole_reads;
-                diagnostic.pair_reads+=a.pair_reads;
-                diagnostic.regular_reads+=a.regular_reads;
-                diagnostic.callback_attempts+=a.callback_attempts;
-                diagnostic.emitted+=a.emitted;
-
-                diagnostic.maximum_active=std::max(diagnostic.maximum_active,a.maximum_active);
-                diagnostic.maximum_ready=std::max(diagnostic.maximum_ready,a.maximum_ready);
-                for(unsigned i=0;i<4;++i)diagnostic.normal_steps[i]+=a.normal_steps[i];
-                // Includes lock acquisition and scalar merge; excludes lock release.
-                observer_merge_ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-before).count();
-                return status;
-            };
-#else
         if(const auto* batch=dynamic_cast<const IInterleavedSinglePipeline*>(pipeline.get()))
             batch_compute=[pipeline,batch](ReadBatch& reads,StageWorkspace& workspace,LegacyRandomState& rng,void* context,EffectsConsumer emit,const std::atomic<bool>& cancelled){return batch->computeBatch(reads,workspace,rng,context,emit,cancelled);};
-#endif
         sam.command_line_full = options.command_line;
         sam.command_line_user = sam.command_line_full;
         const BaselineIdentity baseline{"2.7.11b", {}, {}, {}, {}, {}};
@@ -210,42 +160,8 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& options) {
                                         std::move(*mate.quality), raw.id.ordinal);
                     return pipeline->computeSingle(std::move(read), workspace, rng);
                 },std::move(batch_compute)));
-            if(const auto* reuse=dynamic_cast<const ResolvedReusePipeline*>(pipeline.get()))reuse->writeReport(std::clog);
             report.reads=aligned.fragments; report.records=aligned.sam_records;
             report.mapping_wall_seconds=elapsed(coarse_started);
-#ifdef KRINON_INTERLEAVE_DIAGNOSTIC
-            if(diagnostic.batch_scopes){
-                if(diagnostic.emitted!=aligned.fragments)throw std::runtime_error("interleave diagnostic committed read count");
-                std::clog<<"interleave_diagnostic scope=worker_serial_elapsed_not_CPU aggregate_only=1";
-                std::clog<<" admitted="<<diagnostic.admitted;
-                std::clog<<" completed="<<diagnostic.completed;
-                std::clog<<" refilled="<<diagnostic.refilled;
-                std::clog<<" backpressure_steps="<<diagnostic.backpressure_steps;
-                std::clog<<" scalar_fallbacks="<<diagnostic.scalar_fallbacks;
-                std::clog<<" management_passes="<<diagnostic.management_passes;
-                std::clog<<" batch_ns="<<diagnostic.batch_ns;
-                std::clog<<" normal_ns="<<diagnostic.normal_ns;
-                std::clog<<" pinned_ns="<<diagnostic.pinned_ns;
-                std::clog<<" callback_normal_ns="<<diagnostic.callback_normal_ns;
-                std::clog<<" callback_pinned_ns="<<diagnostic.callback_pinned_ns;
-                std::clog<<" completion_ns="<<diagnostic.completion_ns;
-                std::clog<<" scalar_ns="<<diagnostic.scalar_ns;
-                std::clog<<" batch_scopes="<<diagnostic.batch_scopes;
-                std::clog<<" progress_scopes="<<diagnostic.progress_scopes;
-                std::clog<<" completion_scopes="<<diagnostic.completion_scopes;
-                std::clog<<" scalar_scopes="<<diagnostic.scalar_scopes;
-                std::clog<<" whole_reads="<<diagnostic.whole_reads;
-                std::clog<<" pair_reads="<<diagnostic.pair_reads;
-                std::clog<<" regular_reads="<<diagnostic.regular_reads;
-                std::clog<<" callback_attempts="<<diagnostic.callback_attempts;
-                std::clog<<" emitted="<<diagnostic.emitted;
-
-                std::clog<<" maximum_active="<<diagnostic.maximum_active<<" maximum_ready="<<diagnostic.maximum_ready;
-                for(unsigned i=0;i<4;++i)std::clog<<" normal_active"<<(i+1)<<"="<<diagnostic.normal_steps[i];
-                std::clog<<" clock_reads="<<(diagnostic.clockReads()+2*diagnostic.batch_scopes)<<" observer_merge_ns="<<observer_merge_ns
-                    <<" audit_bytes="<<sizeof(InterleavedBatchAudit)<<" summary_mutex_bytes="<<sizeof(diagnostic_mutex)<<'\n';
-            }
-#endif
             return report;
         }
         InputSpec input_spec{Layout::SE, {}, {}, {}};

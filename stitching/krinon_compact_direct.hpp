@@ -9,13 +9,6 @@ namespace krinon_stitch {
 // because compact descriptors occupy less storage.
 std::size_t legacySingleWorkspaceBytes(std::size_t n);
 std::size_t compactDirectSingleWorkspaceBytes(std::size_t n);
-std::optional<std::size_t> compactDirectBorrowedForOracle(const StageWorkspace&);
-std::optional<std::array<std::uint64_t,4>> compactDirectReuseFactsForOracle(const StageWorkspace&);
-std::optional<std::array<Score,2>> compactDirectMateScoresForOracle(const StageWorkspace&);
-#ifndef NDEBUG
-std::optional<std::array<std::uint64_t,4>> compactDirectExceptionFactsForOracle(const StageWorkspace&);
-std::array<std::uint64_t,4> compactDirectExceptionSequenceForOracle(TransitionEngine&,const PathState&,std::uint32_t);
-#endif
 struct DirectStep {
     std::uint64_t descriptor=absent;
     bool inherited=false;
@@ -59,7 +52,7 @@ public:
     }
     void reset(){invalidateBorrowed();overflow_.clear();exons_=connectors_=0;}
 #ifndef NDEBUG
-    bool validOwnerForOracle(const HistoryPool& pool)const noexcept{return owner_==&pool&&epoch_==pool.epoch();}
+    bool validOwner(const HistoryPool& pool)const noexcept{return owner_==&pool&&epoch_==pool.epoch();}
 #endif
     void preallocate(std::size_t edges,std::size_t seeds){limit_=edges;descriptors_.freeze(edges);overflow_.freeze(2*seeds);}
     static std::size_t bytes(std::size_t edges,std::size_t seeds){return edges*sizeof(DirectTransition)+2*seeds*sizeof(Coordinate);}

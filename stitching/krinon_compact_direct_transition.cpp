@@ -16,7 +16,7 @@ DirectStep DirectTransitions::record(const PathState& from,const PathState& to,c
  DirectTransition d{to.last,difference(to.counts,from.counts),absent,from.last.length,to.read_end,to.genome_end,to.last_seed,to.score-from.score};
 #ifndef NDEBUG
  if(!owner_){owner_=&histories;epoch_=histories.epoch();}
- assert(validOwnerForOracle(histories));
+ assert(validOwner(histories));
  assert(to.blocks==from.blocks||to.blocks==from.blocks+1);
 #endif
  if(from.blocks!=to.blocks){
@@ -38,7 +38,7 @@ DirectStep DirectTransitions::reuse(const PathState& from,DirectStep step){
 }
 PathState DirectTransitions::apply(const PathState& from,DirectStep step,HistoryPool& histories)const{
  assert(step.context==hashPath(from));
- assert(validOwnerForOracle(histories));
+ assert(validOwner(histories));
  const auto& d=descriptors_[step.descriptor];auto result=from;
  if(d.former!=absent){
   if(step.inherited){

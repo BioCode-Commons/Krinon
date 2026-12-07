@@ -1,10 +1,6 @@
 #include "krinon_packed_search.hpp"
 #include "krinon_search.hpp"
 #include "interleaved_delivery.hpp"
-#include "full_unique.hpp"
-#include "anchor_unique.hpp"
-#include "anchor_pair.hpp"
-#include "splice_pair.hpp"
 #include "sa_delivery.hpp"
 #include "sa_delivery_native.hpp"
 
@@ -388,8 +384,7 @@ public:
                 SuffixSeedResources{index_, reference_, chromosome_bins_}));
     }
     Status find(const MappingRead& read, StageWorkspace& workspace,
-                SeedBatch& out) const override { return findImpl(read,workspace,out,nullptr); }
-    Status findImpl(const MappingRead& read, StageWorkspace& workspace, SeedBatch& out, FullUniqueProbe* probe, AnchorUniqueProbe* anchor=nullptr, bool pair=false, SplicePairProbe* splice=nullptr) const {
+                SeedBatch& out) const override {
         auto* actual = static_cast<SuffixSeedWorkspace*>(&workspace);
         auto reclaimed = out.occurrences.reclaim(actual->resources.get());
         auto source = std::unique_ptr<SuffixSeedOccurrenceSource>(
@@ -398,20 +393,9 @@ public:
         source->reset(read);
         auto& native = source->native;
         native.splits.swap(out.splits);
-        const auto status = splice ? static_cast<const KrinonSeedSearch*>(search_.get())->searchSplicePair(read,native,*splice) : anchor ? (pair?static_cast<const KrinonSeedSearch*>(search_.get())->searchAnchorPair(read,native,*anchor):static_cast<const KrinonSeedSearch*>(search_.get())->searchAnchorUnique(read,native,*anchor)) : probe ? static_cast<const KrinonSeedSearch*>(search_.get())->searchFullUnique(read,native,*probe) : search_->search(read,native);
+        const auto status = search_->search(read,native);
         if (std::holds_alternative<Failure>(status))
             return std::get<Failure>(std::move(status));
-        if((splice && splice->stop_on_accept && splice->accepted) || (probe && probe->stop_on_hit && probe->hit) || (anchor && (anchor->whole.hit || (anchor->stop_on_accept && anchor->accepted)))) {
-            // FullUniqueHit is the joint result. Retain the same source lease
-            // and its vector capacities for the next read; no second query or
-            // physical text owner, and no per-hit source allocation churn.
-            out.seeds.clear();out.native_trace.reset();out.markers={};
-            out.generation=reference_->view().generation;out.delivery=plan_->delivery;
-            out.splits.swap(native.splits);
-            out.occurrences.publish(std::move(source),actual->resources.get());
-            return std::monostate{};
-        }
-        const auto delivery_start=((probe&&probe->profile)||(anchor&&anchor->profile))?std::chrono::steady_clock::now():std::chrono::steady_clock::time_point{};
         out.seeds.clear();
         out.native_trace.reset();
         out.markers = {};
@@ -431,9 +415,6 @@ public:
                 OccurrenceHandle{source->identity().source, OccurrenceSetId{i}}});
         }
         out.occurrences.publish(std::move(source), actual->resources.get());
-        if(probe&&probe->profile&&probe->hit)probe->remaining_seed_ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-delivery_start).count();
-        if(anchor&&anchor->profile&&anchor->cut_reached){anchor->delivery_ns=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-delivery_start).count();anchor->remaining_seed_ns+=anchor->delivery_ns;}
-        if(splice&&splice->old.profile&&splice->cut_reached){splice->delivery_ns=anchor->delivery_ns;splice->remaining_seed_ns+=splice->delivery_ns;}
         return std::monostate{};
     }
 private:
@@ -459,7 +440,7 @@ std::array<std::size_t,3> interleavedSeedObjectSizes() noexcept {return {sizeof(
 InterleavedSeedSession::InterleavedSeedSession(std::unique_ptr<Impl> p):impl_(std::move(p)){}
 InterleavedSeedSession::~InterleavedSeedSession()=default;
 void InterleavedSeedSession::cancel()noexcept{impl_->task.reset();impl_->source.reset();}
-Status InterleavedSeedSession::start(InterleavedFrame& frame,const MappingRead& read,SeedBatch& out,AnchorUniqueProbe& probe){
+Status InterleavedSeedSession::start(InterleavedFrame& frame,const MappingRead& read,SeedBatch& out){
     auto& p=*impl_;p.task.reset();
     auto reclaimed=out.occurrences.reclaim(p.resources.get());
     p.source.reset(static_cast<SuffixSeedOccurrenceSource*>(reclaimed.release()));
@@ -469,17 +450,17 @@ Status InterleavedSeedSession::start(InterleavedFrame& frame,const MappingRead& 
     native.pieces.reserve(1000);native.splits.reserve(10);
     for(auto& prefixes:native.prefixes)prefixes.reserve(6);
     out.seeds.reserve(1000);
-    p.task=p.search->searchInterleaved(frame,read,native,probe);
+    p.task=p.search->searchInterleaved(frame,read,native);
     if(!p.task)return seedError(ErrorKind::Capacity,"interleaved coroutine frame exceeds fixed storage");
     return std::monostate{};
 }
 bool InterleavedSeedSession::advance(){impl_->task.advance();return impl_->task.done();}
-Status InterleavedSeedSession::finish(SeedBatch& out,const AnchorUniqueProbe& probe){
+Status InterleavedSeedSession::finish(SeedBatch& out){
     auto& p=*impl_;const auto status=p.task.result();p.task.reset();if(std::holds_alternative<Failure>(status)){p.source.reset();return status;}
     auto& source=p.source;auto& native=source->native;
     out.seeds.clear();out.native_trace.reset();out.markers={};out.generation=p.resources->reference->view().generation;
     out.splits.swap(native.splits);out.delivery=p.delivery;
-    if(!probe.whole.hit&&!(probe.stop_on_accept&&probe.accepted)){
+    {
         out.markers.legacy_map_marker=native.map_marker;out.markers.normal_early_stop=native.map_marker!=0;
         for(std::size_t i=0;i<source->pieces().size();++i){const auto& piece=source->piece(i);
             out.seeds.push_back(Seed{{{piece.read_start},{piece.read_start+piece.length}},piece.fragment==0?MateId::First:MateId::Second,{piece.multiplicity,CountPrecision::Exact},{source->identity().source,OccurrenceSetId{i}}});
@@ -502,37 +483,6 @@ const SeedConfig* nativeByteSeedConfig(const ISeedFinder& finder) noexcept {
 bool isNativeByteSuffixSeedFinder(const ISeedFinder& finder) noexcept {
  const auto* f=dynamic_cast<const SuffixSeedFinder*>(&finder);return f&&f->usesNativeByte();
 }
-Status findFullUnique(const ISeedFinder& finder,const MappingRead& read,StageWorkspace& workspace,SeedBatch& out,FullUniqueProbe& probe) {
- const auto before=probe.profile?std::chrono::steady_clock::now():std::chrono::steady_clock::time_point{};
- const auto* f=dynamic_cast<const SuffixSeedFinder*>(&finder);const bool supported=f&&f->usesNativeByte();
- if(probe.profile)probe.dispatch_ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-before).count();
- if(!supported) {probe.hit.reset();probe.reason=FullUniqueReason::Unsupported;return finder.find(read,workspace,out);}
- return f->findImpl(read,workspace,out,&probe);
-}
-
-Status findAnchorUnique(const ISeedFinder& finder,const MappingRead& read,StageWorkspace& workspace,SeedBatch& out,AnchorUniqueProbe& probe) {
- const auto before=probe.profile?std::chrono::steady_clock::now():std::chrono::steady_clock::time_point{};
- const auto* f=dynamic_cast<const SuffixSeedFinder*>(&finder);const bool supported=f&&f->usesNativeByte();
- if(probe.profile)probe.dispatch_ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-before).count();
- if(!supported){probe.accepted=false;probe.whole.hit.reset();probe.reason=AnchorUniqueReason::Unsupported;return finder.find(read,workspace,out);}
- return f->findImpl(read,workspace,out,nullptr,&probe);
-}
-Status findAnchorPair(const ISeedFinder& finder,const MappingRead& read,StageWorkspace& workspace,SeedBatch& out,AnchorUniqueProbe& probe) {
- const auto before=probe.profile?std::chrono::steady_clock::now():std::chrono::steady_clock::time_point{};
- const auto* f=dynamic_cast<const SuffixSeedFinder*>(&finder);const bool supported=f&&f->usesNativeByte();
- if(probe.profile)probe.dispatch_ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-before).count();
- if(!supported){probe.accepted=false;probe.whole.hit.reset();probe.reason=AnchorUniqueReason::Unsupported;return finder.find(read,workspace,out);}
- return f->findImpl(read,workspace,out,nullptr,&probe,true);
-}
-
-Status findSplicePair(const ISeedFinder& finder,const MappingRead& read,StageWorkspace& workspace,SeedBatch& out,SplicePairProbe& probe) {
- const auto at=probe.old.profile?std::chrono::steady_clock::now():std::chrono::steady_clock::time_point{};
- const auto* f=dynamic_cast<const SuffixSeedFinder*>(&finder);const bool supported=f&&f->usesNativeByte();
- if(probe.old.profile)probe.dispatch_ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-at).count();
- if(!supported){probe.reason=SplicePairReason::Unsupported;return finder.find(read,workspace,out);}
- return f->findImpl(read,workspace,out,nullptr,&probe.old,true,&probe);
-}
-
 bool isPacked3SuffixSeedFinder(const ISeedFinder& finder) noexcept {
     const auto* actual=dynamic_cast<const SuffixSeedFinder*>(&finder);
     return actual && actual->usesPacked3();

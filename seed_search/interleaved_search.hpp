@@ -1,6 +1,5 @@
 #pragma once
 #include "krinon_search.hpp"
-#include "anchor_unique.hpp"
 #include <coroutine>
 #include <cstddef>
 #include <exception>
@@ -64,7 +63,6 @@ public:
     bool await_ready()const noexcept{return false;}
     void await_suspend(InterleavedSearchTask::Handle h)noexcept{h.promise().pending=this;}
     KrinonSeedSearch::Match await_resume()const noexcept{return {result_.length,result_.suffixes};}
-    static InterleavedMatch scalarOracle(const KrinonSeedSearch&,std::span<const BaseCode>);
 private:
     enum class Phase { Directory, Absent, Sample, Rank, Text, Lcp, Done };
     enum class Probe { Singleton, Middle, Left, Right };

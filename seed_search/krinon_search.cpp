@@ -1,5 +1,4 @@
 #include "krinon_search.hpp"
-#include "interleaved_test_events.hpp"
 #include "krinon_packed_search.hpp"
 
 #include <algorithm>
@@ -239,7 +238,6 @@ KrinonSeedSearch::Match KrinonSeedSearch::longest(std::span<const BaseCode> quer
 
 void KrinonSeedSearch::preparePrefixes(Match match, std::uint64_t length,
     std::uint64_t stride, std::span<SuffixSeedPrefix> prefixes) const {
-    KRINON_PREFIX_EVENT(match.length,match.suffixes.begin,match.suffixes.end,length,stride,prefixes.size());
     auto begin = match.suffixes.begin, end = match.suffixes.end;
     for (std::size_t i = 0; i < prefixes.size(); ++i) {
         const auto requested = length - i * stride;
@@ -267,7 +265,6 @@ void KrinonSeedSearch::preparePrefixes(Match match, std::uint64_t length,
 
 bool KrinonSeedSearch::store(SuffixSeedSearchResult& out, Match match,
     std::uint64_t offset, unsigned direction, MateId mate_id) const {
-    KRINON_STORE_EVENT(match.length,match.suffixes.begin,match.suffixes.end,offset,direction,mate_id,out.pieces.size());
     auto& counters = out.counters;
     const auto count = match.suffixes.end - match.suffixes.begin;
     if (count > config_.seedMultimapNmax) {
@@ -352,7 +349,7 @@ Status KrinonSeedSearch::search(const MappingRead& read, SuffixSeedSearchResult&
                         if (!prefixes_ready[source]) {
                             if (!initial_ready[source]) {
                                 const auto source_origin = source ? length - first - size : first;
-                                KRINON_LOOKUP_SITE(0); initial_match[source] = KRINON_NATURAL_LOOKUP(std::span(read.encoded[source ? 2 : 0]).subspan(source_origin, size));
+                                initial_match[source] = longest(std::span(read.encoded[source ? 2 : 0]).subspan(source_origin, size));
                                 initial_ready[source] = true;
                             }
                             out.prefixes[source].resize(starts);
@@ -373,11 +370,11 @@ Status KrinonSeedSearch::search(const MappingRead& read, SuffixSeedSearchResult&
                             Match match;
                             if (consumed == 0) {
                                 if (!initial_ready[direction]) {
-                                    KRINON_LOOKUP_SITE(1); initial_match[direction] = KRINON_NATURAL_LOOKUP(sequence.subspan(origin, size));
+                                    initial_match[direction] = longest(sequence.subspan(origin, size));
                                     initial_ready[direction] = true;
                                 }
                                 match = initial_match[direction];
-                            } else { KRINON_LOOKUP_SITE(3); match = KRINON_NATURAL_LOOKUP(sequence.subspan(origin + consumed, remaining)); }
+                            } else { match = longest(sequence.subspan(origin + consumed, remaining)); }
                             if (match.length == 0)
                                 return Failure{ErrorKind::Index, Stage::Seed, read.fragment, 1,
                                                "zero-length seed would not advance"};
@@ -395,7 +392,7 @@ Status KrinonSeedSearch::search(const MappingRead& read, SuffixSeedSearchResult&
                 if (config_.seedSearchLmax) {
                     const auto available = direction ? first + size - initial : size - initial;
                     const auto requested = std::min(config_.seedSearchLmax, available);
-                    KRINON_LOOKUP_SITE(4); const auto match = KRINON_NATURAL_LOOKUP(sequence.subspan(origin + initial, requested));
+                    const auto match = longest(sequence.subspan(origin + initial, requested));
                     const auto offset = direction ? first + size - initial - match.length : first + initial;
                     if (!store(out, match, offset, direction, split.mate))
                         return Failure{ErrorKind::Capacity, Stage::Seed, read.fragment, 1,

@@ -1,6 +1,3 @@
-#if KRINON_ENABLE_FLANK_OBSERVER
-#include "flank_observer.hpp"
-#endif
 #include "krinon_state.hpp"
 #include "krinon_splice_scan.hpp"
 #include "krinon_match_run.hpp"
@@ -219,14 +216,8 @@ ExtensionCache::Entry& ExtensionCache::slot(const ExtensionKey& key) {
 Extension TransitionEngine::extend(const ExtensionKey& key) {
     auto& entry = extensions.slot(key);
     if (entry.generation == extensions.generation && entry.key == key) {
-#if KRINON_ENABLE_FLANK_OBSERVER
-        if(auto* o=activeFlank();o&&o->accepts(*this,key)){++o->window.calls;++o->window.hits;}
-#endif
         ++extensions.hits; return entry.value; }
     ++extensions.misses;
-#if KRINON_ENABLE_FLANK_OBSERVER
-    FlankMiss flank_miss(activeFlank(),*this,key);
-#endif
     Extension result;
     if (key.length >= 9 && read.mates.size() == 1 && match_run::enabled()) {
         result = match_run::extendWord(sequence, genome, key, read.budget.mismatch_limit,
@@ -241,17 +232,10 @@ Extension TransitionEngine::extend(const ExtensionKey& key) {
         const auto displacement = key.step * traversed;
         const auto g = key.genome + displacement;
         if (g == absent || genome[g] == BaseCode::GenomePadding) {
-#if KRINON_ENABLE_FLANK_OBSERVER
-            flank_miss.stop=1;
-#endif
             if (key.forced) result = {0, 0, maximum + 1, -999999999, true};
             break;
         }
         const auto base = sequence[key.read + displacement];
-#if KRINON_ENABLE_FLANK_OBSERVER
-        ++flank_miss.positions;
-        if(base==BaseCode::MateSpacer)flank_miss.stop=2;
-#endif
         if (base == BaseCode::MateSpacer) break;
         if (static_cast<unsigned>(base) > 3 || static_cast<unsigned>(genome[g]) > 3) continue;
         if (base == genome[g]) {
@@ -264,9 +248,6 @@ Extension TransitionEngine::extend(const ExtensionKey& key) {
         } else {
             if (!key.forced && mismatches + key.previous_mismatches >= std::min(
                     fraction * double(key.previous_length + key.length), double(maximum))) {
-#if KRINON_ENABLE_FLANK_OBSERVER
-                flank_miss.stop=3;
-#endif
                 break;
             }
             ++mismatches;
@@ -277,9 +258,6 @@ Extension TransitionEngine::extend(const ExtensionKey& key) {
         result = {std::uint64_t(traversed), matches, mismatches, score, true};
     }
     entry = {extensions.generation, key, result};
-#if KRINON_ENABLE_FLANK_OBSERVER
-    flank_miss.finish(key);
-#endif
     return result;
 }
 

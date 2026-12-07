@@ -103,7 +103,6 @@ public:
     Segment closedSegment(std::uint64_t id) const { return nodes[id].segment; }
     std::uint64_t parentOf(std::uint64_t id) const { return nodes[id].parent; }
     std::uint64_t epoch() const noexcept { return generation; }
-    std::array<std::size_t,2> capacitiesForOracle() const noexcept { return {nodes.capacity(),slots.size()}; }
     void preallocate(std::size_t capacity) {
         nodes.freeze(capacity);
         slots.resize(capacity * 2); // capacity is a power of two

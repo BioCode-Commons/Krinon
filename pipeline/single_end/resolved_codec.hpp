@@ -16,5 +16,4 @@ struct Encoded {std::size_t size=0;EncodeReason reason=EncodeReason::Invalid;std
 Encoded encode(const CandidateSet&,const SelectionResult&,const FilterDecision&,std::span<std::byte>);
 bool decode(std::span<const std::byte>,Resolved&);
 // Field-by-field oracle, independent of the codec and SAM text serialization.
-bool equalEffects(const FragmentEffects&,const FragmentEffects&);
 }

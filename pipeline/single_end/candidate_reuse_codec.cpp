@@ -81,22 +81,4 @@ bool decodeCandidates(std::span<const std::byte> bytes,CandidateSet& c){
  r.count(c.windows);if(!r.ok)return false;for(auto& v:c.windows){r.id(v.window);r.count(v.ordered);if(!r.ok)return false;for(auto& id:v.ordered)r.id(id);}
  return r.ok&&r.n==bytes.size();
 }
-bool equalCandidates(const CandidateSet& a,const CandidateSet& b){
- if(a.generation.value!=b.generation.value||a.best.has_value()!=b.best.has_value()||(a.best&&a.best->value!=b.best->value)||
- a.markers.legacy_map_marker!=b.markers.legacy_map_marker||a.markers.normal_early_stop!=b.markers.normal_early_stop||
- a.markers.diagnostics.size()!=b.markers.diagnostics.size()||a.candidates.size()!=b.candidates.size()||a.windows.size()!=b.windows.size())return false;
- for(std::size_t i=0;i<a.markers.diagnostics.size();++i){const auto& x=a.markers.diagnostics[i];const auto& y=b.markers.diagnostics[i];
- if(x.level!=y.level||x.stage!=y.stage||x.source!=y.source||x.line!=y.line||x.code!=y.code||x.message!=y.message)return false;}
- for(std::size_t i=0;i<a.candidates.size();++i){const auto& x=a.candidates[i];const auto& y=b.candidates[i];
- if(x.id.value!=y.id.value||x.window.value!=y.window.value||x.chromosome.value!=y.chromosome.value||x.orientation!=y.orientation||x.original_read_orientation!=y.original_read_orientation||
- x.single_mate!=y.single_mate||x.read_start.value!=y.read_start.value||x.original_read_start.value!=y.original_read_start.value||x.read_length!=y.read_length||x.genome_start.value!=y.genome_start.value||x.genome_length!=y.genome_length||x.chromosome_start!=y.chromosome_start||x.blocks.size()!=y.blocks.size()||x.boundaries.size()!=y.boundaries.size())return false;
- for(std::size_t j=0;j<x.blocks.size();++j){const auto& u=x.blocks[j];const auto& v=y.blocks[j];if(u.read_start.value!=v.read_start.value||u.genome_start.value!=v.genome_start.value||u.length!=v.length||u.mate!=v.mate||u.sjdb.has_value()!=v.sjdb.has_value()||(u.sjdb&&u.sjdb->value!=v.sjdb->value))return false;}
- for(std::size_t j=0;j<x.boundaries.size();++j){const auto& u=x.boundaries[j];const auto& v=y.boundaries[j];if(u.kind!=v.kind||u.motif!=v.motif||u.annotation!=v.annotation||u.strand!=v.strand||u.shift_left!=v.shift_left||u.shift_right!=v.shift_right)return false;}
- const auto& u=x.metrics;const auto& v=y.metrics;
- if(u.score!=v.score||u.matches!=v.matches||u.mismatches!=v.mismatches||u.mapped_length!=v.mapped_length||u.extension_length!=v.extension_length||u.gap_count!=v.gap_count||u.gap_bases!=v.gap_bases||u.deletion_count!=v.deletion_count||u.deletion_bases!=v.deletion_bases||u.insertion_count!=v.insertion_count||u.insertion_bases!=v.insertion_bases||u.unique_seeds!=v.unique_seeds||u.anchor_seeds!=v.anchor_seeds||u.intron_motif_counts!=v.intron_motif_counts||u.motif_strand!=v.motif_strand||u.has_splice!=v.has_splice)return false;
- }
- for(std::size_t i=0;i<a.windows.size();++i){if(a.windows[i].window.value!=b.windows[i].window.value||a.windows[i].ordered.size()!=b.windows[i].ordered.size())return false;
- for(std::size_t j=0;j<a.windows[i].ordered.size();++j)if(a.windows[i].ordered[j].value!=b.windows[i].ordered[j].value)return false;}
- return true;
-}
-}
+} // namespace krinon::star2711b::reuse_detail
