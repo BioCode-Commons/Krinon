@@ -216,6 +216,10 @@ public:
         }
         scratch.shrink(out.windows, used);
         for (auto& window : out.windows) if (window.alive) scratch.flank(window);
+        // Distribution never repaints/resizes owner bins. Borrow them only
+        // after anchoring/flanking, for these synchronous uncached visits.
+        const SeedBlockSelection selection{{std::span<const std::uint16_t>(scratch.owners[0]),
+            std::span<const std::uint16_t>(scratch.owners[1])}, scratch.config.winBinNbits, vacant};
         std::size_t range_index = 0;
         for (const auto& seed : seeds.seeds) {
             const auto distribute = [&](const SeedHitBlock& block, Orientation strand) {
@@ -234,7 +238,7 @@ public:
             } else {
                 // An anchor-capacity stop cached only a prefix. Replay the full
                 // original block stream so the distribution pass is unchanged.
-                auto status = seeds.occurrences->visitBlocks(seed.occurrences, distribute);
+                auto status = seeds.occurrences->visitSelectedBlocks(seed.occurrences, selection, distribute);
                 if (std::holds_alternative<Failure>(status)) return status;
             }
             if (out.markers.normal_early_stop) { scratch.shrink(out.windows, 0); break; }

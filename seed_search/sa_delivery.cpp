@@ -99,10 +99,17 @@ public:
     Status visitBlocks(OccurrenceHandle handle,
         const std::function<bool(const SeedHitBlock&, Orientation)>& callback) const override {
         if (index_->suffixArray().bitWidth() == 33)
-            return visitBlocksImpl<33>(handle, callback);
-        return visitBlocksImpl<0>(handle, callback);
+            return visitBlocksImpl<33, false>(handle, {}, callback);
+        return visitBlocksImpl<0, false>(handle, {}, callback);
     }
-    template<unsigned Width> Status visitBlocksImpl(OccurrenceHandle handle,
+    Status visitSelectedBlocks(OccurrenceHandle handle, const SeedBlockSelection& selection,
+        const std::function<bool(const SeedHitBlock&, Orientation)>& callback) const override {
+        if (index_->suffixArray().bitWidth() == 33)
+            return visitBlocksImpl<33, true>(handle, selection, callback);
+        return visitBlocksImpl<0, true>(handle, selection, callback);
+    }
+    template<unsigned Width, bool Selected> Status visitBlocksImpl(OccurrenceHandle handle,
+        const SeedBlockSelection selection,
         const std::function<bool(const SeedHitBlock&, Orientation)>& callback) const {
         // STAR copies PC fields before walking the SA interval. Value locals
         // stay valid across the callback without reloading source metadata.
@@ -121,6 +128,8 @@ public:
             const auto read_start = piece.direction != strand ?
                 read_length-(piece.length+piece.read_start) : piece.read_start;
             if (start < real) {
+                if constexpr (Selected)
+                    if (!selection.includes(GenomeOffset{start}, orientation)) continue;
                 const SeedHitBlock block{ReadOffset{read_start}, GenomeOffset{start},
                     piece.length, piece.fragment == 0 ? MateId::First : MateId::Second, {}};
                 if (!callback(block, orientation)) break;
@@ -128,8 +137,11 @@ public:
                 ProjectedHit hit;
                 hit.block_count = 0;
                 projectJunction(piece, start, read_start, hit);
-                for (unsigned i = 0; i < hit.block_count; ++i)
+                for (unsigned i = 0; i < hit.block_count; ++i) {
+                    if constexpr (Selected)
+                        if (!selection.includes(hit.blocks[i].genome_start, orientation)) continue;
                     if (!callback(hit.blocks[i], orientation)) return std::monostate{};
+                }
             }
         }
         return std::monostate{};
