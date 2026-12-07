@@ -132,6 +132,41 @@ WindowScoreBound windowScoreBound(const GenomeReferenceData& reference, const Ma
     // Zero-length extension is always available. If seed endpoints alone make
     // the bound too high to prune, no reference bases need to be read.
     if (update()) return result;
+    if (read.mates.size() == 1 && window.seeds.size() > 1 && counts[0] == window.seeds.size() &&
+        stop_at != std::numeric_limits<std::int64_t>::max()) {
+        const auto left_cutoff = stop_at - std::int64_t(end[0]) - bonus[0];
+        for (const auto& seed : window.seeds) {
+            if (left[0] == -std::int64_t(begin[0])) break;
+            const auto start = seed.read_start.value, genome_start = seed.genome_start.value;
+            const auto before = extensionPeakBelow<-1>(sequence, genome, start - 1, genome_start - 1,
+                std::min(start - begin[0], genome_start), std::max(left_cutoff, left[0]) + std::int64_t(start));
+            left[0] = std::max(left[0], before - std::int64_t(start));
+            // Reaching the cutoff has an exact witness; a conservative helper
+            // result stays below it and cannot displace an exact winner.
+            if (update()) return result;
+        }
+        // Every left flank has been considered. The unvisited right maximum
+        // is bounded by the mate end, not by the initial seed endpoints.
+        const auto upper = left[0] + std::int64_t(end[0]) + bonus[0];
+        if (upper < stop_at) {
+            result.maximum = result.mates[0] = upper;
+            return result;
+        }
+        // The left maximum is exact here. Apply the same cutoff invariant to
+        // the right endpoints; subtraction order avoids a large intermediate.
+        const auto right_cutoff = stop_at - bonus[0] - left[0];
+        for (const auto& seed : window.seeds) {
+            if (right[0] == std::int64_t(end[0])) break;
+            const auto finish = seed.read_start.value + seed.length;
+            const auto genome_end = seed.genome_start.value + seed.length;
+            const auto after = extensionPeakBelow<1>(sequence, genome, finish, genome_end,
+                std::min(end[0] - finish, genome.size() - genome_end),
+                std::max(right_cutoff, right[0]) - std::int64_t(finish));
+            right[0] = std::max(right[0], std::int64_t(finish) + after);
+            if (update()) return result;
+        }
+        return result;
+    }
     for (const auto& seed : window.seeds) {
         const auto mate = static_cast<unsigned>(seed.mate);
         const auto start = seed.read_start.value, finish = start + seed.length;
