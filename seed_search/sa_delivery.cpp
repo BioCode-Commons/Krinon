@@ -1,4 +1,6 @@
 #include "sa_delivery.hpp"
+#include "krinon_search.hpp"
+#include "full_unique.hpp"
 
 #include <atomic>
 #include <array>
@@ -337,6 +339,12 @@ public:
         }
         chromosome_bins_ = std::move(bins);
     }
+    const GenomeReferenceData* nativeReference() const noexcept { return reference_.get(); }
+    const SeedConfig* nativeConfig() const noexcept {
+        const auto* search = dynamic_cast<const KrinonSeedSearch*>(search_.get());
+        return search ? &search->config() : nullptr;
+    }
+    bool usesNativeByte() const noexcept { return nativeConfig() != nullptr; }
     std::string_view backendId() const noexcept override { return workspace_identity_.backend_id; }
     const SeedDeliveryContract& outputContract() const noexcept override {
         return plan_->delivery;
@@ -348,7 +356,8 @@ public:
                 SuffixSeedResources{index_, reference_, chromosome_bins_}));
     }
     Status find(const MappingRead& read, StageWorkspace& workspace,
-                SeedBatch& out) const override {
+                SeedBatch& out) const override { return findImpl(read, workspace, out, nullptr); }
+    Status findImpl(const MappingRead& read, StageWorkspace& workspace, SeedBatch& out, FullUniqueProbe* probe) const {
         auto* actual = static_cast<SuffixSeedWorkspace*>(&workspace);
         auto reclaimed = out.occurrences.reclaim(actual->resources.get());
         auto source = std::unique_ptr<SuffixSeedOccurrenceSource>(
@@ -357,8 +366,18 @@ public:
         source->reset(read);
         auto& native = source->native;
         native.splits.swap(out.splits);
-        if (auto status = search_->search(read, native); std::holds_alternative<Failure>(status))
-            return std::get<Failure>(std::move(status));
+        const auto status = probe
+            ? static_cast<const KrinonSeedSearch*>(search_.get())->searchFullUnique(read, native, *probe)
+            : search_->search(read, native);
+        if (std::holds_alternative<Failure>(status)) return std::get<Failure>(status);
+        if (probe && probe->hit) {
+            // Preserve the workspace source lease and capacities for the next read.
+            out.seeds.clear(); out.native_trace.reset(); out.markers = {};
+            out.generation = reference_->view().generation; out.delivery = plan_->delivery;
+            out.splits.swap(native.splits);
+            out.occurrences.publish(std::move(source), actual->resources.get());
+            return std::monostate{};
+        }
         out.seeds.clear();
         out.native_trace.reset();
         out.markers = {};
@@ -390,6 +409,27 @@ private:
 };
 
 } // namespace
+
+const GenomeReferenceData* nativeByteReference(const ISeedFinder& finder) noexcept {
+    const auto* f = dynamic_cast<const SuffixSeedFinder*>(&finder);
+    return f && f->usesNativeByte() ? f->nativeReference() : nullptr;
+}
+const SeedConfig* nativeByteSeedConfig(const ISeedFinder& finder) noexcept {
+    const auto* f = dynamic_cast<const SuffixSeedFinder*>(&finder);
+    return f ? f->nativeConfig() : nullptr;
+}
+bool isNativeByteSuffixSeedFinder(const ISeedFinder& finder) noexcept {
+    return nativeByteSeedConfig(finder) != nullptr;
+}
+Status findFullUnique(const ISeedFinder& finder, const MappingRead& read,
+    StageWorkspace& workspace, SeedBatch& out, FullUniqueProbe& probe) {
+    const auto* f = dynamic_cast<const SuffixSeedFinder*>(&finder);
+    if (!f || !f->usesNativeByte()) {
+        probe.hit.reset(); probe.reason = FullUniqueReason::Unsupported;
+        return finder.find(read, workspace, out);
+    }
+    return f->findImpl(read, workspace, out, &probe);
+}
 
 std::shared_ptr<const ISeedFinder> makeSuffixSeedFinder(
     std::shared_ptr<const SuffixArrayIndex> index,
