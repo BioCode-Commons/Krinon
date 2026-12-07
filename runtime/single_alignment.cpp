@@ -7,6 +7,7 @@
 #include "../stitching/single_stitch.hpp"
 #include "../pipeline/single_end/mapping_interface.hpp"
 #include "../pipeline/single_end/full_unique.hpp"
+#include "../pipeline/single_end/anchor_pair.hpp"
 #include <cstdlib>
 #include <cstdio>
 #include "../selection/star_select.hpp"
@@ -99,13 +100,14 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& options) {
         const auto selection = defaultStarSelectionConfig();
         const auto* requested = std::getenv("KRINON_SE_CANDIDATE");
         const std::string candidate_mode = requested ? requested : "legacy";
-        if (candidate_mode != "legacy" && candidate_mode != "full-unique")
-            throw std::runtime_error("KRINON_SE_CANDIDATE must be legacy or full-unique");
+        if (candidate_mode != "legacy" && candidate_mode != "full-unique" && candidate_mode != "anchor-pair")
+            throw std::runtime_error("KRINON_SE_CANDIDATE must be legacy, full-unique or anchor-pair");
         if (candidate_mode != "legacy") {
             if (!profile && options.threads <= 32)
-                mapper = checked(makeFullUniqueMapper(reference, finder, builder, stitcher,
-                    candidate_config, selection, true));
-            else std::fprintf(stderr, "full_unique requested=full-unique actual=legacy reason=profile_or_threads\n");
+                mapper = checked(candidate_mode == "anchor-pair"
+                    ? makeAnchorPairMapper(reference, finder, builder, stitcher, candidate_config, selection, true)
+                    : makeFullUniqueMapper(reference, finder, builder, stitcher, candidate_config, selection, true));
+            else std::fprintf(stderr, "candidate requested=%s actual=legacy reason=profile_or_threads\n", candidate_mode.c_str());
         }
         const auto filter = defaultStarReadFilterConfig();
         auto sam = defaultStarSamConfig();

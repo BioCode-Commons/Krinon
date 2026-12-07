@@ -1,6 +1,7 @@
 #include "sa_delivery.hpp"
 #include "krinon_search.hpp"
 #include "full_unique.hpp"
+#include "anchor_pair.hpp"
 
 #include <atomic>
 #include <array>
@@ -357,7 +358,7 @@ public:
     }
     Status find(const MappingRead& read, StageWorkspace& workspace,
                 SeedBatch& out) const override { return findImpl(read, workspace, out, nullptr); }
-    Status findImpl(const MappingRead& read, StageWorkspace& workspace, SeedBatch& out, FullUniqueProbe* probe) const {
+    Status findImpl(const MappingRead& read, StageWorkspace& workspace, SeedBatch& out, FullUniqueProbe* probe, AnchorPairProbe* pair = nullptr) const {
         auto* actual = static_cast<SuffixSeedWorkspace*>(&workspace);
         auto reclaimed = out.occurrences.reclaim(actual->resources.get());
         auto source = std::unique_ptr<SuffixSeedOccurrenceSource>(
@@ -366,11 +367,13 @@ public:
         source->reset(read);
         auto& native = source->native;
         native.splits.swap(out.splits);
-        const auto status = probe
+        const auto status = pair
+            ? static_cast<const KrinonSeedSearch*>(search_.get())->searchAnchorPair(read, native, *pair)
+            : probe
             ? static_cast<const KrinonSeedSearch*>(search_.get())->searchFullUnique(read, native, *probe)
             : search_->search(read, native);
         if (std::holds_alternative<Failure>(status)) return std::get<Failure>(status);
-        if (probe && probe->hit) {
+        if ((probe && probe->hit) || (pair && (pair->whole.hit || pair->accepted))) {
             // Preserve the workspace source lease and capacities for the next read.
             out.seeds.clear(); out.native_trace.reset(); out.markers = {};
             out.generation = reference_->view().generation; out.delivery = plan_->delivery;
@@ -429,6 +432,16 @@ Status findFullUnique(const ISeedFinder& finder, const MappingRead& read,
         return finder.find(read, workspace, out);
     }
     return f->findImpl(read, workspace, out, &probe);
+}
+
+Status findAnchorPair(const ISeedFinder& finder, const MappingRead& read,
+    StageWorkspace& workspace, SeedBatch& out, AnchorPairProbe& probe) {
+    const auto* f = dynamic_cast<const SuffixSeedFinder*>(&finder);
+    if (!f || !f->usesNativeByte()) {
+        probe.accepted = false; probe.whole.hit.reset(); probe.reason = AnchorPairReason::Unsupported;
+        return finder.find(read, workspace, out);
+    }
+    return f->findImpl(read, workspace, out, nullptr, &probe);
 }
 
 std::shared_ptr<const ISeedFinder> makeSuffixSeedFinder(
