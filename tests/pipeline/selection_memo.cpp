@@ -22,8 +22,9 @@ template<class T> T take(Result<T> result) {
     return std::get<T>(std::move(result));
 }
 
-class EmptyReference final : public IReferenceData, public IReferenceSequence {
-    ReferenceMetadata metadata{};
+class TestReference final : public IReferenceData, public IReferenceSequence {
+    ReferenceMetadata metadata{{Chromosome{ChromosomeId{0}, "chr1", GenomeOffset{0}, 1200}},
+                               GenomeOffset{1200}, "test"};
 public:
     ReferenceView view() const override { return {{1}, "test", &metadata, this, {}}; }
     Result<SequenceWindow> pin(GenomeRange) const override {
@@ -31,7 +32,7 @@ public:
     }
 };
 
-class EmptyMapper final : public ISingleCandidateMapper {
+class TestMapper final : public ISingleCandidateMapper {
 public:
     mutable unsigned calls = 0;
     struct Workspace final : StageWorkspace {
@@ -44,9 +45,28 @@ public:
     Result<std::unique_ptr<StageWorkspace>> createWorkspace(const WorkspaceBudget&) const override {
         return std::unique_ptr<StageWorkspace>(std::make_unique<Workspace>());
     }
-    Status mapSingle(const SingleMappingRead&, StageWorkspace&, CandidateSet&) const override {
+    Status mapSingle(const SingleMappingRead& read, StageWorkspace&, CandidateSet& out) const override {
         ++calls;
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (read.view().budget.legacy_Lread == 150) {
+            // Selection skips candidate 0. The cache must preserve the
+            // non-contiguous original ordering, orientation and primary.
+            out.best = CandidateId{1};
+            out.windows.push_back({WindowId{0}, {CandidateId{0}, CandidateId{2}, CandidateId{1}}});
+            for (unsigned i = 0; i < 3; ++i) {
+                AlignmentCandidate candidate{};
+                candidate.id = CandidateId{i};
+                candidate.chromosome = ChromosomeId{0};
+                candidate.orientation = candidate.original_read_orientation =
+                    i == 2 ? Orientation::Reverse : Orientation::Forward;
+                candidate.genome_start = GenomeOffset{200 * i};
+                candidate.genome_length = candidate.read_length = 150;
+                candidate.blocks = {{{0}, {200 * i}, 150, MateId::First, {}}};
+                candidate.metrics.score = i == 0 ? 80 : 148;
+                candidate.metrics.matches = candidate.metrics.mapped_length = 150;
+                out.candidates.push_back(std::move(candidate));
+            }
+        }
         return std::monostate{};
     }
 };
@@ -83,8 +103,8 @@ void checkRing() {
 
 int main() {
     checkRing();
-    const auto reference = std::make_shared<EmptyReference>();
-    const auto mapper = std::make_shared<EmptyMapper>();
+    const auto reference = std::make_shared<TestReference>();
+    const auto mapper = std::make_shared<TestMapper>();
     SingleKernelBundle bundle{mapper, makeStarAlignmentSelector(), makeStarSingleSamProjector()};
     SinglePipelineConfig config{};
     config.sam = defaultStarSamConfig();
@@ -101,8 +121,19 @@ int main() {
     if (mapper->calls != 1 || record.qname != "second" || record.quality != "4321" ||
         second.fragment.ordinal != 2 || second.statistics.unmapped_all != 1)
         throw std::runtime_error("reused read lost current SAM data or statistics");
-    run("@third", "ACGA", "ABCD", 3);
+    run("@second", "ACGA", "ABCD", 3);
     if (mapper->calls != 2) throw std::runtime_error("different read shared a result");
+    const std::string bases(150, 'A'), first(150, 'I');
+    const std::string quality = "AB" + std::string(148, 'H');
+    run("@original", bases.c_str(), first.c_str(), 4);
+    const auto hit = run("@repeat", bases.c_str(), quality.c_str(), 5);
+    const auto& records = hit.output.records;
+    if (mapper->calls != 3 || records.size() != 2 || records[0].position_1based != 401 ||
+        records[1].position_1based != 201 || !(records[0].flag & 256) || (records[1].flag & 256) ||
+        records[0].sequence != std::string(150, 'T') || records[1].sequence != bases ||
+        records[0].quality != std::string(quality.rbegin(), quality.rend()) ||
+        records[1].quality != quality || records[0].qname != "repeat" || records[1].qname != "repeat")
+        throw std::runtime_error("multi-location cached SAM did not preserve order and current quality");
     config.select.outMultimapperOrder = "Random";
     if (!std::holds_alternative<Failure>(composeMemoizedFastqPipeline(reference, bundle, config)))
         throw std::runtime_error("random order admitted");
