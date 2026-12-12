@@ -141,6 +141,7 @@ int main() {
         text.replace(2040, 10, std::string(10, 'C'));
         text.replace(2100, 20, std::string(20, 'A'));
         text.replace(2140, 20, std::string(20, 'C'));
+        text.replace(2400, 42, std::string(20, 'A') + "GG" + std::string(20, 'C'));
         auto bases = std::make_shared<std::vector<BaseCode>>(4096, BaseCode::GenomePadding);
         for (unsigned i = 0; i < text.size(); ++i) (*bases)[i] = static_cast<BaseCode>(std::string_view("ACGT").find(text[i]));
         auto storage = std::make_shared<GenomeStorage>();
@@ -321,6 +322,40 @@ int main() {
             window.id = WindowId{id}; window.alive = true; window.seeds = std::move(seeds);
             return window;
         };
+        // A two-base deletion costs six points. The two-block alignment
+        // therefore ties the longer seed alone when the other seed has length six.
+        // Two seeds take the small-window path. Duplicating the first seed
+        // exercises state merging and presents the shorter alignment first.
+        {
+            SingleStitchConfig config{common, {false, false}};
+            auto sw = checked(star_single->createWorkspace(config, scores, view, limits, {}));
+            auto kw = checked(krinon_single->createWorkspace(config, scores, view, limits, {}));
+            for (const unsigned left : {6u, 20u}) for (const bool duplicate : {false, true}) {
+                const auto right = 26 - left;
+                const auto sequence = std::string(left, 'A') + std::string(right, 'C');
+                auto input = prepareSingleFastq("@covered-tie", sequence, std::string(26, 'I'), 0);
+                auto raw = input.mapping.view();
+                raw.budget.mismatch_limit = 0;
+                const auto read = SingleMappingRead::fromPrepared(std::move(raw));
+                auto window = make_window(0, {seed(0, 2420 - left, left)});
+                if (duplicate) window.seeds.push_back(window.seeds.front());
+                window.seeds.push_back(seed(left, 2422, right));
+                const WindowBatch batch{view.generation, {window}, {}};
+                CandidateSet star, actual, oracle;
+                checked(star_single->stitchSingle(read, batch, view, config, scores, *sw, star));
+                checked(krinon_single->stitchSingle(read, batch, view, config, scores, *kw, actual));
+                checked(krinon_stitch::exhaustiveReference(read.view(), batch, view, *reference,
+                    {common, scores}, oracle));
+                if (star.candidates.size() != 2 || star.candidates[0].metrics.score != 20 ||
+                    star.candidates[1].metrics.score != 20 || star.candidates[0].blocks.size() != 1 ||
+                    star.candidates[1].blocks.size() != 2)
+                    throw std::runtime_error("expected a clipped and a gapped alignment tied at 20");
+                if (snapshot(actual) != snapshot(star) || snapshot(oracle) != snapshot(star))
+                    throw std::runtime_error("covered single-end tie differs from STAR\n" +
+                        snapshot(star) + "\n" + snapshot(actual) + "\n" + snapshot(oracle));
+                ++cases;
+            }
+        }
         auto single_read = prepareSingleFastq("@windows", text.substr(100, 60), std::string(60, 'I'), 0);
         const auto strong = make_window(0, {seed(0, 100, 60)});
         const auto weak = make_window(1, {seed(30, 2999, 1)});

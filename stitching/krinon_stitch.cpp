@@ -166,6 +166,9 @@ bool legacyBefore(const std::vector<std::uint32_t>& a, const std::vector<std::ui
     return a.size() > b.size();
 }
 
+// Set to false to use the original longest-coverage rule for both read types.
+constexpr bool single_ordered_ties = true;
+
 class WindowResults {
 public:
     using Order = bool (*)(void*, std::uint64_t, std::uint64_t);
@@ -175,8 +178,9 @@ public:
     bool before(const FinishedPath& a, const FinishedPath& b) const {
         return witness_before ? witness_before(order_context, a.witness, b.witness) : legacyBefore(a.seeds, b.seeds);
     }
-    void reset(std::size_t capacity) {
+    void reset(std::size_t capacity, bool single) {
         maximum = capacity;
+        ordered_ties = single && single_ordered_ties;
         storage.clear();
         best = std::numeric_limits<Score>::min();
     }
@@ -196,13 +200,18 @@ public:
             if (old.mate != candidate.mate) continue;
             const auto shared = overlap(candidate, old);
             if (candidate.mapped != shared) continue;
+            // STAR keeps an equally scoring subset visited after its superset.
+            // Graph arrival order can differ, so compare the original seed chains.
             if (old.score > candidate.score ||
-                (old.score == candidate.score && (old.mapped > candidate.mapped ||
+                (old.score == candidate.score && ((!ordered_ties && old.mapped > candidate.mapped) ||
                  !before(old, candidate)))) return;
         }
         std::erase_if(storage, [&](const auto& old) {
-            return old.mate == candidate.mate && old.score <= candidate.score &&
-                overlap(candidate, old) == old.mapped;
+            if (old.mate != candidate.mate || old.score > candidate.score ||
+                overlap(candidate, old) != old.mapped) return false;
+            // For identical coverage the first pass already checked the order.
+            return !ordered_ties || old.score < candidate.score || old.mapped == candidate.mapped ||
+                before(old, candidate);
         });
         storage.push_back(std::move(candidate));
     }
@@ -247,7 +256,7 @@ public:
             bool dominated = false;
             for (std::size_t j = 0; j < all.size() && !dominated; ++j) {
                 if (i == j || all[j].score < all[i].score || overlap(all[i], all[j]) != all[i].mapped) continue;
-                dominated = all[j].score > all[i].score || all[j].mapped > all[i].mapped ||
+                dominated = all[j].score > all[i].score || (!ordered_ties && all[j].mapped > all[i].mapped) ||
                     legacyBefore(all[i].seeds, all[j].seeds);
             }
             if (!dominated) storage.push_back(all[i]);
@@ -259,6 +268,7 @@ public:
 private:
     std::size_t maximum = 0;
     Score best = 0;
+    bool ordered_ties = false;
     WorkVector<FinishedPath> storage;
     void* order_context = nullptr;
     Order witness_before = nullptr;
@@ -325,7 +335,7 @@ public:
             success_begin.resize(count + 1); deferred_begin.resize(count + 1);
             previous_same_end.assign(count, absent);
         } else relations.resize(count * count);
-        results.reset(settings.common.alignTranscriptsPerWindowNmax);
+        results.reset(settings.common.alignTranscriptsPerWindowNmax, sparse_single);
         ++windows_seen;
         for (std::uint32_t i = 0; i < count; ++i) {
             initial.push_back(initialPath(engine.window, i));
@@ -559,7 +569,7 @@ public:
     }
     void solveExhaustive(TransitionEngine& engine) {
         histories.reset(); extensions.reset(); transitions.reset();
-        results.reset(settings.common.alignTranscriptsPerWindowNmax);
+        results.reset(settings.common.alignTranscriptsPerWindowNmax, engine.read.mates.size() == 1);
         std::vector<FinishedPath> all;
         std::vector<std::uint32_t> selected;
         const auto visit = [&](auto&& self, const PathState& path) -> void {
