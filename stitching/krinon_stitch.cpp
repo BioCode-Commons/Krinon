@@ -176,9 +176,11 @@ public:
         storage.freeze(count); order_context = context; witness_before = order;
     }
     bool before(const FinishedPath& a, const FinishedPath& b) const {
+        if (direct_order) return a.witness < b.witness;
         return witness_before ? witness_before(order_context, a.witness, b.witness) : legacyBefore(a.seeds, b.seeds);
     }
-    void reset(std::size_t capacity, bool single) {
+    void reset(std::size_t capacity, bool single, bool direct = false) {
+        direct_order = direct;
         maximum = capacity;
         ordered_ties = single && single_ordered_ties;
         storage.clear();
@@ -269,6 +271,7 @@ private:
     std::size_t maximum = 0;
     Score best = 0;
     bool ordered_ties = false;
+    bool direct_order = false;
     WorkVector<FinishedPath> storage;
     void* order_context = nullptr;
     Order witness_before = nullptr;
@@ -314,7 +317,46 @@ public:
     void recordSingleWindowCapacityBlock() noexcept {
         if (diagnostics) ++se_bound_capacity_blocked;
     }
+    // At most 31 nonempty subsets fit even the smallest fixed workspace.
+    // A limit of zero selects the original graph solver for every window.
+    static constexpr unsigned direct_seed_limit = 5;
+    void solveSmall(TransitionEngine& engine) {
+        histories.reset();
+        extensions.reset();
+        transitions.reset();
+        results.reset(settings.common.alignTranscriptsPerWindowNmax, true, true);
+        const auto& seeds = engine.window.seeds;
+        const auto anchor = engine.window.last_anchor;
+        FinishedPath finished;
+        std::uint64_t order = 0;
+        // Visiting children before their parent reproduces include-before-exclude
+        // order. The ordinal replaces a stored seed chain for tie breaking.
+        const auto visit = [&](auto&& self, const PathState& path) -> void {
+            const bool needs_anchor = anchor && !path.counts.anchors;
+            const auto& last = seeds[path.last_seed];
+            for (auto j = path.last_seed + 1; j < seeds.size(); ++j) {
+                if (needs_anchor && j > *anchor) break;
+                const auto relation = geometry(last, seeds[j]);
+                if (relation.covered) continue;
+                PathState joined;
+                TailDomain domain;
+                if (engine.join(path, j, relation, joined, &domain)) self(self, joined);
+            }
+            if (needs_anchor && *anchor > path.last_seed) return;
+            if (finish(path, engine, finished)) {
+                finished.witness = order++;
+                results.retain(std::move(finished), settings.common.outFilterMultimapScoreRange, mate_scores);
+            }
+        };
+        for (std::uint32_t i = 0; i < seeds.size(); ++i) {
+            visit(visit, initialPath(engine.window, i));
+            if (anchor == i) break;
+        }
+        results.complete();
+    }
     void solve(TransitionEngine& engine) {
+        if (sparse_single && !diagnostics && engine.window.seeds.size() <= direct_seed_limit)
+            return solveSmall(engine);
         using Clock = std::chrono::steady_clock;
         const auto started = diagnostics ? Clock::now() : Clock::time_point{};
         const auto& seeds = engine.window.seeds;
