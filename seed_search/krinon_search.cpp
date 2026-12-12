@@ -92,7 +92,8 @@ KrinonSeedSearch::KrinonSeedSearch(std::shared_ptr<const SuffixArrayIndex> index
     }
 }
 
-KrinonSeedSearch::Match KrinonSeedSearch::longest(std::span<const BaseCode> query) const {
+KrinonSeedSearch::Match KrinonSeedSearch::longest(std::span<const BaseCode> query,
+                                                  const Match* prefix, std::uint64_t shift) const {
     const auto& suffixes = index_->suffixArray();
 
     const auto k = extension_->config().kmer_bases;
@@ -130,6 +131,7 @@ KrinonSeedSearch::Match KrinonSeedSearch::longest(std::span<const BaseCode> quer
         known = k;
         if (query.size() == k) return {k, bucket};
         if (bucket.end - bucket.begin == 1) {
+            if (prefix) return {prefix->length - shift, bucket};
             const auto* text = genome_.get() + suffixes[bucket.begin];
             auto matched = known;
             while (matched < query.size() && text[matched] == static_cast<std::uint8_t>(query[matched]))
@@ -192,6 +194,22 @@ KrinonSeedSearch::Match KrinonSeedSearch::longest(std::span<const BaseCode> quer
             search.end = right == samples ? bucket.end :
                 bucket.begin + right * count / samples + 1;
 
+        }
+    }
+
+    // A shifted prefix match ends at exactly the same mismatch or read
+    // boundary. Search for its coordinate rather than re-reading the text.
+    // A neighbor sharing the whole match might extend it: in that case
+    // keep the original search, including its tie and truncation policy.
+    if (prefix && search.end - search.begin <= 24) {
+        const auto position = suffixes[prefix->suffixes.begin] + shift;
+        const auto length = prefix->length - shift;
+        for (auto rank = search.begin; rank < search.end; ++rank) {
+            if (suffixes[rank] != position) continue;
+            if ((rank == domain.begin || lcp_[rank] < length) &&
+                (rank + 1 == domain.end || lcp_[rank + 1] < length))
+                return {length, {rank, rank + 1}};
+            break;
         }
     }
 
@@ -415,7 +433,13 @@ Status KrinonSeedSearch::search(const MappingRead& read, SuffixSeedSearchResult&
                                     initial_ready[direction] = true;
                                 }
                                 match = initial_match[direction];
-                            } else match = longest(sequence.subspan(origin + consumed, remaining));
+                            } else {
+                                const auto& prefix = initial_match[direction];
+                                const bool inside = remember && consumed == initial &&
+                                    prefix.length >= consumed + extension_->config().kmer_bases;
+                                match = longest(sequence.subspan(origin + consumed, remaining),
+                                                inside ? &prefix : nullptr, consumed);
+                            }
                             if (match.length == 0)
                                 return Failure{ErrorKind::Index, Stage::Seed, read.fragment, 1,
                                                "zero-length seed would not advance"};

@@ -18,7 +18,8 @@ private:
                  std::uint64_t, unsigned, MateId) const;
     void preparePrefixes(Match, std::uint64_t, std::uint64_t,
                          std::span<SuffixSeedPrefix>) const;
-    Match longest(std::span<const BaseCode>) const;
+    Match longest(std::span<const BaseCode>, const Match* prefix = nullptr,
+                  std::uint64_t shift = 0) const;
     std::shared_ptr<const SuffixArrayIndex> index_;
     std::shared_ptr<const GenomeReferenceData> reference_;
     std::shared_ptr<const KrinonSearchExtension> extension_;
