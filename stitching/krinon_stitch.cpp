@@ -352,7 +352,7 @@ public:
 
     template<bool indexed>
     void solveDirect(TransitionEngine& engine, const Successors* successors) {
-        histories.reset();
+        histories.reset(false);
         extensions.reset();
         transitions.reset();
         results.reset(settings.common.alignTranscriptsPerWindowNmax, true, true);

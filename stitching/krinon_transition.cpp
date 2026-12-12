@@ -15,6 +15,11 @@ std::uint64_t hashSegment(const Segment& segment) {
 }
 
 std::uint64_t HistoryPool::append(std::uint64_t parent, const Segment& segment) {
+    // A bounded direct walk never compares histories across paths.
+    if (!intern) {
+        nodes.push_back({parent, segment, 0});
+        return nodes.size() - 1;
+    }
     auto hash = hashSegment(segment);
     mix(hash, parent);
     auto position = hash & (slots.size() - 1);

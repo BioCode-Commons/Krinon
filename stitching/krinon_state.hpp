@@ -97,7 +97,11 @@ std::uint64_t hashSegment(const Segment&);
 
 class HistoryPool {
 public:
-    void reset() { nodes.clear(); ++generation; }
+    void reset(bool merge_equal = true) {
+        nodes.clear();
+        ++generation;
+        intern = merge_equal;
+    }
     void preallocate(std::size_t capacity) {
         nodes.freeze(capacity);
         slots.resize(capacity * 2); // capacity is a power of two
@@ -108,6 +112,7 @@ public:
 private:
     struct Node { std::uint64_t parent; Segment segment; std::uint64_t hash; };
     struct Slot { std::uint64_t generation = 0, node = 0; };
+    bool intern = true;
     WorkVector<Node> nodes;
     std::vector<Slot> slots = std::vector<Slot>(256);
     std::uint64_t generation = 0;
