@@ -296,6 +296,16 @@ int main(int argc, char** argv) {
         ("krinon-alternative-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     try {
         checkDirectory();
+        SeedBlockRegions regions;
+        for (auto strand : {Orientation::Forward, Orientation::Reverse}) {
+            for (unsigned i = 0; i < 1024; i += 11) {
+                const auto start = 128 * i + 125;
+                regions.mark(start, start + 7, 16, strand);
+                for (unsigned j = 0; j <= 7; ++j)
+                    if (!regions.possible(std::uint64_t(start + j) << 16, strand))
+                        throw std::runtime_error("occupied region excluded at a bin boundary");
+            }
+        }
         GenomeReferenceService references;
         auto ready = checked(references.buildBase(ReferenceBuildRequest{
             {std::filesystem::path(argv[1])}, directory,
