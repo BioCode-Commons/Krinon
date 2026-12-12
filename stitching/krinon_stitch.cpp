@@ -860,9 +860,23 @@ Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceV
     bool prune_windows = !exhaustive && scratch.bound_applicable &&
         windows.windows.size() <= scratch.bound_window_limit;
     const bool single_bound = !exhaustive && scratch.bound_applicable && read.mates.size() == 1;
-    std::uint64_t remaining = single_bound && !prune_windows ?
-        std::count_if(windows.windows.begin(), windows.windows.end(),
-            [](const auto& window) { return window.alive && !window.seeds.empty(); }) : 0;
+    std::uint64_t remaining = 0;
+    if (single_bound && !prune_windows) {
+        // Each nonempty seed subset gives at most one result. Only the
+        // windows preceding the last live one can trigger the stop rule.
+        const auto width = config.alignTranscriptsPerWindowNmax;
+        const auto limit = config.alignTranscriptsPerReadNmax;
+        std::uint64_t space = limit > width ? limit - width : 0;
+        std::uint64_t previous = 0;
+        for (const auto& window : windows.windows) {
+            if (!window.alive || window.seeds.empty()) continue;
+            ++remaining;
+            space -= std::min(previous, space);
+            const auto n = window.seeds.size();
+            previous = n < 64 ? std::min<std::uint64_t>(width, (1ULL << n) - 1) : width;
+        }
+        prune_windows = space > 0;
+    }
     for (const auto& window : windows.windows) {
         if (!window.alive || window.seeds.empty()) continue;
         if (config.alignTranscriptsPerWindowNmax >= config.alignTranscriptsPerReadNmax ||

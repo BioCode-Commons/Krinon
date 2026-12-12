@@ -488,11 +488,17 @@ int main() {
                 ++cases;
             };
             check({dead, strong, empty, weak, dead, last}, options, scores, {2,2,1,0});
-            check({strong, weak, weak, last}, options, scores, {3,2,1,1});
-            check({weak, strong, weak, last}, options, scores, {3,2,1,1});
+            // Three single-seed windows occupy at most three slots before
+            // the last window. A limit of 6 leaves exactly three slots:
+            // equality must still prevent pruning and stop at that window.
+            check({strong, weak, weak, last}, options, scores, {2,3,2,0});
+            auto exact = options;
+            exact.alignTranscriptsPerReadNmax = 6;
+            check({strong, weak, weak, last}, exact, scores, {3,0,0,2});
+            check({weak, strong, weak, last}, options, scores, {3,3,1,0});
             auto equal_score = options;
             equal_score.outFilterMultimapScoreRange = 60 - weak_bound.maximum;
-            check({strong, weak, weak, last}, equal_score, scores, {4,2,0,1});
+            check({strong, weak, weak, last}, equal_score, scores, {4,3,0,0});
             auto capacity = options;
             capacity.alignTranscriptsPerWindowNmax = 1;
             capacity.alignTranscriptsPerReadNmax = 3;
