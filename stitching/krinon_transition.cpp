@@ -348,6 +348,17 @@ bool TransitionEngine::join(const PathState& from, std::uint32_t next,
     return true;
 }
 
+// The first 32 positions of the shorter gap must be aligned on one
+// of the two diagonals, regardless of the selected split or tail length.
+static unsigned forcedMismatches(const BaseCode* one, const BaseCode* left, const BaseCode* right) {
+    unsigned count = 0;
+    for (unsigned i = 0; i < 32; ++i) {
+        const auto x = unsigned(one[i]), a = unsigned(left[i]), b = unsigned(right[i]);
+        count += ((x | a | b) < 4) & (x != a) & (x != b);
+    }
+    return count;
+}
+
 bool TransitionEngine::sameMate(PathState& path, const WindowSeed& seed, const Geometry& relation,
                                 Segment& completed, bool& opens_block, TailDomain* domain) {
     const auto& options = settings.common;
@@ -365,6 +376,14 @@ bool TransitionEngine::sameMate(PathState& path, const WindowSeed& seed, const G
     const auto donor = [&](int offset) { return genome[genome_end + offset]; };
     const auto acceptor = [&](int offset) { return genome[acceptor_end + offset]; };
 
+    if (read_gap >= 32 && genome_gap >= 32 && read.mates.size() == 1) {
+        const auto* q = sequence.data() + read_end + 1;
+        const auto* g = genome.data() + genome_end + 1;
+        const auto errors = genome_gap >= read_gap
+            ? forcedMismatches(q, g, g + (genome_gap - read_gap))
+            : forcedMismatches(g, q, q + (read_gap - genome_gap));
+        if (errors > read.budget.mismatch_limit) return false;
+    }
     if (genome_gap == read_gap) {
         for (int offset = 1; offset <= read_gap; ++offset) {
             if (!canonical(donor(offset)) || !canonical(r(offset))) continue;
