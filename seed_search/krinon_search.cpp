@@ -2,9 +2,70 @@
 
 #include <algorithm>
 #include <cstring>
+#include <iterator>
 #include <utility>
 
 namespace krinon::star2711b {
+
+namespace {
+
+// Define KRINON_LEGACY_SEED_SEARCH to use the original traversal and probes.
+#ifdef KRINON_LEGACY_SEED_SEARCH
+constexpr bool reuseSeeds = false;
+#else
+constexpr bool reuseSeeds = true;
+#endif
+
+// A split and direction fix the entire query from any given position.
+// Each start visits strictly increasing positions. A second visit therefore
+// belongs to a later start, after finish() has recorded the first walk.
+class CompletedTails {
+public:
+    static constexpr unsigned maxLength = 256;
+private:
+    struct Tail {
+        std::uint64_t unique, multiple, covered;
+    };
+    // Bound stack use even when the read has many very short matches.
+    // Unrecorded positions simply take the usual search path.
+    Tail tails_[32];
+    std::uint8_t slots_[maxLength]{};
+    unsigned count_ = 0;
+public:
+    unsigned size() const noexcept { return count_; }
+
+    bool visit(std::uint64_t position, SuffixSeedCounters& counters,
+               std::uint64_t& completed) noexcept {
+        if (const auto slot = slots_[position]) {
+            // store() counted duplicates before removing them. The pieces
+            // and extrema already include all these matches, even if some
+            // were filtered. Only the additive counters must be repeated.
+            const auto& tail = tails_[slot - 1];
+            counters.unique_alignments += tail.unique;
+            counters.multiple_alignments += tail.multiple;
+            counters.all_alignments += tail.unique + tail.multiple;
+            completed = tail.covered;
+            return true;
+        }
+        if (count_ < std::size(tails_)) {
+            tails_[count_] = {counters.unique_alignments, counters.multiple_alignments, 0};
+            slots_[position] = static_cast<std::uint8_t>(++count_);
+        }
+        return false;
+    }
+
+    void finish(unsigned first, const SuffixSeedCounters& counters,
+                std::uint64_t completed) noexcept {
+        for (; first < count_; ++first) {
+            auto& tail = tails_[first];
+            tail.unique = counters.unique_alignments - tail.unique;
+            tail.multiple = counters.multiple_alignments - tail.multiple;
+            tail.covered = completed;
+        }
+    }
+};
+
+} // namespace
 
 KrinonSeedSearch::KrinonSeedSearch(std::shared_ptr<const SuffixArrayIndex> index,
     std::shared_ptr<const GenomeReferenceData> reference,
@@ -150,7 +211,19 @@ KrinonSeedSearch::Match KrinonSeedSearch::longest(std::span<const BaseCode> quer
             best_rank = middle;
             break;
         }
-        if (text[matched] < static_cast<std::uint8_t>(query[matched])) {
+        const bool go_right = text[matched] < static_cast<std::uint8_t>(query[matched]);
+        // If the next suffix on the query side loses this prefix, the
+        // remaining binary search must select this very rank. A strict
+        // inequality preserves ties and the truncated interval's origin.
+        // LCP counts canonical bases only and saturates at 255. A reverse
+        // capped query may cross a split, so leave that mode unchanged.
+        if (reuseSeeds && matched > known && matched <= 255 && !config_.seedSearchLmax &&
+            lcp_[middle + go_right] < matched) {
+            best_length = matched;
+            best_rank = middle;
+            break;
+        }
+        if (go_right) {
             lower = middle;
             lower_equal = matched;
         } else {
@@ -159,16 +232,22 @@ KrinonSeedSearch::Match KrinonSeedSearch::longest(std::span<const BaseCode> quer
         }
     }
     if (best_length == 0) {
-        const auto* left = genome_.get() + suffixes[lower];
-        while (lower_equal < query.size() && left[lower_equal] == static_cast<std::uint8_t>(query[lower_equal]))
-            ++lower_equal;
+        // Endpoints moved by the binary search already have an exact
+        // mismatch position. Only the original endpoints need probing.
+        if (!reuseSeeds || lower == search.begin) {
+            const auto* left = genome_.get() + suffixes[lower];
+            while (lower_equal < query.size() && left[lower_equal] == static_cast<std::uint8_t>(query[lower_equal]))
+                ++lower_equal;
+        }
         if (lower_equal == query.size()) {
             best_length = lower_equal;
             best_rank = lower;
         } else {
-            const auto* right = genome_.get() + suffixes[upper];
-            while (upper_equal < query.size() && right[upper_equal] == static_cast<std::uint8_t>(query[upper_equal]))
-                ++upper_equal;
+            if (!reuseSeeds || upper == search.end - 1) {
+                const auto* right = genome_.get() + suffixes[upper];
+                while (upper_equal < query.size() && right[upper_equal] == static_cast<std::uint8_t>(query[upper_equal]))
+                    ++upper_equal;
+            }
             best_length = std::max(lower_equal, upper_equal);
             best_rank = lower_equal == best_length ? lower : upper;
         }
@@ -289,12 +368,15 @@ Status KrinonSeedSearch::search(const MappingRead& read, SuffixSeedSearchResult&
                            "seed start step is zero"};
         const auto starts = config_.seedSearchStartLmax && spacing < size ? size / spacing + 1 : 1;
         const auto stride = size / starts;
+        const bool remember = reuseSeeds && starts > 1 && size <= CompletedTails::maxLength &&
+                              read.mates.size() == 1 && !config_.seedSearchLmax;
         bool omit_reverse_first = false;
         Match initial_match[2]{};
         bool initial_ready[2]{}, prefixes_ready[2]{};
         for (unsigned direction = 0; direction != 2; ++direction) {
             const auto origin = direction ? length - first - size : first;
             const auto sequence = std::span(read.encoded[direction ? 2 : 0]);
+            CompletedTails tails;
             std::uint64_t covered = 0;
             for (std::uint64_t start = 0; start < starts; ++start) {
                 const auto initial = start * stride;
@@ -321,7 +403,10 @@ Status KrinonSeedSearch::search(const MappingRead& read, SuffixSeedSearchResult&
                             return Failure{ErrorKind::Capacity, Stage::Seed, read.fragment, 1,
                                            "seedPerReadNmax exceeded"};
                     } else {
+                        const auto before = tails.size();
+                        std::uint64_t completed = 0;
                         while (consumed + config_.seedMapMin < size) {
+                            if (remember && tails.visit(consumed, counters, completed)) break;
                             const auto remaining = size - consumed;
                             Match match;
                             if (consumed == 0) {
@@ -340,9 +425,13 @@ Status KrinonSeedSearch::search(const MappingRead& read, SuffixSeedSearchResult&
                                                "seedPerReadNmax exceeded"};
                             if (direction == 0 && start == 0 && consumed == 0 &&
                                 first + match.length == size) omit_reverse_first = true;
-                            if (match.length == remaining) covered = remaining;
+                            if (match.length == remaining) completed = remaining;
                             consumed += match.length;
                         }
+                        // A walk stopping at seedMapMin leaves prior coverage
+                        // intact. A complete tail replaces it, even on reuse.
+                        if (completed) covered = completed;
+                        if (remember) tails.finish(before, counters, completed);
                     }
                 }
                 if (config_.seedSearchLmax) {
