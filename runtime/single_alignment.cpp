@@ -117,7 +117,13 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& options) {
         const auto sj_config = defaultStarSjOutputConfig();
         const SinglePipelineConfig pipeline_config{selection, filter, sj_config,
             sam, stitch_config, limits};
-        auto pipeline = checked(composeSinglePipeline(reference,
+        const auto* reuse = std::getenv("KRINON_SE_MEMO");
+        const bool memoize = reuse && std::string_view(reuse) == "1" && !profile &&
+            options.mapping_backends.seed == "krinon" && options.mapping_backends.window == "krinon" &&
+            options.mapping_backends.stitch == "krinon";
+        const auto compose = memoize ? composeMemoizedFastqPipeline : composeSinglePipeline;
+        if (memoize) std::fprintf(stderr, "KRINON_SE_MEMO enabled=1 payload_mib=2048\n");
+        auto pipeline = checked(compose(reference,
             SingleKernelBundle{mapper, selector, projector}, pipeline_config));
         sam.command_line_full = options.command_line;
         sam.command_line_user = sam.command_line_full;

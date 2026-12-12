@@ -41,4 +41,9 @@ public:
 Result<std::shared_ptr<const ISingleReadPipeline>> composeSinglePipeline(
     ReferenceLease, SingleKernelBundle, const SinglePipelineConfig&);
 
+// Runtime only: default deterministic raw SE FASTQ, without clipping.
+// The table belongs to one pipeline instance and one fixed reference.
+Result<std::shared_ptr<const ISingleReadPipeline>> composeMemoizedFastqPipeline(
+    ReferenceLease, SingleKernelBundle, const SinglePipelineConfig&);
+
 } // namespace krinon::star2711b

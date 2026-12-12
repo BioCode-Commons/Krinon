@@ -86,7 +86,8 @@ add_library(krinon_single_mapping STATIC pipeline/single_end/mapping_composition
 target_link_libraries(krinon_single_mapping PUBLIC krinon_seed krinon_window krinon_stitching)
 add_library(krinon_paired_mapping STATIC pipeline/paired_end/mapping_composition.cpp)
 target_link_libraries(krinon_paired_mapping PUBLIC krinon_seed krinon_window krinon_stitching)
-add_library(krinon_single_pipeline STATIC pipeline/single_end/pipeline.cpp)
+add_library(krinon_single_pipeline STATIC pipeline/single_end/pipeline.cpp
+    pipeline/single_end/resolved_codec.cpp)
 target_link_libraries(krinon_single_pipeline PUBLIC krinon_single_mapping
     krinon_selection krinon_sam krinon_sj krinon_stats)
 add_library(krinon_paired_pipeline STATIC pipeline/paired_end/pipeline.cpp)
