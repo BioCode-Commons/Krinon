@@ -550,6 +550,29 @@ int main() {
                 }
             }
         }
+        // At zero score range the second window must recover the same
+        // annotation implicitly. Omitting the +2 would prune its tie.
+        {
+            auto input = prepareSingleFastq("@annotation", text.substr(100, 20) + text.substr(180, 80),
+                                          std::string(100, 'I'), 0);
+            auto explicit_sj = make_window(0, {seed(0, 100, 20), seed(20, 180, 80)});
+            for (auto& part : explicit_sj.seeds) part.sjdb = JunctionId{0};
+            auto implicit_sj = make_window(1, {seed(0, 100, 20), seed(20, 180, 80)});
+            WindowBatch batch{view.generation, {explicit_sj, implicit_sj}, {}};
+            auto options = common;
+            options.outFilterMultimapScoreRange = 0;
+            SingleStitchConfig config{options, {false, false}};
+            auto workspace = checked(krinon_single->createWorkspace(config, score, view, limits, {}));
+            CandidateSet actual, oracle;
+            checked(krinon_stitch::exhaustiveReference(input.mapping.view(), batch, view,
+                *reference, {options, score}, oracle));
+            if (oracle.candidates.size() != 2 || oracle.candidates[0].metrics.score != 100 ||
+                oracle.candidates[1].metrics.score != 100)
+                throw std::runtime_error("expected two annotated 100-point alignments");
+            checked(krinon_single->stitchSingle(input.mapping, batch, view, config, score, *workspace, actual));
+            compareSelection(input.mapping.view(), oracle, actual, 0);
+            ++cases;
+        }
         // Include equal and one-point-below scores on either side of the
         // 64-base span penalty, as well as an implicit annotated junction.
         for (const unsigned length : {63u, 64u, 66u, 67u, 100u, 150u}) {
