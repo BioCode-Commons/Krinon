@@ -870,12 +870,15 @@ Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceV
 
 class SingleStitcher final : public ISingleStitcher {
 public:
-    explicit SingleStitcher(std::shared_ptr<const GenomeReferenceData> reference) : reference_(std::move(reference)) {}
+    explicit SingleStitcher(std::shared_ptr<const GenomeReferenceData> reference)
+        : reference_(std::move(reference)),
+          junction_filter_(std::make_shared<JunctionFilter>(reference_->junctions())) {}
     std::string_view backendId() const noexcept override { return "krinon-single-stitch-v1"; }
     Result<std::unique_ptr<StageWorkspace>> createWorkspace(const SingleStitchConfig& config, const ScoreConfig& score,
         const ReferenceView& reference, const CompatibilityLimits&, const WorkspaceBudget& budget) const override {
         Settings settings{config.common, score};
         settings.force[0] = config.force_end_extension;
+        settings.junction_filter = junction_filter_;
         try {
             auto workspace = std::make_unique<GraphWorkspace>(std::string(reference.semantic_id),
                 std::move(settings), std::string(backendId()), true);
@@ -899,6 +902,7 @@ public:
     }
 private:
     std::shared_ptr<const GenomeReferenceData> reference_;
+    std::shared_ptr<const JunctionFilter> junction_filter_;
 };
 
 class PairedStitcher final : public IPairedStitcher {

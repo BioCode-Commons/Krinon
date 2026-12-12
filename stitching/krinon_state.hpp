@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config.hpp"
+#include "junction_filter.hpp"
 #include "candidate.hpp"
 #include "../reference/genome.hpp"
 #include "../reads/model.hpp"
@@ -137,6 +138,7 @@ struct Settings {
     ScoreConfig score;
     std::array<std::array<bool, 2>, 2> force{};
     std::uint64_t mate_gap = 0, protrusion = 0;
+    std::shared_ptr<const JunctionFilter> junction_filter{};
 };
 struct Geometry {
     std::uint64_t read = 0, genome = 0, length = 0;

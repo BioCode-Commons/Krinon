@@ -433,7 +433,9 @@ bool TransitionEngine::sameMate(PathState& path, const WindowSeed& seed, const G
         }
         const auto start = genome_end + split + 1, end = acceptor_end + split;
         const auto junctions = reference.junctions();
-        const auto found = std::lower_bound(junctions.begin(), junctions.end(), std::pair{start, end},
+        const auto found = settings.junction_filter && !settings.junction_filter->mayContain(start, end)
+            ? junctions.end()
+            : std::lower_bound(junctions.begin(), junctions.end(), std::pair{start, end},
             [](const SjdbEntry& entry, const auto& coordinates) {
                 return std::pair{entry.lookup_intron.begin.value, entry.lookup_intron.end.value - 1} < coordinates;
             });

@@ -152,6 +152,19 @@ int main() {
         auto reference = std::make_shared<GenomeReferenceData>(storage, junctions, std::vector<BaseCode>{}, 16);
         const auto view = reference->view();
         const auto star_single = checked(makeStarSingleStitcher(reference));
+        {
+            std::vector<SjdbEntry> entries(513);
+            for (std::size_t i = 0; i < entries.size(); ++i) {
+                const auto first = (std::uint64_t(i) << 30) + i * 17;
+                entries[i].lookup_intron = {GenomeOffset{first}, GenomeOffset{first + i + 1}};
+            }
+            const krinon_stitch::JunctionFilter filter(entries);
+            for (const auto& entry : entries)
+                if (!filter.mayContain(entry.lookup_intron.begin.value, entry.lookup_intron.end.value - 1))
+                    throw std::runtime_error("junction filter lost an annotated intron");
+            if (krinon_stitch::JunctionFilter({}).mayContain(0, 1))
+                throw std::runtime_error("empty junction filter matched a coordinate");
+        }
         const auto krinon_single = checked(makeKrinonSingleStitcher(reference));
         const auto star_pair = checked(makeStarPairedStitcher(reference));
         const auto krinon_pair = checked(makeKrinonPairedStitcher(reference));
