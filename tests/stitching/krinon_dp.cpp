@@ -368,7 +368,7 @@ int main() {
             SingleStitchConfig config{common, {false, false}};
             auto sw = checked(star_single->createWorkspace(config, scores, view, limits, {}));
             auto kw = checked(krinon_single->createWorkspace(config, scores, view, limits, {}));
-            for (const unsigned left : {6u, 20u}) for (const unsigned copies : {1u, 2u, 5u}) {
+            for (const unsigned left : {6u, 20u}) for (const unsigned copies : {1u, 2u, 5u, 63u, 64u}) {
                 const auto right = 26 - left;
                 const auto sequence = std::string(left, 'A') + std::string(right, 'C');
                 auto input = prepareSingleFastq("@covered-tie", sequence, std::string(26, 'I'), 0);
