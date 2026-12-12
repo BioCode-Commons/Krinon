@@ -72,19 +72,42 @@ struct SeedBlockInterval {
         return strand == orientation && first <= start.value && start.value <= last;
     }
 };
+// A negative bit rules out a whole genomic region. Collisions, including
+// between opposite strands, are harmless: the owner table is authoritative.
+struct SeedBlockRegions {
+    static constexpr unsigned shift = 23;
+    std::array<std::uint64_t, 8> words{};
+
+    void mark(std::uint64_t first_bin, std::uint64_t last_bin, unsigned bin_shift,
+              Orientation orientation) noexcept {
+        const auto first = first_bin >> (shift - bin_shift);
+        const auto last = last_bin >> (shift - bin_shift);
+        for (auto region = first; region <= last && region - first < 512; ++region) {
+            const auto bit = (region & 511) ^ (std::uint64_t(orientation) << 8);
+            words[bit >> 6] |= std::uint64_t{1} << (bit & 63);
+        }
+    }
+    bool possible(std::uint64_t start, Orientation orientation) const noexcept {
+        const auto bit = ((start >> shift) & 511) ^ (std::uint64_t(orientation) << 8);
+        return (words[bit >> 6] >> (bit & 63)) & 1;
+    }
+};
 // Borrowed coordinate labels, immutable for the entire synchronous visit.
 // Invalid or unavailable selection metadata conservatively delivers the block.
 struct SeedBlockSelection {
     std::array<std::span<const std::uint16_t>, 2> labels{};
     unsigned bin_shift = 0;
     std::uint16_t excluded_label = UINT16_MAX;
+    const SeedBlockRegions* regions = nullptr;
     bool includes(GenomeOffset start, Orientation orientation) const noexcept {
         const auto strand = static_cast<unsigned>(orientation);
         if (strand >= labels.size() || bin_shift >= 64) return true;
         const auto bins = labels[strand];
         if (bins.empty()) return true;
         const auto bin = start.value >> bin_shift;
-        return bin >= bins.size() || bins[bin] != excluded_label;
+        if (bin >= bins.size()) return true;
+        if (regions && !regions->possible(start.value, orientation)) return false;
+        return bins[bin] != excluded_label;
     }
 };
 struct SeedHit {

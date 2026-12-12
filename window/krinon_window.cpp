@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <limits>
+#include <optional>
 
 namespace krinon::star2711b {
 namespace {
@@ -258,8 +259,17 @@ public:
         }
         // Distribution never repaints/resizes owner bins. Borrow them only
         // after anchoring/flanking, for these synchronous uncached visits.
-        const SeedBlockSelection selection{{std::span<const std::uint16_t>(scratch.owners[0]),
+        SeedBlockSelection selection{{std::span<const std::uint16_t>(scratch.owners[0]),
             std::span<const std::uint16_t>(scratch.owners[1])}, scratch.config.winBinNbits, vacant};
+        std::optional<SeedBlockRegions> regions;
+        if (single_end && !use_interval && selection.bin_shift <= SeedBlockRegions::shift &&
+            scratch.cached_ranges.size() < seeds.seeds.size()) {
+            regions.emplace();
+            for (const auto& window : out.windows) if (window.alive)
+                regions->mark(window.first_bin.value, window.last_bin_inclusive.value,
+                              selection.bin_shift, window.orientation);
+            selection.regions = &*regions;
+        }
         std::size_t range_index = 0;
         for (const auto& seed : seeds.seeds) {
             const auto distribute = [&](const SeedHitBlock& block, Orientation strand) {
