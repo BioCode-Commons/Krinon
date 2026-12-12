@@ -63,6 +63,15 @@ struct SeedHitBlock {
     MateId mate;
     std::optional<JunctionId> junction;
 };
+// A single oriented interval of accepted block starts, inclusive. The default
+// interval accepts no blocks, but a fallible source must still report errors.
+struct SeedBlockInterval {
+    std::uint64_t first = 1, last = 0;
+    Orientation orientation = Orientation::Forward;
+    bool includes(GenomeOffset start, Orientation strand) const noexcept {
+        return strand == orientation && first <= start.value && start.value <= last;
+    }
+};
 // Borrowed coordinate labels, immutable for the entire synchronous visit.
 // Invalid or unavailable selection metadata conservatively delivers the block.
 struct SeedBlockSelection {
@@ -146,6 +155,12 @@ public:
         const std::function<bool(const SeedHitBlock&, Orientation)>& callback) const {
         return visitBlocks(handle, [&selection, &callback](const SeedHitBlock& block, Orientation orientation) {
             return !selection.includes(block.genome_start, orientation) || callback(block, orientation);
+        });
+    }
+    virtual Status visitIntervalBlocks(OccurrenceHandle handle, const SeedBlockInterval& interval,
+        const std::function<bool(const SeedHitBlock&, Orientation)>& callback) const {
+        return visitBlocks(handle, [&interval, &callback](const SeedHitBlock& block, Orientation strand) {
+            return !interval.includes(block.genome_start, strand) || callback(block, strand);
         });
     }
     // Anchor pass needs only oriented genomic starts. A junction contributes

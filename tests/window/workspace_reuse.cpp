@@ -95,13 +95,14 @@ void checkKrinonOverlap(const IWindowBuilder& builder, const IWindowBuilder& bas
     }
 }
 }
-int main() {
+static int verify(unsigned mate_count) {
     try {
         auto reference = std::make_shared<Reference>();
         auto builder = checked(makeStarWindowBuilder(reference));
         auto alternative = checked(makeKrinonWindowBuilder(reference));
         auto source = std::make_shared<Source>();
         MappingRead read{};
+        read.mates.resize(mate_count);
         read.budget.legacy_Lread = 100;
         SeedBatch seeds{};
         seeds.generation = {1}; seeds.delivery = source->id.delivery; seeds.occurrences = source;
@@ -227,4 +228,10 @@ int main() {
 
         return 0;
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
+}
+
+int main() {
+    // Repeat the same capacity, error and reuse cases with the single-window
+    // interval and the original owner table, against STAR in both cases.
+    return verify(1) || verify(2);
 }

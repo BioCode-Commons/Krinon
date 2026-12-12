@@ -41,6 +41,28 @@ public:
             bins[bin] = id;
         }
     }
+    // Until a second window is created, one interval fully describes all
+    // occupied bins. Materialize the owner map only when a new one is needed.
+    bool firstWindowAnchor(std::uint64_t position, Orientation orientation,
+                           std::vector<AlignmentWindow>& windows, std::size_t& used) {
+        const auto bin = position >> config.winBinNbits;
+        if (!used) return createWindow(bin, orientation, windows, used, false);
+        auto& window = windows.front();
+        const auto first = window.first_bin.value, last = window.last_bin_inclusive.value;
+        if (orientation == window.orientation) {
+            if (first <= bin && bin <= last) return true;
+            const auto gap = bin < first ? first - bin : bin - last;
+            if (gap <= config.winAnchorDistNbins && chromosome[bin].value == window.chromosome.value) {
+                window.first_bin = BinId{std::min(bin, first)};
+                window.last_bin_inclusive = BinId{std::max(bin, last)};
+                return true;
+            }
+        }
+        const auto strand = static_cast<unsigned>(window.orientation);
+        if (!createWindow(bin, orientation, windows, used, true)) return false;
+        paint(strand, first, last + 1, 0);
+        return true;
+    }
     bool anchor(std::uint64_t position, Orientation orientation,
                 std::vector<AlignmentWindow>& windows, std::size_t& used) {
         const auto bin = position >> config.winBinNbits;
@@ -78,6 +100,10 @@ public:
             if (left != vacant && right != vacant) windows[right].alive = false;
             return true;
         }
+        return createWindow(bin, orientation, windows, used, true);
+    }
+    bool createWindow(std::uint64_t bin, Orientation orientation,
+                      std::vector<AlignmentWindow>& windows, std::size_t& used, bool mark) {
         // The last configured slot is an algorithmic stop, not an emitted window.
         if (used + 1 >= config.alignWindowsPerReadNmax) return false;
         if (used == windows.size()) {
@@ -87,32 +113,34 @@ public:
         auto& window = windows[used];
         window.seeds.clear();
         window.id = WindowId{used};
-        window.chromosome = chr;
+        window.chromosome = chromosome[bin];
         window.orientation = orientation;
         window.first_bin = window.last_bin_inclusive = BinId{bin};
         window.alive = true;
         window.minimum_recordable_length = 0;
         window.last_anchor.reset();
-        paint(strand, bin, bin + 1, used++);
+        if (mark) paint(static_cast<unsigned>(orientation), bin, bin + 1, used);
+        ++used;
         return true;
     }
-    void flank(AlignmentWindow& window) {
+    void flank(AlignmentWindow& window, bool mark) {
         const auto strand = static_cast<unsigned>(window.orientation);
         auto first = window.first_bin.value, last = window.last_bin_inclusive.value;
         unsigned distance = 0;
         while (first && distance < config.winFlankNbins &&
                chromosome[first - 1].value == window.chromosome.value) { --first; ++distance; }
-        paint(strand, first, window.first_bin.value, window.id.value);
+        if (mark) paint(strand, first, window.first_bin.value, window.id.value);
         distance = 0;
         while (last + 1 < config.winBinN && distance < config.winFlankNbins &&
                chromosome[last + 1].value == window.chromosome.value) { ++last; ++distance; }
-        paint(strand, window.last_bin_inclusive.value + 1, last + 1, window.id.value);
+        if (mark) paint(strand, window.last_bin_inclusive.value + 1, last + 1, window.id.value);
         window.first_bin = BinId{first};
         window.last_bin_inclusive = BinId{last};
     }
     bool distribute(const SeedHitBlock& block, Orientation orientation, const Seed& seed,
-                    std::uint64_t read_length, std::vector<AlignmentWindow>& windows) {
-        const auto id = owners[static_cast<unsigned>(orientation)][block.genome_start.value >> config.winBinNbits];
+                    std::uint64_t read_length, std::vector<AlignmentWindow>& windows, bool single_window) {
+        const auto id = single_window ? 0 :
+            owners[static_cast<unsigned>(orientation)][block.genome_start.value >> config.winBinNbits];
         if (id == vacant) return true;
         auto& window = windows[id];
         const bool anchor = seed.multiplicity.value <= config.winAnchorMultimapNmax;
@@ -199,6 +227,8 @@ public:
         out.markers = seeds.markers;
         if (seeds.markers.normal_early_stop) { scratch.shrink(out.windows, 0); return std::monostate{}; }
         std::size_t used = 0;
+        constexpr bool use_single_intervals = true; // false keeps the owner table for all windows
+        const bool single_end = use_single_intervals && read.mates.size() == 1;
         scratch.cached_blocks.clear();
         scratch.cached_ranges.clear();
         for (const auto& seed : seeds.seeds) {
@@ -208,14 +238,24 @@ public:
             auto status = seeds.occurrences->visitBlocks(seed.occurrences,
                 [&](const SeedHitBlock& block, Orientation strand) {
                     scratch.cached_blocks.push_back({block, strand});
-                    complete = scratch.anchor(block.genome_start.value, strand, out.windows, used);
+                    complete = single_end && used < 2
+                        ? scratch.firstWindowAnchor(block.genome_start.value, strand, out.windows, used)
+                        : scratch.anchor(block.genome_start.value, strand, out.windows, used);
                     return complete;
                 });
             if (std::holds_alternative<Failure>(status)) return status;
             scratch.cached_ranges.push_back({first, scratch.cached_blocks.size(), complete});
         }
         scratch.shrink(out.windows, used);
-        for (auto& window : out.windows) if (window.alive) scratch.flank(window);
+        const bool use_interval = single_end && used < 2;
+        for (auto& window : out.windows) if (window.alive) scratch.flank(window, !use_interval);
+        SeedBlockInterval interval;
+        if (use_interval && used) {
+            const auto& window = out.windows.front();
+            const auto bits = scratch.config.winBinNbits;
+            interval = {window.first_bin.value << bits,
+                        ((window.last_bin_inclusive.value + 1) << bits) - 1, window.orientation};
+        }
         // Distribution never repaints/resizes owner bins. Borrow them only
         // after anchoring/flanking, for these synchronous uncached visits.
         const SeedBlockSelection selection{{std::span<const std::uint16_t>(scratch.owners[0]),
@@ -223,7 +263,10 @@ public:
         std::size_t range_index = 0;
         for (const auto& seed : seeds.seeds) {
             const auto distribute = [&](const SeedHitBlock& block, Orientation strand) {
-                const auto keep = scratch.distribute(block, strand, seed, read.budget.legacy_Lread, out.windows);
+                // A complete anchor range is inside the sole window by construction.
+                // Uncached visits filter each projected start before this callback.
+                const auto keep = scratch.distribute(block, strand, seed, read.budget.legacy_Lread,
+                                                     out.windows, use_interval);
                 if (!keep) { out.markers.legacy_map_marker = 999905; out.markers.normal_early_stop = true; }
                 return keep;
             };
@@ -238,7 +281,9 @@ public:
             } else {
                 // An anchor-capacity stop cached only a prefix. Replay the full
                 // original block stream so the distribution pass is unchanged.
-                auto status = seeds.occurrences->visitSelectedBlocks(seed.occurrences, selection, distribute);
+                auto status = use_interval
+                    ? seeds.occurrences->visitIntervalBlocks(seed.occurrences, interval, distribute)
+                    : seeds.occurrences->visitSelectedBlocks(seed.occurrences, selection, distribute);
                 if (std::holds_alternative<Failure>(status)) return status;
             }
             if (out.markers.normal_early_stop) { scratch.shrink(out.windows, 0); break; }

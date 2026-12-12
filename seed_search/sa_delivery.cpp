@@ -2,6 +2,7 @@
 #include "native_capability.hpp"
 #include "krinon_search.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <array>
 #include <limits>
@@ -109,6 +110,60 @@ public:
         if (index_->suffixArray().bitWidth() == 33)
             return visitBlocksImpl<33, true>(handle, selection, callback);
         return visitBlocksImpl<0, true>(handle, selection, callback);
+    }
+    Status visitIntervalBlocks(OccurrenceHandle handle, const SeedBlockInterval& interval,
+        const std::function<bool(const SeedHitBlock&, Orientation)>& callback) const override {
+        // Native SA traversal cannot report a source error. With no window
+        // there is no reason to read even the first rank of a repetitive seed.
+        if (interval.first > interval.last) return std::monostate{};
+        const auto& sa = index_->suffixArray();
+        const auto piece = native.pieces[handle.set.value];
+        const auto real = reference_->storage().forward.size();
+        if (piece.length > real)
+            return ISeedOccurrenceSource::visitIntervalBlocks(handle, interval, callback);
+        if (handle.set.value + 1 < native.pieces.size())
+            sa.prefetchRank(native.pieces[handle.set.value + 1].sa_begin);
+        if (sa.bitWidth() == 33)
+            return visitIntervalImpl<33>(piece, interval, real, callback);
+        return visitIntervalImpl<0>(piece, interval, real, callback);
+    }
+    template<unsigned Width> Status visitIntervalImpl(const SuffixSeedPiece& piece,
+        SeedBlockInterval interval, std::uint64_t real,
+        const std::function<bool(const SeedHitBlock&, Orientation)>& callback) const {
+        // Invert locatePosition once for the requested strand. Genomic SA
+        // positions p project to p or (2*real + 20 - length) - p. Intersect
+        // the inverse interval with its physical strand before scanning.
+        const auto strand = static_cast<unsigned>(interval.orientation) ^ piece.direction ^ revert_strand_;
+        const auto real_end = 2 * real + 20;
+        const auto origin = real_end - piece.length;
+        const auto last = std::min(interval.last, real - 1);
+        const auto first_position = strand ? std::max(real, origin - last) : interval.first;
+        const auto last_position = strand ? origin - interval.first : last;
+        const auto count = interval.first <= last && first_position <= last_position
+            ? last_position - first_position + 1 : 0;
+        const auto read_start = piece.direction != strand
+            ? read_length_ - (piece.length + piece.read_start) : piece.read_start;
+        SeedHitBlock block{ReadOffset{read_start}, {}, piece.length,
+                           piece.fragment == 0 ? MateId::First : MateId::Second, {}};
+        auto reader = index_->suffixArray().reader<Width>(piece.sa_begin);
+        for (auto rank = piece.sa_begin; rank <= piece.sa_end; ++rank) {
+            const auto position = reader.next();
+            if (position - first_position < count) {
+                block.genome_start = GenomeOffset{strand ? origin - position : position};
+                if (!callback(block, interval.orientation)) break;
+            } else if (position >= real_end) {
+                // Synthetic positions can contribute either or both sides.
+                const auto [start, synthetic_strand] = locatePosition(piece, position);
+                if (synthetic_strand != strand) continue;
+                ProjectedHit hit;
+                hit.block_count = 0;
+                projectJunction(piece, start, read_start, hit);
+                for (unsigned i = 0; i < hit.block_count; ++i)
+                    if (interval.includes(hit.blocks[i].genome_start, interval.orientation) &&
+                        !callback(hit.blocks[i], interval.orientation)) return std::monostate{};
+            }
+        }
+        return std::monostate{};
     }
     template<unsigned Width, bool Selected> Status visitBlocksImpl(OccurrenceHandle handle,
         const SeedBlockSelection selection,
