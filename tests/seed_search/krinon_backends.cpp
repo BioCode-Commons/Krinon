@@ -214,7 +214,7 @@ void checkLcpLimit(const std::filesystem::path& directory) {
     const SeedConfig config{0, 0, 1.0, 10000, 1000, 1, 1, 10, 0};
     KrinonSeedSearch search(index, reference, extension, config);
     StarSeedSearch baseline(index, reference, config);
-    for (const auto length : {2u, 4u, 29u, 30u, 31u, 32u, 254u}) {
+    for (const auto length : {2u, 4u, 29u, 30u, 31u, 32u, 254u, 255u, 256u, 257u}) {
         for (const bool mismatch : {false, true}) {
             auto query = std::string(length, 'A');
             if (mismatch) query += 'C';

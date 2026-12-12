@@ -92,6 +92,21 @@ KrinonSeedSearch::KrinonSeedSearch(std::shared_ptr<const SuffixArrayIndex> index
     }
 }
 
+// The on-disk common-prefix length saturates at 255. A saturated
+// entry proves the first 255 bases only. Continue until the requested
+// length or the first mismatch/separator, just as the index builder does.
+inline bool KrinonSeedSearch::sharesPrefix(std::uint64_t rank, std::uint64_t length) const noexcept {
+    const auto common = lcp_[rank];
+    if (common >= length) return true;
+    if (common != 255) return false;
+    const auto& suffixes = index_->suffixArray();
+    const auto* left = genome_.get() + suffixes[rank - 1];
+    const auto* right = genome_.get() + suffixes[rank];
+    for (std::uint64_t i = 255; i < length; ++i)
+        if (left[i] >= 4 || left[i] != right[i]) return false;
+    return true;
+}
+
 KrinonSeedSearch::Match KrinonSeedSearch::longest(std::span<const BaseCode> query) const {
     const auto& suffixes = index_->suffixArray();
 
@@ -255,15 +270,14 @@ KrinonSeedSearch::Match KrinonSeedSearch::longest(std::span<const BaseCode> quer
     if (best_length == 0) return {};
     if (known && best_length == known) return {best_length, domain};
     auto begin = best_rank, end = best_rank + 1;
-    // Seeds are shorter than 255 bases; compare adjacent LCP entries directly.
     // Once over the limit, the interval is only a count lower bound.
     // store() filters it before occurrence delivery.
-    while (begin > domain.begin && lcp_[begin] >= best_length) {
+    while (begin > domain.begin && sharesPrefix(begin, best_length)) {
         --begin;
         if (end - begin > config_.seedMultimapNmax)
             return {best_length, {begin, end}};
     }
-    while (end < domain.end && lcp_[end] >= best_length) {
+    while (end < domain.end && sharesPrefix(end, best_length)) {
         ++end;
         if (end - begin > config_.seedMultimapNmax)
             return {best_length, {begin, end}};
@@ -283,12 +297,12 @@ void KrinonSeedSearch::preparePrefixes(Match match, std::uint64_t length,
         // Shorter prefixes contain this interval. Once over the limit,
         // all remaining prefixes are also filtered without further expansion.
         if (end - begin <= config_.seedMultimapNmax) {
-            while (begin && lcp_[begin] >= requested) {
+            while (begin && sharesPrefix(begin, requested)) {
                 --begin;
                 if (end - begin > config_.seedMultimapNmax) break;
             }
             if (end - begin <= config_.seedMultimapNmax) {
-                while (end < index_->suffixArray().size() && lcp_[end] >= requested) {
+                while (end < index_->suffixArray().size() && sharesPrefix(end, requested)) {
                     ++end;
                     if (end - begin > config_.seedMultimapNmax) break;
                 }

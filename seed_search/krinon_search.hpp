@@ -19,6 +19,7 @@ private:
     void preparePrefixes(Match, std::uint64_t, std::uint64_t,
                          std::span<SuffixSeedPrefix>) const;
     Match longest(std::span<const BaseCode>) const;
+    bool sharesPrefix(std::uint64_t rank, std::uint64_t length) const noexcept;
     std::shared_ptr<const SuffixArrayIndex> index_;
     std::shared_ptr<const GenomeReferenceData> reference_;
     std::shared_ptr<const KrinonSearchExtension> extension_;
