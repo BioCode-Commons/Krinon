@@ -335,10 +335,35 @@ int main() {
             window.id = WindowId{id}; window.alive = true; window.seeds = std::move(seeds);
             return window;
         };
+        // 6, 7 and 8 collinear pieces have 63, 127 and 255 possible chains.
+        // Compare both sides of the direct enumeration limit with an oracle.
+        for (const unsigned pieces : {6u, 7u, 8u}) {
+            auto input = prepareSingleFastq("@chains", text.substr(400, 60), std::string(60, 'I'), 0);
+            SingleStitchConfig config{common, {false, false}};
+            auto kw = checked(krinon_single->createWorkspace(config, scores, view, limits, {}));
+            auto window = make_window(0, {});
+            for (unsigned i = 0; i < pieces; ++i)
+                window.seeds.push_back(seed(7 * i, 400 + 7 * i, 6));
+            for (bool anchored : {false, true}) {
+                if (anchored) {
+                    for (auto& part : window.seeds) part.anchor = false;
+                    window.last_anchor = 3;
+                    window.seeds[3].anchor = true;
+                }
+                const WindowBatch batch{view.generation, {window}, {}};
+                CandidateSet actual, oracle;
+                checked(krinon_single->stitchSingle(input.mapping, batch, view, config, scores, *kw, actual));
+                checked(krinon_stitch::exhaustiveReference(input.mapping.view(), batch, view, *reference,
+                    {common, scores}, oracle));
+                if (snapshot(actual) != snapshot(oracle))
+                    throw std::runtime_error("collinear chain enumeration disagrees with exhaustive search");
+                ++cases;
+            }
+        }
         // A two-base deletion costs six points. The two-block alignment
         // therefore ties the longer seed alone when the other seed has length six.
-        // Two and three seeds exercise direct enumeration. Five duplicate
-        // left seeds plus the right seed exercise the graph and state merging.
+        // Five duplicate left seeds plus the right seed exercise the
+        // successor masks. The diagnostic mode forces the graph solver.
         {
             SingleStitchConfig config{common, {false, false}};
             auto sw = checked(star_single->createWorkspace(config, scores, view, limits, {}));

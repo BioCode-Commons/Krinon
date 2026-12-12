@@ -2,6 +2,7 @@
 #include "krinon_state.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <numeric>
 #include <chrono>
@@ -266,6 +267,7 @@ public:
         complete();
     }
     const FinishedPath& operator[](std::size_t position) const { return storage[position]; }
+    std::size_t capacity() const { return storage.capacity(); }
     std::size_t size() const { return storage.size(); }
 private:
     std::size_t maximum = 0;
@@ -317,10 +319,39 @@ public:
     void recordSingleWindowCapacityBlock() noexcept {
         if (diagnostics) ++se_bound_capacity_blocked;
     }
-    // At most 31 nonempty subsets fit even the smallest fixed workspace.
-    // A limit of zero selects the original graph solver for every window.
+    // Count increasing chains of right endpoints in reverse topological
+    // order. Ignoring sequence and anchor constraints gives an upper bound.
+    // Stop before the count can grow beyond the result pool or the work limit.
+    struct Successors {
+        std::uint64_t mask[64];
+        bool build(const AlignmentWindow& window, std::size_t limit) {
+            const auto& seeds = window.seeds;
+            if (seeds.size() > std::size(mask)) return false;
+            std::uint64_t read_end[64], genome_end[64];
+            unsigned paths[64], total = 0;
+            for (auto i = seeds.size(); i-- > 0;) {
+                const auto r = read_end[i] = seeds[i].read_start.value + seeds[i].length;
+                const auto g = genome_end[i] = seeds[i].genome_start.value + seeds[i].length;
+                std::uint64_t bits = 0;
+                unsigned count = 1;
+                for (auto j = i + 1; j < seeds.size(); ++j) {
+                    const auto eligible = (r < read_end[j]) & (g < genome_end[j]);
+                    bits |= std::uint64_t(eligible) << j;
+                    count += eligible ? paths[j] : 0;
+                }
+                total += count;
+                if (total > limit) return false;
+                mask[i] = bits;
+                paths[i] = count;
+            }
+            return true;
+        }
+    };
     static constexpr unsigned direct_seed_limit = 5;
-    void solveSmall(TransitionEngine& engine) {
+    static constexpr unsigned direct_path_limit = 128;
+
+    template<bool indexed>
+    void solveDirect(TransitionEngine& engine, const Successors* successors) {
         histories.reset();
         extensions.reset();
         transitions.reset();
@@ -334,13 +365,24 @@ public:
         const auto visit = [&](auto&& self, const PathState& path) -> void {
             const bool needs_anchor = anchor && !path.counts.anchors;
             const auto& last = seeds[path.last_seed];
-            for (auto j = path.last_seed + 1; j < seeds.size(); ++j) {
-                if (needs_anchor && j > *anchor) break;
+            const auto follow = [&](std::uint32_t j) {
                 const auto relation = geometry(last, seeds[j]);
-                if (relation.covered) continue;
+                if constexpr (!indexed) if (relation.covered) return;
                 PathState joined;
                 TailDomain domain;
                 if (engine.join(path, j, relation, joined, &domain)) self(self, joined);
+            };
+            if constexpr (indexed) {
+                for (auto bits = successors->mask[path.last_seed]; bits; bits &= bits - 1) {
+                    const auto j = static_cast<std::uint32_t>(std::countr_zero(bits));
+                    if (needs_anchor && j > *anchor) break;
+                    follow(j);
+                }
+            } else {
+                for (auto j = path.last_seed + 1; j < seeds.size(); ++j) {
+                    if (needs_anchor && j > *anchor) break;
+                    follow(j);
+                }
             }
             if (needs_anchor && *anchor > path.last_seed) return;
             if (finish(path, engine, finished)) {
@@ -355,8 +397,14 @@ public:
         results.complete();
     }
     void solve(TransitionEngine& engine) {
-        if (sparse_single && !diagnostics && engine.window.seeds.size() <= direct_seed_limit)
-            return solveSmall(engine);
+        if (sparse_single && !diagnostics) {
+            // At most 31 nonempty subsets fit even the smallest fixed workspace.
+            if (engine.window.seeds.size() <= direct_seed_limit)
+                return solveDirect<false>(engine, nullptr);
+            Successors successors;
+            if (successors.build(engine.window, std::min<std::size_t>(direct_path_limit, results.capacity())))
+                return solveDirect<true>(engine, &successors);
+        }
         using Clock = std::chrono::steady_clock;
         const auto started = diagnostics ? Clock::now() : Clock::time_point{};
         const auto& seeds = engine.window.seeds;
