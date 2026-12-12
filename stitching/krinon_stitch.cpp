@@ -959,6 +959,7 @@ public:
         const ReferenceView& reference, const CompatibilityLimits&, const WorkspaceBudget& budget) const override {
         Settings settings{config.common, score};
         settings.force[0] = config.force_end_extension;
+        settings.join_collinear_seeds = config.join_collinear_seeds;
         settings.junction_filter = junction_filter_;
         try {
             auto workspace = std::make_unique<GraphWorkspace>(std::string(reference.semantic_id),

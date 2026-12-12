@@ -682,6 +682,24 @@ int main() {
             checked(krinon_single->stitchSingle(input.mapping, windows, view, config, score, *workspace, graph));
             checked(exhaustiveReference(input.mapping.view(), windows, view, *reference, settings, oracle));
             if (snapshot(graph) != snapshot(oracle)) throw std::runtime_error("revived edge changed the exact result");
+
+            // With the STAR short-read rule the first two seeds may each
+            // extend independently but cannot create a longer tail by joining.
+            settings.join_collinear_seeds = false;
+            if (engine.join(initialPath(window,0), 1, geometry(window.seeds[0],window.seeds[1]), merged))
+                throw std::runtime_error("STAR mode directly connected collinear seeds");
+            config.join_collinear_seeds = false;
+            auto compatible = checked(krinon_single->createWorkspace(config, score, view, limits, {}));
+            auto original = checked(star_single->createWorkspace(config, score, view, limits, {}));
+            for (unsigned start : {12u, 15u, 17u}) {
+                auto example = make_window(0, {seed(0,1610,15), seed(start,1610+start,20-start), seed(20,1700,20)});
+                const WindowBatch batch{view.generation,{example},{}};
+                CandidateSet expected, actual;
+                checked(star_single->stitchSingle(input.mapping, batch, view, config, score, *original, expected));
+                checked(krinon_single->stitchSingle(input.mapping, batch, view, config, score, *compatible, actual));
+                if (snapshot(actual) != snapshot(expected))
+                    throw std::runtime_error("collinear seed handling differs from STAR");
+            }
             ++cases;
         }
         // A dense collinear graph has millions of seed subsets but many

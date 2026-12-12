@@ -284,6 +284,9 @@ bool TransitionEngine::join(const PathState& from, std::uint32_t next,
                             const Geometry& relation, PathState& to, TailDomain* domain) {
     if (domain) *domain = {};
     if (from.blocks == block_capacity || relation.covered) return false;
+    // A zero diagonal shift creates no junction. STAR's short-read search
+    // leaves this connection to extension, even for touching seeds.
+    if (!settings.join_collinear_seeds && relation.read_gap == relation.genome_gap) return false;
     const auto& seed = window.seeds[next];
     to = from;
     const auto junction = seed.sjdb.encoded();

@@ -144,6 +144,7 @@ struct Settings {
     std::array<std::array<bool, 2>, 2> force{};
     std::uint64_t mate_gap = 0, protrusion = 0;
     std::shared_ptr<const JunctionFilter> junction_filter{};
+    bool join_collinear_seeds = true;
 };
 struct Geometry {
     std::uint64_t read = 0, genome = 0, length = 0;

@@ -25,7 +25,8 @@ StitchCommonConfig defaultStarStitchCommonConfig() {
 }
 
 SingleStitchConfig defaultStarSingleStitchConfig() {
-    return SingleStitchConfig{defaultStarStitchCommonConfig(), {false, false}};
+    return SingleStitchConfig{defaultStarStitchCommonConfig(), {false, false},
+                              /*join_collinear_seeds=*/false};
 }
 
 PairedStitchConfig defaultStarPairedStitchConfig() {
