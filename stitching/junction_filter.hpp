@@ -15,17 +15,30 @@ namespace krinon::star2711b::krinon_stitch {
 class JunctionFilter {
 public:
     explicit JunctionFilter(std::span<const SjdbEntry> entries)
-        : words_(std::bit_ceil((entries.size() + 7) / 8)) {
+        : words_(std::bit_ceil((entries.size() + 7) / 8)), starts_(words_.size()) {
         for (const auto& entry : entries) {
             const auto [index, bits] = key(entry.lookup_intron.begin.value,
                                            entry.lookup_intron.end.value - 1);
             words_[index] |= bits;
+            const auto group = entry.lookup_intron.begin.value >> 8;
+            starts_[(group >> 6) & (starts_.size() - 1)] |= 1ULL << (group & 63);
         }
     }
 
     bool mayContain(std::uint64_t start, std::uint64_t end) const noexcept {
         const auto [index, bits] = key(start, end);
         return (words_[index] & bits) == bits;
+    }
+
+    // A read of at most 256 bases spans at most two 256-base groups.
+    // Multiple groups may share a bit, so only a negative test is final.
+    bool possibleStart(std::uint64_t read, std::uint64_t genome, std::uint64_t length) const noexcept {
+        if (genome < read || length > 256) return true;
+        const auto first = genome - read;
+        const auto occupied = [&](std::uint64_t group) {
+            return (starts_[(group >> 6) & (starts_.size() - 1)] >> (group & 63)) & 1;
+        };
+        return occupied(first >> 8) | occupied((first + length) >> 8);
     }
 
 private:
@@ -36,7 +49,7 @@ private:
                 (1ULL << (hash >> 58)) | (1ULL << ((hash >> 52) & 63))};
     }
 
-    std::vector<std::uint64_t> words_;
+    std::vector<std::uint64_t> words_, starts_;
 };
 
 } // namespace krinon::star2711b::krinon_stitch

@@ -162,6 +162,13 @@ int main() {
             for (const auto& entry : entries)
                 if (!filter.mayContain(entry.lookup_intron.begin.value, entry.lookup_intron.end.value - 1))
                     throw std::runtime_error("junction filter lost an annotated intron");
+            for (const auto& entry : entries) {
+                const auto start = entry.lookup_intron.begin.value;
+                for (unsigned offset = 0; offset <= 150; ++offset) {
+                    if (start >= offset && !filter.possibleStart(7, start - offset + 7, 150))
+                        throw std::runtime_error("junction start group excluded a valid split");
+                }
+            }
             if (krinon_stitch::JunctionFilter({}).mayContain(0, 1))
                 throw std::runtime_error("empty junction filter matched a coordinate");
         }
@@ -539,6 +546,32 @@ int main() {
                     checked(krinon_stitch::exhaustiveReference(single_read.mapping.view(), batch, view,
                         *reference, {config, scores}, oracle));
                     compareSelection(single_read.mapping.view(), oracle, actual, config.outFilterMultimapScoreRange);
+                    ++cases;
+                }
+            }
+        }
+        // Include equal and one-point-below scores on either side of the
+        // 64-base span penalty, as well as an implicit annotated junction.
+        for (const unsigned length : {63u, 64u, 66u, 67u, 100u, 150u}) {
+            const auto query = text.substr(100, 20) + text.substr(180, length - 20);
+            auto input = prepareSingleFastq("@span", query, std::string(length, 'I'), 0);
+            auto joined = make_window(1, {seed(0, 100, 20), seed(20, 180, length - 20)});
+            auto singleton = make_window(0, {seed(0, 400, length)});
+            auto distant = make_window(2, {seed(0, 2100, 15), seed(length - 16, 2230, 16)});
+            for (const auto range : {0, 1, 2}) {
+                auto options = common;
+                options.outFilterMultimapScoreRange = range;
+                SingleStitchConfig config{options, {false, false}};
+                auto workspace = checked(krinon_single->createWorkspace(config, score, view, limits, {}));
+                WindowBatch batch{view.generation, {singleton, joined, distant}, {}};
+                for (unsigned order = 0; order < 2; ++order) {
+                    CandidateSet actual, oracle;
+                    checked(krinon_single->stitchSingle(input.mapping, batch, view, config, score,
+                        *workspace, actual));
+                    checked(krinon_stitch::exhaustiveReference(input.mapping.view(), batch, view,
+                        *reference, {options, score}, oracle));
+                    compareSelection(input.mapping.view(), oracle, actual, range);
+                    std::swap(batch.windows[0], batch.windows[1]);
                     ++cases;
                 }
             }

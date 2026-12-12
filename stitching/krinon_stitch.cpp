@@ -899,9 +899,28 @@ Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceV
         if (prune_windows && out.best) {
             const auto threshold = std::int64_t(out.candidates[out.best->value].metrics.score) -
                 std::max(0, config.outFilterMultimapScoreRange);
-            const auto bound = windowScoreBound(reference, read, window, scratch.positive_sj_bonus, threshold);
-            const bool skip = bound.maximum < threshold && bound.mates[0] <= scratch.mate_scores[0] &&
-                bound.mates[1] <= scratch.mate_scores[1];
+            auto reward = scratch.positive_sj_bonus;
+            auto required = threshold;
+            if (single_bound) {
+                const auto& pieces = window.seeds;
+                const auto& filter = scratch.settings.junction_filter;
+                // Every annotated transfer starts on the preceding seed's
+                // diagonal or directly links pieces of a synthetic junction.
+                if (reward && filter && pieces.size() > 1 &&
+                    std::none_of(pieces.begin(), pieces.end() - 1, [&](const WindowSeed& seed) {
+                        return seed.sjdb.encoded() != absent || filter->possibleStart(
+                            seed.read_start.value, seed.genome_start.value, read.budget.legacy_Lread);
+                    })) reward = 0;
+                const auto bonus = std::int64_t(reward) *
+                    std::int64_t(std::min<std::size_t>(pieces.size(), block_capacity) - 1);
+                // Apart from SJ rewards, score cannot exceed genomic span.
+                // A span of at least 64 costs at least two points at -0.25.
+                if (scratch.settings.score.scoreGenomicLengthLog2scale == -0.25 &&
+                    threshold >= bonus + 64) required += 2;
+            }
+            const auto bound = windowScoreBound(reference, read, window, reward, required);
+            const bool skip = bound.maximum < required && (single_bound ||
+                (bound.mates[0] <= scratch.mate_scores[0] && bound.mates[1] <= scratch.mate_scores[1]));
             if (single_bound) scratch.recordSingleWindowBound(skip);
             if (skip) continue;
         }
