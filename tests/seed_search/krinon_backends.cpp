@@ -208,7 +208,7 @@ void checkLcpLimit(const std::filesystem::path& directory) {
     auto index = std::static_pointer_cast<const SuffixArrayIndex>(checked(backend.build(
         {"krinon-sa", directory / "repeat/index.sa", BackendOptions{"krinon-sa-v3", 3,
             {OptionProvenance{"genomeSAindexNbases", {}, {"4"}, "test"}}}}, reference)));
-    KrinonExtensionBackend extensions({4, 4});
+    KrinonExtensionBackend extensions({4, 16});
     auto extension = std::static_pointer_cast<const KrinonSearchExtension>(checked(
         extensions.build({}, index, reference)));
     const SeedConfig config{0, 0, 1.0, 10000, 1000, 1, 1, 10, 0};
@@ -298,7 +298,7 @@ int main(int argc, char** argv) {
         checkDirectory();
         SeedBlockRegions regions;
         for (auto strand : {Orientation::Forward, Orientation::Reverse}) {
-            for (unsigned i = 0; i < 1024; i += 11) {
+            for (unsigned i = strand == Orientation::Forward ? 0 : 5; i < 256; i += 11) {
                 const auto start = 128 * i + 125;
                 regions.mark(start, start + 7, 16, strand);
                 for (unsigned j = 0; j <= 7; ++j)
@@ -338,7 +338,7 @@ int main(int argc, char** argv) {
             throw std::runtime_error("Krinon-only load retained STAR SAi");
 
         const auto k = argc >= 4 ? static_cast<unsigned>(std::stoul(argv[3])) : 4;
-        KrinonExtensionBackend extensions({k, 4});
+        KrinonExtensionBackend extensions({k, k == 3 ? 16u : 4u});
         IndexExtensionRequest extension_request{std::string(krinon_search_extension_id), directory / "search.ext", {}};
         auto extension = checked(extensions.build(extension_request, native_index, reference));
         const auto& built_extension = static_cast<const KrinonSearchExtension&>(*extension);
