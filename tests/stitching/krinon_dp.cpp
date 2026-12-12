@@ -337,13 +337,13 @@ int main() {
         };
         // A two-base deletion costs six points. The two-block alignment
         // therefore ties the longer seed alone when the other seed has length six.
-        // Two seeds take the small-window path. Duplicating the first seed
-        // exercises state merging and presents the shorter alignment first.
+        // Two and three seeds exercise direct enumeration. Five duplicate
+        // left seeds plus the right seed exercise the graph and state merging.
         {
             SingleStitchConfig config{common, {false, false}};
             auto sw = checked(star_single->createWorkspace(config, scores, view, limits, {}));
             auto kw = checked(krinon_single->createWorkspace(config, scores, view, limits, {}));
-            for (const unsigned left : {6u, 20u}) for (const bool duplicate : {false, true}) {
+            for (const unsigned left : {6u, 20u}) for (const unsigned copies : {1u, 2u, 5u}) {
                 const auto right = 26 - left;
                 const auto sequence = std::string(left, 'A') + std::string(right, 'C');
                 auto input = prepareSingleFastq("@covered-tie", sequence, std::string(26, 'I'), 0);
@@ -351,7 +351,7 @@ int main() {
                 raw.budget.mismatch_limit = 0;
                 const auto read = SingleMappingRead::fromPrepared(std::move(raw));
                 auto window = make_window(0, {seed(0, 2420 - left, left)});
-                if (duplicate) window.seeds.push_back(window.seeds.front());
+                window.seeds.resize(copies, window.seeds.front());
                 window.seeds.push_back(seed(left, 2422, right));
                 const WindowBatch batch{view.generation, {window}, {}};
                 CandidateSet star, actual, oracle;
