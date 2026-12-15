@@ -1,6 +1,7 @@
 #include "krinon_state.hpp"
 
 #include <algorithm>
+#include <bit>
 
 namespace krinon::star2711b::krinon_stitch {
 namespace {
@@ -46,6 +47,74 @@ std::int64_t extensionPeakBelow(std::span<const BaseCode> read, std::span<const 
 }
 
 } // namespace
+
+
+// For an alignment starting at i and ending at j, even a perfect interior
+// cannot earn more than end[j]-start[i] base points. Include the best
+// independent extensions on both ends and overestimate every junction.
+// Requiring *both* ends to be reachable distinguishes many repeats that
+// otherwise get credit for opposite ends of two incompatible chains.
+std::uint64_t viableSeeds(const GenomeReferenceData& reference, const MappingRead& read,
+    const AlignmentWindow& window, Score reward, std::int64_t required, SeedLinks& links) {
+    const auto& seeds = window.seeds;
+    const auto n = seeds.size();
+    const auto length = read.budget.legacy_Lread;
+    const auto reverse = static_cast<unsigned>(window.orientation) ^ read.revert_strand;
+    const auto& bases = read.encoded[reverse ? 2 : 0];
+    const auto genome = reference.starGenome();
+
+    std::uint64_t r[64], g[64], after[64];
+    std::int64_t left[64], right[64], end_only[64];
+    const auto floor = required - std::int64_t(reward) * std::int64_t(std::min<std::size_t>(n, block_capacity) - 1);
+    for (std::size_t i = 0; i < n; ++i) {
+        const auto& s = seeds[i];
+        const auto a = s.read_start.value, b = s.genome_start.value;
+        r[i] = a + s.length;
+        g[i] = b + s.length;
+        // Stop scanning when the remaining bases cannot meet even the
+        // optimistic end requirement. A partial scan returns an upper bound.
+        left[i] = extensionPeakBelow<-1>(bases, genome, a - 1, b - 1, std::min(a, b),
+            floor - std::int64_t(length - a)) - std::int64_t(a);
+        right[i] = extensionPeakBelow<1>(bases, genome, r[i], g[i],
+            std::min(length - r[i], genome.size() - g[i]), floor - std::int64_t(r[i])) + std::int64_t(r[i]);
+    }
+    // When less reference than query is consumed, the difference is
+    // an insertion. With the short-read scoring it loses one base point
+    // and costs two penalty points per inserted base plus two to open.
+    const auto gain = [&](std::size_t i, std::size_t j) -> std::int64_t {
+        const auto dr = r[j] - r[i], dg = g[j] - g[i];
+        return dg < dr ? -2 - 3 * std::int64_t(dr - dg) : reward;
+    };
+    std::uint64_t starts = 0, finishes = 0;
+    for (std::size_t i = n; i-- > 0;) {
+        std::uint64_t mask = 0;
+        end_only[i] = right[i];
+        for (auto j = i + 1; j < n; ++j) {
+            if (r[j] <= r[i] || g[j] <= g[i] || g[j] - g[i] == r[j] - r[i]) continue;
+            mask |= std::uint64_t{1} << j;
+            right[i] = std::max(right[i], right[j] + gain(i, j));
+        }
+        if (left[i] + right[i] >= required) starts |= std::uint64_t{1} << i;
+        after[i] = mask;
+    }
+    std::uint64_t keep = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        links.next[i] = 0;
+        if (left[i] + right[i] < required) continue;
+        keep |= std::uint64_t{1} << i;
+        if (left[i] + end_only[i] >= required) finishes |= std::uint64_t{1} << i;
+        for (auto bits = after[i]; bits; bits &= bits - 1) {
+            const auto j = std::countr_zero(bits);
+            const auto prefix = left[i] + gain(i, j);
+            if (prefix + right[j] < required) continue;
+            links.next[i] |= std::uint64_t{1} << j;
+            left[j] = std::max(left[j], prefix);
+        }
+    }
+    links.starts = starts;
+    links.finishes = finishes;
+    return keep;
+}
 
 bool scoreBoundApplicable(const ScoreConfig& score) {
     return score.scoreGap <= 0 && score.scoreGapNoncan <= 0 && score.scoreGapGCAG <= 0 &&

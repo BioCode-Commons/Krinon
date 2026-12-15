@@ -26,12 +26,29 @@ public:
             while (current + 1 < entries.size() && coordinate >= entries[current + 1].start.value) ++current;
             chromosome[bin] = entries[current].id;
         }
+#ifndef KRINON_LATE_WINDOW_FLANKS
+        if (config.winAnchorDistNbins == 9 && config.winFlankNbins == 4 && config.winBinN <= vacant) {
+            sides.resize(config.winBinN);
+            for (std::size_t i = 0; i < chromosome.size(); ++i) {
+                auto lo = i, hi = i;
+                while (lo && i - lo < 5 && chromosome[lo - 1].value == chromosome[i].value) --lo;
+                while (hi + 1 < chromosome.size() && hi - i < 5 &&
+                       chromosome[hi + 1].value == chromosome[i].value) ++hi;
+                sides[i] = {std::uint16_t(lo), std::uint16_t(hi),
+                            std::uint16_t(lo + (i - lo == 5)), std::uint16_t(hi - (hi - i == 5))};
+            }
+        }
+#endif
     }
     const WorkspaceIdentity& identity() const noexcept override { return identity_; }
     void reset() noexcept override {
         for (unsigned strand = 0; strand < 2; ++strand) {
             for (const auto bin : changed[strand]) owners[strand][bin] = vacant;
             changed[strand].clear();
+            auto* data = owners[strand].data();
+            for (const auto [first, end] : marked[strand])
+                std::fill(data + first, data + end, vacant);
+            marked[strand].clear();
         }
     }
     void paint(unsigned strand, std::uint64_t first, std::uint64_t end, std::uint16_t id) {
@@ -42,10 +59,61 @@ public:
             bins[bin] = id;
         }
     }
+
+    struct Side {
+        std::uint16_t probe_left, probe_right, first, last;
+    };
+    struct Range { std::uint16_t first, end; };
+    std::vector<Side> sides;
+    std::array<std::vector<Range>, 2> marked;
+
+    // With distance 9, two distinct windows have at least 10 bins between
+    // their outermost anchors. Their 4-bin flanks are therefore disjoint.
+    // Keep the cores in windows, but record both core and flanks in owners.
+    void cover(unsigned strand, std::uint16_t first, std::uint16_t last, std::uint16_t id) {
+        auto* data = owners[strand].data();
+        marked[strand].push_back({first, std::uint16_t(last + 1)});
+        std::fill(data + first, data + last + 1, id);
+    }
+    bool nearby(std::uint64_t position, Orientation orientation,
+                std::vector<AlignmentWindow>& windows, std::size_t& used) {
+        const auto bin = position >> config.winBinNbits;
+        const auto strand = static_cast<unsigned>(orientation);
+        const auto* map = owners[strand].data();
+        const auto center = map[bin];
+        if (center != vacant && windows[center].first_bin.value <= bin &&
+            bin <= windows[center].last_bin_inclusive.value) return true;
+        // A probe five bins to the left finds any anchor one to nine
+        // bins to the left. Clamp at chromosome boundaries. A clamped
+        // probe can also see the opposite flank, so check the core.
+        const auto& side = sides[bin];
+        auto left = map[side.probe_left], right = map[side.probe_right];
+        if (left != vacant && windows[left].first_bin.value > bin) left = vacant;
+        if (right != vacant && windows[right].last_bin_inclusive.value < bin) right = vacant;
+        if (left == vacant && right == vacant) {
+            if (!createWindow(bin, orientation, windows, used, false)) return false;
+            cover(strand, side.first, side.last, used - 1);
+        } else if (left == vacant) {
+            windows[right].first_bin = BinId{bin};
+            cover(strand, side.first, side.last, right);
+        } else {
+            auto last = side.last;
+            if (right != vacant) {
+                auto& merged = windows[right];
+                merged.alive = false;
+                windows[left].last_bin_inclusive = merged.last_bin_inclusive;
+                last = sides[merged.last_bin_inclusive.value].last;
+            } else {
+                windows[left].last_bin_inclusive = BinId{bin};
+            }
+            cover(strand, side.first, last, left);
+        }
+        return true;
+    }
     // Until a second window is created, one interval fully describes all
     // occupied bins. Materialize the owner map only when a new one is needed.
     bool firstWindowAnchor(std::uint64_t position, Orientation orientation,
-                           std::vector<AlignmentWindow>& windows, std::size_t& used) {
+                           std::vector<AlignmentWindow>& windows, std::size_t& used, bool early) {
         const auto bin = position >> config.winBinNbits;
         if (!used) return createWindow(bin, orientation, windows, used, false);
         auto& window = windows.front();
@@ -60,8 +128,11 @@ public:
             }
         }
         const auto strand = static_cast<unsigned>(window.orientation);
-        if (!createWindow(bin, orientation, windows, used, true)) return false;
-        paint(strand, first, last + 1, 0);
+        if (!createWindow(bin, orientation, windows, used, !early)) return false;
+        if (early) {
+            cover(strand, sides[first].first, sides[last].last, 0);
+            cover(static_cast<unsigned>(orientation), sides[bin].first, sides[bin].last, 1);
+        } else paint(strand, first, last + 1, 0);
         return true;
     }
     bool anchor(std::uint64_t position, Orientation orientation,
@@ -230,6 +301,7 @@ public:
         std::size_t used = 0;
         constexpr bool use_single_intervals = true; // false keeps the owner table for all windows
         const bool single_end = use_single_intervals && read.mates.size() == 1;
+        const bool early = single_end && !scratch.sides.empty();
         scratch.cached_blocks.clear();
         scratch.cached_ranges.clear();
         for (const auto& seed : seeds.seeds) {
@@ -240,7 +312,8 @@ public:
                 [&](const SeedHitBlock& block, Orientation strand) {
                     scratch.cached_blocks.push_back({block, strand});
                     complete = single_end && used < 2
-                        ? scratch.firstWindowAnchor(block.genome_start.value, strand, out.windows, used)
+                        ? scratch.firstWindowAnchor(block.genome_start.value, strand, out.windows, used, early)
+                        : early ? scratch.nearby(block.genome_start.value, strand, out.windows, used)
                         : scratch.anchor(block.genome_start.value, strand, out.windows, used);
                     return complete;
                 });
@@ -249,7 +322,12 @@ public:
         }
         scratch.shrink(out.windows, used);
         const bool use_interval = single_end && used < 2;
-        for (auto& window : out.windows) if (window.alive) scratch.flank(window, !use_interval);
+        for (auto& window : out.windows) if (window.alive) {
+            if (early) {
+                window.first_bin = BinId{scratch.sides[window.first_bin.value].first};
+                window.last_bin_inclusive = BinId{scratch.sides[window.last_bin_inclusive.value].last};
+            } else scratch.flank(window, !use_interval);
+        }
         SeedBlockInterval interval;
         if (use_interval && used) {
             const auto& window = out.windows.front();

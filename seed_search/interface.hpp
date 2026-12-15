@@ -20,6 +20,13 @@ public:
     // Reference and SeedSearchPlan were frozen at bind(); they cannot change per call.
     // Caller supplies this finder's workspace and a prepared MappingRead.
     virtual Status find(const MappingRead&, StageWorkspace&, SeedBatch& out) const = 0;
+    // Only for a mapper using the default single-end window/selection rules.
+    // A finder may omit seeds proved redundant before window construction.
+    // find() still returns the complete stream for all other consumers.
+    virtual Status findForSingleWindows(const MappingRead& read, StageWorkspace& workspace,
+                                        SeedBatch& out) const {
+        return find(read, workspace, out);
+    }
 };
 class ISeedAlgorithmFactory {
 public:

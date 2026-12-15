@@ -196,6 +196,68 @@ void checkUpgrade(KrinonExtensionBackend& backend, const IndexExtensionRequest& 
         throw std::runtime_error("offline upgrade did not persist v3");
     }
 }
+void checkUniqueEnds(const std::filesystem::path& directory) {
+    std::mt19937_64 rng(4871);
+    const auto random = [&](unsigned length) {
+        std::string result;
+        for (unsigned i = 0; i < length; ++i) result += "ACGT"[rng() & 3];
+        return result;
+    };
+    const auto clean = random(151), left = random(151), right = random(151), border = random(255);
+    const auto fasta = directory / "ends.fa";
+    // With L=151 the shortest queried piece has 40 bases. Repeat just
+    // that end without introducing another full-length occurrence.
+    {
+        std::ofstream f(fasta);
+        f << ">unique\n" << clean << "\n>left\n" << left << "\n>right\n" << right
+          << "\n>prefix\n" << left.substr(0, 40) << "\n>suffix\n" << right.substr(111)
+          << "\n>border\n" << border << '\n';
+    }
+    GenomeReferenceService references;
+    auto built = checked(references.buildBase(ReferenceBuildRequest{{fasta}, directory / "ends",
+        BackendOptions{"krinon-reference-v1", 1,
+            {OptionProvenance{"genomeChrBinNbits", {}, {"8"}, "test"}}}}));
+    auto reference = std::static_pointer_cast<const GenomeReferenceData>(built.lease);
+    SuffixArrayIndexBackend backend;
+    auto index = std::static_pointer_cast<const SuffixArrayIndex>(checked(backend.build(
+        {"krinon-sa", directory / "ends/index.sa", BackendOptions{"krinon-sa-v3", 3,
+            {OptionProvenance{"genomeSAindexNbases", {}, {"4"}, "test"}}}}, reference)));
+    KrinonExtensionBackend extensions({4, 16});
+    auto extension = std::static_pointer_cast<const KrinonSearchExtension>(checked(
+        extensions.build({}, index, reference)));
+    KrinonSeedSearch search(index, reference, extension,
+        SeedConfig{50, 0, 1.0, 10000, 1000, 12, 5, 10, 0});
+    const auto check = [&](std::string query, bool simple) {
+        auto read = prepareSingleFastq("@ends", query, std::string(query.size(), 'I'), 0);
+        SuffixSeedSearchResult all, reduced;
+        checked(search.search(read.mapping.view(), all));
+        checked(search.searchImpl(read.mapping.view(), reduced, true));
+        if (all.pieces.size() < 2 || all.pieces.front().length != query.size() ||
+            all.pieces.front().multiplicity != 1)
+            throw std::runtime_error("expected a unique whole hit and shorter seeds");
+        const bool unique = std::all_of(all.pieces.begin(), all.pieces.end(),
+            [](const auto& p) { return p.multiplicity == 1; });
+        if (unique != simple) throw std::runtime_error("wrong end-piece multiplicity");
+#ifndef KRINON_LEGACY_SEED_SEARCH
+        if (simple && reduced.pieces.size() != 1)
+            throw std::runtime_error("unique ends did not take the shortcut");
+#endif
+        if (simple && reduced.pieces.size() == 1) {
+            if (reduced.pieces.front().sa_begin != all.pieces.front().sa_begin ||
+                reduced.pieces.front().length != query.size() || reduced.map_marker)
+                throw std::runtime_error("missing original whole hit");
+        } else if (snapshot(reduced) != snapshot(all))
+            throw std::runtime_error("a repeated end must keep all seed occurrences");
+    };
+    for (auto query : {clean, left, right, border}) {
+        const bool simple = query == clean || query == border;
+        check(query, simple);
+        std::reverse(query.begin(), query.end());
+        for (auto& base : query) base = base == 'A' ? 'T' : base == 'C' ? 'G' : base == 'G' ? 'C' : 'A';
+        check(query, simple);
+    }
+}
+
 void checkLcpLimit(const std::filesystem::path& directory) {
     const auto fasta = directory / "repeat.fa";
     { std::ofstream out(fasta); out << ">repeat\n" << std::string(10030, 'A') << '\n'; }
@@ -546,6 +608,7 @@ int main(int argc, char** argv) {
             }
         }
         checkLcpLimit(directory);
+        checkUniqueEnds(directory);
         std::filesystem::remove_all(directory);
         std::cout << tested << (seeds_only ? " seed queries agree; " : " seed/window queries agree; ") << skipped << " queries rejected by baseline; extension round trip passed\n";
         return 0;

@@ -411,6 +411,15 @@ public:
     }
     Status find(const MappingRead& read, StageWorkspace& workspace,
                 SeedBatch& out) const override {
+        return collect(read, workspace, out, nullptr);
+    }
+    Status findForSingleWindows(const MappingRead& read, StageWorkspace& workspace,
+                                SeedBatch& out) const override {
+        return collect(read, workspace, out, window_search_);
+    }
+private:
+    Status collect(const MappingRead& read, StageWorkspace& workspace, SeedBatch& out,
+                   const KrinonSeedSearch* window_search) const {
         auto* actual = static_cast<SuffixSeedWorkspace*>(&workspace);
         auto reclaimed = out.occurrences.reclaim(actual->resources.get());
         auto source = std::unique_ptr<SuffixSeedOccurrenceSource>(
@@ -419,7 +428,9 @@ public:
         source->reset(read);
         auto& native = source->native;
         native.splits.swap(out.splits);
-        if (auto status = search_->search(read, native); std::holds_alternative<Failure>(status))
+        const auto status = window_search ? window_search->searchImpl(read, native, true)
+                                          : search_->search(read, native);
+        if (std::holds_alternative<Failure>(status))
             return std::get<Failure>(std::move(status));
         out.seeds.clear();
         out.native_trace.reset();
@@ -447,6 +458,7 @@ private:
     std::shared_ptr<const GenomeReferenceData> reference_;
     std::shared_ptr<const SeedSearchPlan> plan_;
     std::unique_ptr<const ISuffixSeedSearch> search_;
+    const KrinonSeedSearch* window_search_ = dynamic_cast<const KrinonSeedSearch*>(search_.get());
     WorkspaceIdentity workspace_identity_;
     std::shared_ptr<const std::vector<std::uint32_t>> chromosome_bins_;
 };

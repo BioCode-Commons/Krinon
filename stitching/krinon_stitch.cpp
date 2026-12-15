@@ -15,8 +15,9 @@ namespace krinon::star2711b {
 namespace krinon_stitch {
 namespace {
 
-struct FinishedPath {
-    std::array<Segment, block_capacity> segments;
+template<std::size_t capacity>
+struct FinalPath {
+    std::array<Segment, capacity> segments;
     Counts counts;
     unsigned blocks = 0;
     Score score = 0;
@@ -29,17 +30,23 @@ struct FinishedPath {
     std::uint64_t witness = absent;
 };
 
-bool finish(const PathState& path, TransitionEngine& engine, FinishedPath& result) {
+using FinishedPath = FinalPath<block_capacity>;
+
+bool checkBlocks(FinishedPath&, const TransitionEngine&);
+
+template<std::size_t capacity>
+bool finish(const PathState& path, TransitionEngine& engine, FinalPath<capacity>& result) {
     const auto& config = engine.settings.common;
     const auto length = engine.read.budget.legacy_Lread;
     if (path.read_end == 0) return false;
-    result = FinishedPath{};
-    result.blocks = path.blocks;
+    result = FinalPath<capacity>{};
+    result.blocks = capacity == 1 ? 1 : path.blocks;
     result.counts = path.counts;
     result.score = path.score;
-    engine.histories.unpack(path, result.segments);
+    if constexpr (capacity == 1) result.segments[0] = path.last;
+    else engine.histories.unpack(path, result.segments);
     auto& first = result.segments[0];
-    auto& last = result.segments[path.blocks - 1];
+    auto& last = result.segments[result.blocks - 1];
     auto read_end = path.read_end, genome_end = path.genome_end;
     const auto orientation = static_cast<unsigned>(engine.window.orientation);
     const auto original = orientation ^ engine.read.revert_strand;
@@ -48,9 +55,12 @@ bool finish(const PathState& path, TransitionEngine& engine, FinishedPath& resul
         if (left ? first.read == 0 : read_end >= length) continue;
         const auto mate = left ? first.mate : last.mate;
         const auto forced = engine.settings.force[mate][left ? orientation != mate : orientation == mate];
-        const auto extension = engine.extend({left ? first.read - 1 : read_end + 1,
+        const ExtensionKey key{left ? first.read - 1 : read_end + 1,
             left ? first.genome - 1 : genome_end + 1, left ? first.read : length - read_end - 1,
-            read_end - first.read + 1, result.counts.mismatches, left ? -1 : 1, forced});
+            read_end - first.read + 1, result.counts.mismatches, left ? -1 : 1, forced};
+        // A single seed has only one path. The two ends have opposite steps,
+        // so neither lookup can reuse an extension from this window.
+        const auto extension = capacity == 1 ? engine.extendUncached(key) : engine.extend(key);
         if (!extension.performed) continue;
         result.counts.matches += extension.matches;
         result.counts.mismatches += extension.mismatches;
@@ -70,6 +80,23 @@ bool finish(const PathState& path, TransitionEngine& engine, FinishedPath& resul
         (last.genome + length - last.read > chromosome.start.value + chromosome.length ||
          first.genome < chromosome.start.value + first.read)) return false;
     result.genome_length = genome_end + 1 - first.genome;
+    if constexpr (capacity == 1) {
+        result.mapped = first.length;
+        result.mate = first.mate;
+    } else if (!checkBlocks(result, engine)) return false;
+    const auto scale = engine.settings.score.scoreGenomicLengthLog2scale;
+    if (scale != 0) {
+        result.score += int(std::ceil(std::log2(double(last.genome + last.length - first.genome)) * scale - 0.5));
+        result.score = std::max(0, result.score);
+    }
+    return true;
+}
+
+bool checkBlocks(FinishedPath& result, const TransitionEngine& engine) {
+    const auto& config = engine.settings.common;
+    const auto length = engine.read.budget.legacy_Lread;
+    const auto& first = result.segments[0];
+    const auto& last = result.segments[result.blocks - 1];
     for (unsigned i = 0; i < result.blocks; ++i) result.mapped += result.segments[i].length;
     for (unsigned i = 0; i + 1 < result.blocks; ++i) {
         const auto& current = result.segments[i];
@@ -132,11 +159,6 @@ bool finish(const PathState& path, TransitionEngine& engine, FinishedPath& resul
                 ++b;
             }
         }
-    }
-    const auto scale = engine.settings.score.scoreGenomicLengthLog2scale;
-    if (scale != 0) {
-        result.score += int(std::ceil(std::log2(double(last.genome + last.length - first.genome)) * scale - 0.5));
-        result.score = std::max(0, result.score);
     }
     return true;
 }
@@ -311,6 +333,7 @@ public:
     }
     const WorkspaceIdentity& identity() const noexcept override { return identity_; }
     void reset() noexcept override {}
+    bool tracing() const { return diagnostics; }
     void recordSingleWindowBound(bool skipped) noexcept {
         if (!diagnostics) return;
         ++se_bound_evaluated;
@@ -324,6 +347,22 @@ public:
     // Stop before the count can grow beyond the result pool or the work limit.
     struct Successors {
         std::uint64_t mask[64];
+        std::uint64_t starts = ~std::uint64_t{0}, finishes = ~std::uint64_t{0};
+        bool filtered(const SeedLinks& links, std::size_t n, std::size_t limit) {
+            starts = links.starts;
+            finishes = links.finishes;
+            unsigned paths[64], total = 0;
+            for (auto i = n; i-- > 0;) {
+                unsigned count = 1;
+                mask[i] = links.next[i];
+                for (auto bits = mask[i]; bits; bits &= bits - 1)
+                    count += paths[std::countr_zero(bits)];
+                total += count;
+                if (total > limit) return false;
+                paths[i] = count;
+            }
+            return true;
+        }
         bool build(const AlignmentWindow& window, std::size_t limit) {
             const auto& seeds = window.seeds;
             if (seeds.size() > std::size(mask)) return false;
@@ -347,6 +386,7 @@ public:
             return true;
         }
     };
+    static constexpr bool extend_single_seed = true; // false keeps the original direct walk
     static constexpr unsigned direct_seed_limit = 5;
     static constexpr unsigned direct_path_limit = 128;
 
@@ -385,24 +425,36 @@ public:
                 }
             }
             if (needs_anchor && *anchor > path.last_seed) return;
+            if constexpr (indexed) if (!((successors->finishes >> path.last_seed) & 1)) return;
             if (finish(path, engine, finished)) {
                 finished.witness = order++;
                 results.retain(std::move(finished), settings.common.outFilterMultimapScoreRange, mate_scores);
             }
         };
         for (std::uint32_t i = 0; i < seeds.size(); ++i) {
+            if constexpr (indexed) if (!((successors->starts >> i) & 1)) continue;
             visit(visit, initialPath(engine.window, i));
             if (anchor == i) break;
         }
         results.complete();
     }
-    void solve(TransitionEngine& engine) {
+    bool canExtendSingleSeed(const AlignmentWindow& window) const {
+        // Keep graph observation and unusual retention settings on the original path.
+        return extend_single_seed && sparse_single && !diagnostics && window.seeds.size() == 1 &&
+            !window.seeds.front().sjdb && window.seeds.front().mate == MateId::First &&
+            (!window.last_anchor || *window.last_anchor == 0) &&
+            settings.common.alignTranscriptsPerWindowNmax != 0 &&
+            settings.common.outFilterMultimapScoreRange >= 0;
+    }
+    void solve(TransitionEngine& engine, const SeedLinks* links = nullptr) {
         if (sparse_single && !diagnostics) {
             // At most 31 nonempty subsets fit even the smallest fixed workspace.
             if (engine.window.seeds.size() <= direct_seed_limit)
                 return solveDirect<false>(engine, nullptr);
             Successors successors;
-            if (successors.build(engine.window, std::min<std::size_t>(direct_path_limit, results.capacity())))
+            const auto limit = std::min<std::size_t>(direct_path_limit, results.capacity());
+            if (links ? successors.filtered(*links, engine.window.seeds.size(), limit)
+                      : successors.build(engine.window, limit))
                 return solveDirect<true>(engine, &successors);
         }
         using Clock = std::chrono::steady_clock;
@@ -445,6 +497,7 @@ public:
             const auto reuse_end = previous == absent ? 0 : success_begin[previous + 1];
             for (std::uint32_t j = i + 1; j < count; ++j) {
                 const auto index = std::size_t(i) * count + j;
+                if (links && !((links->next[i] >> j) & 1)) continue;
                 const auto relation = geometry(seeds[i], seeds[j]);
                 if (!sparse_single) relations[index] = relation;
                 ++pairs_seen;
@@ -572,6 +625,7 @@ public:
             }
         };
         for (std::uint32_t i = 0; i < count; ++i) {
+            if (links && !((links->starts >> i) & 1)) continue;
             record(initial[i], absent, initial_edges[i]);
             if (engine.window.last_anchor == i) break;
         }
@@ -585,7 +639,8 @@ public:
                 const auto node = states[id];
                 const auto& path = node.path;
                 const auto anchor = engine.window.last_anchor;
-                if (!(anchor && *anchor > i && path.counts.anchors == 0)) {
+                if ((!links || ((links->finishes >> i) & 1)) &&
+                    !(anchor && *anchor > i && path.counts.anchors == 0)) {
                     const auto before = diagnostics ? Clock::now() : Clock::time_point{};
                     FinishedPath finished;
                     ++finals;
@@ -809,7 +864,8 @@ private:
     std::uint64_t exception_cache_hits = 0, exception_ns = 0, normal_budget_rejections = 0;
 };
 
-AlignmentCandidate deliver(const FinishedPath& path, CandidateId id,
+template<std::size_t capacity>
+AlignmentCandidate deliver(const FinalPath<capacity>& path, CandidateId id,
     const AlignmentWindow& window, const MappingRead& read, const ReferenceMetadata& metadata) {
     AlignmentCandidate result{};
     result.id = id;
@@ -826,13 +882,14 @@ AlignmentCandidate deliver(const FinishedPath& path, CandidateId id,
     result.genome_start = GenomeOffset{first.genome};
     result.genome_length = path.genome_length;
     result.chromosome_start = metadata.chromosomes[window.chromosome.value].start.value;
-    result.blocks.reserve(path.blocks);
-    result.boundaries.reserve(path.blocks - 1);
-    for (unsigned i = 0; i < path.blocks; ++i) {
+    const auto blocks = capacity == 1 ? 1u : path.blocks;
+    result.blocks.reserve(blocks);
+    result.boundaries.reserve(blocks - 1);
+    for (unsigned i = 0; i < blocks; ++i) {
         const auto& segment = path.segments[i];
         result.blocks.push_back({ReadOffset{segment.read}, GenomeOffset{segment.genome}, segment.length,
             static_cast<MateId>(segment.mate), segment.junction == absent ? std::optional<JunctionId>{} : JunctionId{segment.junction}});
-        if (i + 1 == path.blocks) continue;
+        if (i + 1 == blocks) continue;
         const auto& boundary = segment.following;
         result.boundaries.push_back({boundary.code == -3 ? BoundaryKind::MateGap :
             boundary.code == -2 ? BoundaryKind::Insertion : boundary.code == -1 ? BoundaryKind::Deletion : BoundaryKind::Intron,
@@ -896,9 +953,31 @@ Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceV
             --remaining;
             if (!prune_windows && out.best) scratch.recordSingleWindowCapacityBlock();
         }
-        if (prune_windows && out.best) {
-            const auto threshold = std::int64_t(out.candidates[out.best->value].metrics.score) -
-                std::max(0, config.outFilterMultimapScoreRange);
+        SeedLinks permitted;
+        const SeedLinks* links = nullptr;
+        std::int64_t best = out.best ? out.candidates[out.best->value].metrics.score : 0;
+#ifndef KRINON_KEEP_ALL_WINDOW_SEEDS
+        const auto n = window.seeds.size();
+        const bool dense = prune_windows && single_bound && n >= 8 && n <= 64 &&
+            !scratch.settings.join_collinear_seeds && !window.last_anchor && !scratch.tracing() &&
+            read.budget.legacy_Lread <= 255 && config.outFilterMultimapScoreRange >= 0 &&
+            config.alignTranscriptsPerWindowNmax && scratch.settings.score.scoreInsOpen == -2 &&
+            scratch.settings.score.scoreInsBase == -2;
+        if (dense && best + 8 < std::int64_t(read.budget.legacy_Lread)) {
+            // A valid singleton in this window is a lower bound even
+            // before any other window has supplied a candidate.
+            const auto& seeds = window.seeds;
+            const auto it = std::max_element(seeds.begin(), seeds.end(),
+                [](const auto& a, const auto& b) { return a.length < b.length; });
+            TransitionEngine trial(reference, read, window, scratch.settings, scratch.histories,
+                                   scratch.extensions, scratch.transitions);
+            FinalPath<1> path;
+            if (finish(initialPath(window, it - seeds.begin()), trial, path))
+                best = std::max<std::int64_t>(best, path.score);
+        }
+#endif
+        if (prune_windows && (out.best || best > 0)) {
+            const auto threshold = best - std::max(0, config.outFilterMultimapScoreRange);
             auto reward = scratch.positive_sj_bonus;
             auto required = threshold;
             if (single_bound) {
@@ -923,17 +1002,34 @@ Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceV
                 (bound.mates[0] <= scratch.mate_scores[0] && bound.mates[1] <= scratch.mate_scores[1]));
             if (single_bound) scratch.recordSingleWindowBound(skip);
             if (skip) continue;
+#ifndef KRINON_KEEP_ALL_WINDOW_SEEDS
+            if (dense && threshold > 0) {
+                if (!viableSeeds(reference, read, window, reward, required, permitted)) continue;
+                links = &permitted;
+            }
+#endif
         }
         TransitionEngine engine(reference, read, window, scratch.settings, scratch.histories, scratch.extensions, scratch.transitions);
-        if (exhaustive) scratch.solveExhaustive(engine);
-        else scratch.solve(engine);
-        if (scratch.results.size() == 0) continue;
         WindowCandidates candidates{window.id, {}};
-        candidates.ordered.reserve(scratch.results.size());
-        for (std::size_t i = 0; i < scratch.results.size(); ++i) {
+        const auto emit = [&](const auto& path) {
             const CandidateId id{out.candidates.size()};
-            out.candidates.push_back(deliver(scratch.results[i], id, window, read, *view.metadata));
+            out.candidates.push_back(deliver(path, id, window, read, *view.metadata));
             candidates.ordered.push_back(id);
+        };
+        if (!exhaustive && scratch.canExtendSingleSeed(window)) {
+            FinalPath<1> path;
+            if (!finish(initialPath(window, 0), engine, path)) continue;
+            // A nonnegative score range admits the sole result against its own
+            // window best, independently of the best score of previous windows.
+            scratch.mate_scores[0] = std::max(scratch.mate_scores[0], path.score);
+            candidates.ordered.reserve(1);
+            emit(path);
+        } else {
+            if (exhaustive) scratch.solveExhaustive(engine);
+            else scratch.solve(engine, links);
+            if (scratch.results.size() == 0) continue;
+            candidates.ordered.reserve(scratch.results.size());
+            for (std::size_t i = 0; i < scratch.results.size(); ++i) emit(scratch.results[i]);
         }
         const auto first = candidates.ordered.front();
         const auto& candidate = out.candidates[first.value];

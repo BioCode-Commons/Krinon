@@ -573,6 +573,41 @@ int main() {
             compareSelection(input.mapping.view(), oracle, actual, 0);
             ++cases;
         }
+        // Repeated short prefixes far beyond the true splice cannot
+        // precede its acceptor. Keep the two matching pieces, even when
+        // the annotation bonus is necessary to reach the exact cutoff.
+        for (const unsigned count : {8u, 23u, 50u, 64u}) {
+            using namespace krinon_stitch;
+            const auto sequence = text.substr(100, 20) + text.substr(180, 80);
+            auto good = make_window(0, {seed(0, 100, 20), seed(20, 180, 80)});
+            auto mixed = make_window(1, {});
+            for (std::size_t pos = 500; pos + 2 < text.size() && mixed.seeds.size() < count - 2; ++pos)
+                if (text.compare(pos, 2, sequence, 0, 2) == 0) mixed.seeds.push_back(seed(0, pos, 2));
+            mixed.seeds.insert(mixed.seeds.end(), good.seeds.begin(), good.seeds.end());
+            if (mixed.seeds.size() != count) throw std::runtime_error("missing repeated prefixes");
+            for (const auto direction : {Orientation::Forward, Orientation::Reverse}) {
+                good.orientation = mixed.orientation = direction;
+                auto query = prepareSingleFastq("@seed-bound",
+                    direction == Orientation::Forward ? sequence : reverseComplement(sequence),
+                    std::string(100, 'I'), 0);
+                SeedLinks links;
+                const auto keep = viableSeeds(*reference, query.mapping.view(), mixed, 2, 102, links);
+                if (keep != (std::uint64_t{3} << (count - 2)))
+                    throw std::runtime_error("seed bound missed a splice or kept an isolated prefix");
+                auto options = common;
+                options.outFilterMultimapScoreRange = 0;
+                const SingleStitchConfig config{options, {false, false}, false};
+                auto workspace = checked(krinon_single->createWorkspace(config, score, view, limits, {}));
+                WindowBatch batch{view.generation, {good, mixed}, {}};
+                CandidateSet actual, oracle;
+                Settings settings{options, score};
+                settings.join_collinear_seeds = false;
+                checked(exhaustiveReference(query.mapping.view(), batch, view, *reference, settings, oracle));
+                checked(krinon_single->stitchSingle(query.mapping, batch, view, config, score, *workspace, actual));
+                compareSelection(query.mapping.view(), oracle, actual, 0);
+                ++cases;
+            }
+        }
         // Include equal and one-point-below scores on either side of the
         // 64-base span penalty, as well as an implicit annotated junction.
         for (const unsigned length : {63u, 64u, 66u, 67u, 100u, 150u}) {
@@ -701,6 +736,28 @@ int main() {
                     throw std::runtime_error("collinear seed handling differs from STAR");
             }
             ++cases;
+        }
+        // Check the splice recount at vector boundaries against the
+        // independent STAR transition implementation, including ambiguous
+        // query bases and the same junction in both orientations.
+        for (const auto gap : {0u, 1u, 7u, 8u, 9u, 15u, 16u, 31u, 32u, 63u, 64u, 65u, 127u, 128u, 129u}) {
+            for (const auto left : {gap / 3, gap / 2, (2 * gap) / 3}) {
+                const auto right = gap - left;
+                const auto bases = text.substr(20, 100) + text.substr(180, 121);
+                for (unsigned mode = 0; mode < 6; ++mode) {
+                    const bool reverse = mode & 1;
+                    auto q = bases;
+                    for (auto i = 100 - left; mode >= 2 && i < 100 + right; i += 11)
+                        q[i] = mode >= 4 ? 'N' : q[i] == 'A' ? 'C' : 'A';
+                    auto input = prepareSingleFastq("@recount", reverse ? reverseComplement(q) : q,
+                        std::string(q.size(), 'I'), 0);
+                    auto example = make_window(0, {seed(0, 20, 100 - left),
+                        seed(100 + right, 180 + right, 121 - right)});
+                    example.orientation = reverse ? Orientation::Reverse : Orientation::Forward;
+                    verifyTransitions(*reference, input.mapping.view(), example, {common, score});
+                    ++cases;
+                }
+            }
         }
         // A dense collinear graph has millions of seed subsets but many
         // equivalent states. Its exact output is a single perfect alignment.

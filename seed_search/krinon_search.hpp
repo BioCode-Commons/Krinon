@@ -11,6 +11,7 @@ public:
         std::shared_ptr<const GenomeReferenceData>,
         std::shared_ptr<const KrinonSearchExtension>, SeedConfig);
     Status search(const MappingRead&, SuffixSeedSearchResult&) const override;
+    Status searchImpl(const MappingRead&, SuffixSeedSearchResult&, bool for_single_windows) const;
     const SeedConfig& config() const noexcept { return config_; }
 private:
     struct Match { std::uint64_t length; SuffixInterval suffixes; };
@@ -18,12 +19,21 @@ private:
                  std::uint64_t, unsigned, MateId) const;
     void preparePrefixes(Match, std::uint64_t, std::uint64_t,
                          std::span<SuffixSeedPrefix>) const;
-    Match longest(std::span<const BaseCode>, const Match* prefix = nullptr,
-                  std::uint64_t shift = 0) const;
+    struct Occurrence { std::uint64_t position, length; };
+    Match longest(std::span<const BaseCode>, Occurrence known_hit = {}) const;
     std::shared_ptr<const SuffixArrayIndex> index_;
     std::shared_ptr<const GenomeReferenceData> reference_;
     std::shared_ptr<const KrinonSearchExtension> extension_;
     SeedConfig config_;
+    // Physical suffix coordinates stay unchanged. When the ordinary
+    // forward sequence already ends in padding, the first part is borrowed
+    // from reference_. Only the remaining physical text needs storage.
+    const std::uint8_t* textAt(std::uint64_t position) const noexcept {
+        return position < shared_length_ ? forward_ + position
+                                       : genome_.get() + (position - shared_length_);
+    }
+    const std::uint8_t* forward_;
+    std::uint64_t shared_length_;
     std::unique_ptr<std::uint8_t[]> genome_;
     const std::uint8_t* lcp_;
 };

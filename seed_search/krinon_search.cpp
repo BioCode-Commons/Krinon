@@ -72,14 +72,27 @@ KrinonSeedSearch::KrinonSeedSearch(std::shared_ptr<const SuffixArrayIndex> index
     std::shared_ptr<const KrinonSearchExtension> extension, SeedConfig config)
     : index_(std::move(index)), reference_(std::move(reference)),
       extension_(std::move(extension)), config_(config),
-      genome_(std::make_unique_for_overwrite<std::uint8_t[]>(index_->physicalLength())),
+      forward_(reinterpret_cast<const std::uint8_t*>(reference_->storage().forward.data())),
+      shared_length_(0),
       lcp_(extension_->lcp().data()) {
+#ifndef KRINON_COPY_FORWARD_SEED_TEXT
+    const auto forward = reference_->storage().forward;
+    // An uncapped query contains only canonical bases. Its first mismatch
+    // occurs no later than the last padding byte. The reference also owns
+    // 20 trailing guard bytes, including when synthetic() is empty.
+    if (!config_.seedSearchLmax && !forward.empty() && forward.back() == BaseCode::GenomePadding)
+        shared_length_ = forward.size();
+#endif
+    const auto bytes = index_->physicalLength() - shared_length_;
+    genome_ = std::make_unique_for_overwrite<std::uint8_t[]>(bytes);
     // Match the core SA's physical coordinates once, before workers start.
     // Each forward/reverse segment ends with the existing 20-base separator.
     auto* destination = genome_.get();
     for (const auto bases : {reference_->storage().forward, reference_->synthetic()}) {
-        std::memcpy(destination, bases.data(), bases.size());
-        destination += bases.size();
+        if (!shared_length_ || bases.data() != reference_->storage().forward.data()) {
+            std::memcpy(destination, bases.data(), bases.size());
+            destination += bases.size();
+        }
         std::fill_n(destination, 20, static_cast<std::uint8_t>(BaseCode::GenomePadding));
         destination += 20;
         for (std::size_t offset = 0; offset < bases.size(); ++offset) {
@@ -93,7 +106,7 @@ KrinonSeedSearch::KrinonSeedSearch(std::shared_ptr<const SuffixArrayIndex> index
 }
 
 KrinonSeedSearch::Match KrinonSeedSearch::longest(std::span<const BaseCode> query,
-                                                  const Match* prefix, std::uint64_t shift) const {
+                                                  Occurrence known_hit) const {
     const auto& suffixes = index_->suffixArray();
 
     const auto k = extension_->config().kmer_bases;
@@ -131,8 +144,8 @@ KrinonSeedSearch::Match KrinonSeedSearch::longest(std::span<const BaseCode> quer
         known = k;
         if (query.size() == k) return {k, bucket};
         if (bucket.end - bucket.begin == 1) {
-            if (prefix) return {prefix->length - shift, bucket};
-            const auto* text = genome_.get() + suffixes[bucket.begin];
+            if (known_hit.length) return {known_hit.length, bucket};
+            const auto* text = textAt(suffixes[bucket.begin]);
             auto matched = known;
             while (matched < query.size() && text[matched] == static_cast<std::uint8_t>(query[matched]))
                 ++matched;
@@ -201,9 +214,8 @@ KrinonSeedSearch::Match KrinonSeedSearch::longest(std::span<const BaseCode> quer
     // boundary. Search for its coordinate rather than re-reading the text.
     // A neighbor sharing the whole match might extend it: in that case
     // keep the original search, including its tie and truncation policy.
-    if (prefix && search.end - search.begin <= 24) {
-        const auto position = suffixes[prefix->suffixes.begin] + shift;
-        const auto length = prefix->length - shift;
+    if (known_hit.length && search.end - search.begin <= 24) {
+        const auto [position, length] = known_hit;
         for (auto rank = search.begin; rank < search.end; ++rank) {
             if (suffixes[rank] != position) continue;
             if ((rank == domain.begin || lcp_[rank] < length) &&
@@ -220,7 +232,7 @@ KrinonSeedSearch::Match KrinonSeedSearch::longest(std::span<const BaseCode> quer
     std::uint64_t best_length = 0;
     while (upper - lower > 1) {
         const auto middle = lower + (upper - lower) / 2;
-        const auto* text = genome_.get() + suffixes[middle];
+        const auto* text = textAt(suffixes[middle]);
         auto matched = std::min(lower_equal, upper_equal);
         while (matched < query.size() && text[matched] == static_cast<std::uint8_t>(query[matched]))
             ++matched;
@@ -253,7 +265,7 @@ KrinonSeedSearch::Match KrinonSeedSearch::longest(std::span<const BaseCode> quer
         // Endpoints moved by the binary search already have an exact
         // mismatch position. Only the original endpoints need probing.
         if (!reuseSeeds || lower == search.begin) {
-            const auto* left = genome_.get() + suffixes[lower];
+            const auto* left = textAt(suffixes[lower]);
             while (lower_equal < query.size() && left[lower_equal] == static_cast<std::uint8_t>(query[lower_equal]))
                 ++lower_equal;
         }
@@ -262,7 +274,7 @@ KrinonSeedSearch::Match KrinonSeedSearch::longest(std::span<const BaseCode> quer
             best_rank = lower;
         } else {
             if (!reuseSeeds || upper == search.end - 1) {
-                const auto* right = genome_.get() + suffixes[upper];
+                const auto* right = textAt(suffixes[upper]);
                 while (upper_equal < query.size() && right[upper_equal] == static_cast<std::uint8_t>(query[upper_equal]))
                     ++upper_equal;
             }
@@ -353,6 +365,11 @@ bool KrinonSeedSearch::store(SuffixSeedSearchResult& out, Match match,
 }
 
 Status KrinonSeedSearch::search(const MappingRead& read, SuffixSeedSearchResult& out) const {
+    return searchImpl(read, out, false);
+}
+
+Status KrinonSeedSearch::searchImpl(const MappingRead& read, SuffixSeedSearchResult& out,
+                                    bool for_single_windows) const {
     out.splits.clear();
     out.pieces.clear();
     out.counters = {};
@@ -388,6 +405,7 @@ Status KrinonSeedSearch::search(const MappingRead& read, SuffixSeedSearchResult&
         const auto stride = size / starts;
         const bool remember = reuseSeeds && starts > 1 && size <= CompletedTails::maxLength &&
                               read.mates.size() == 1 && !config_.seedSearchLmax;
+        const auto k = extension_->config().kmer_bases;
         bool omit_reverse_first = false;
         Match initial_match[2]{};
         bool initial_ready[2]{}, prefixes_ready[2]{};
@@ -405,8 +423,41 @@ Status KrinonSeedSearch::search(const MappingRead& read, SuffixSeedSearchResult&
                         if (!prefixes_ready[source]) {
                             if (!initial_ready[source]) {
                                 const auto source_origin = source ? length - first - size : first;
-                                initial_match[source] = longest(std::span(read.encoded[source ? 2 : 0]).subspan(source_origin, size));
+                                Occurrence known_hit{};
+#ifndef KRINON_RECHECK_MIRROR
+                                // The reference stores both strands, separated by 20 padding
+                                // bases. A complete forward hit proves the entire reverse
+                                // complement at its reflected coordinate. The reverse SA
+                                // interval is still resolved independently for multiplicity.
+                                if (for_single_windows && remember && source == 1 && size >= k &&
+                                    initial_ready[0] && initial_match[0].length == size) {
+                                    const auto p = index_->suffixArray()[initial_match[0].suffixes.begin];
+                                    const auto end = 2 * reference_->storage().forward.size() + 20;
+                                    if (p < end) known_hit = {end - p - size, size};
+                                }
+#endif
+                                initial_match[source] = longest(
+                                    std::span(read.encoded[source ? 2 : 0]).subspan(source_origin, size), known_hit);
                                 initial_ready[source] = true;
+                            }
+                            // A whole ordinary match already contains every short hit
+                            // if BOTH shortest end pieces are unique. Every longer end
+                            // piece contains one of them. Adjacent LCP values certify
+                            // uniqueness without looking up any more suffixes.
+                            if (for_single_windows && remember && direction == 0 && start == 1 &&
+                                size == length && size <= 255 && initial_match[0].length == size &&
+                                2 * starts <= config_.seedPerReadNmax && length >= config_.outFilterMatchNmin) {
+                                const auto shortest = size - (starts - 1) * stride;
+                                const auto& sa = index_->suffixArray();
+                                const auto unique = [&](const Match& m) {
+                                    const auto [lo, hi] = m.suffixes;
+                                    return m.length == size && hi == lo + 1 &&
+                                        (!lo || lcp_[lo] < shortest) &&
+                                        (hi == sa.size() || lcp_[hi] < shortest);
+                                };
+                                if (unique(initial_match[0]) && unique(initial_match[1]) &&
+                                    sa[initial_match[0].suffixes.begin] < 2 * reference_->storage().forward.size() + 20)
+                                    return std::monostate{};
                             }
                             out.prefixes[source].resize(starts);
                             preparePrefixes(initial_match[source], size, stride, out.prefixes[source]);
@@ -437,8 +488,10 @@ Status KrinonSeedSearch::search(const MappingRead& read, SuffixSeedSearchResult&
                                 const auto& prefix = initial_match[direction];
                                 const bool inside = remember && consumed == initial &&
                                     prefix.length >= consumed + extension_->config().kmer_bases;
-                                match = longest(sequence.subspan(origin + consumed, remaining),
-                                                inside ? &prefix : nullptr, consumed);
+                                Occurrence known_hit{};
+                                if (inside) known_hit = {index_->suffixArray()[prefix.suffixes.begin] + consumed,
+                                                        prefix.length - consumed};
+                                match = longest(sequence.subspan(origin + consumed, remaining), known_hit);
                             }
                             if (match.length == 0)
                                 return Failure{ErrorKind::Index, Stage::Seed, read.fragment, 1,

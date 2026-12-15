@@ -2,10 +2,16 @@
 #include "../../seed_search/native_capability.hpp"
 #include "../../stitching/krinon_state.hpp"
 #include <algorithm>
+#include <bit>
 #include <cstdio>
 #include <cstdlib>
 namespace krinon::star2711b {
 namespace {
+#ifdef KRINON_COMPLETE_SINGLE_SEEDS
+constexpr bool simplify_exact = false;
+#else
+constexpr bool simplify_exact = true;
+#endif
 // Fixed eligibility policy. Explicit values avoid an algorithm-to-runtime
 // dependency. Unsupported scoring or selection policies use complete fallback.
 SeedConfig supportedSeed() { return {50, 0, 1.0, 10000, 1000, 12, 5, 10, 0}; }
@@ -70,7 +76,7 @@ bool equal(const SelectionConfig &a, const SelectionConfig &b) {
            a.outSAMmultNmax == b.outSAMmultNmax && a.outMultimapperOrder == b.outMultimapperOrder &&
            a.outSAMprimaryFlag == b.outSAMprimaryFlag;
 }
-// The hint chooses work, not a search cutoff: all original seeds and windows exist.
+// This hint is only used after ordinary window construction.
 bool dualEndHint(const AlignmentWindow &window, std::uint64_t length) {
     const WindowSeed *prefix = nullptr;
     const WindowSeed *suffix = nullptr;
@@ -115,6 +121,49 @@ bool validWindow(const AlignmentWindow &window, const MappingRead &read,
     // representable rather than certifying a window across integer wraparound.
     return !window.seeds.empty() &&
            last_genome - first_genome <= std::uint64_t(std::numeric_limits<int>::max()) - length;
+}
+
+// The complete hit supplies an occurrence of each subword. If all
+// multiplicities are one, distribution would discard every shorter seed
+// on the same diagonal. Synthetic junctions can split and must be replayed.
+bool singleExact(const MappingRead& read, const SeedBatch& seeds, const ReferenceView& view,
+                 CandidateSet& out) {
+    const auto length = read.budget.legacy_Lread;
+    if (seeds.seeds.empty() || seeds.seeds.front().read.end.value != length ||
+        seeds.seeds.front().read.begin.value != 0 || length < 2 || length > 255 ||
+        !std::all_of(seeds.seeds.begin(), seeds.seeds.end(),
+            [](const Seed& s) { return s.multiplicity.value == 1; })) return false;
+    struct Hit { ChromosomeId chromosome; Orientation strand; GenomeOffset start; bool ordinary; };
+    Hit hit{};
+    const auto status = seeds.occurrences->visit(seeds.seeds.front().occurrences,
+        [&](const SeedHitView& item) {
+            if (item.blocks.size() == 1 && !item.blocks.front().junction)
+                hit = {item.chromosome, item.orientation, item.blocks.front().genome_start, true};
+            return false;
+        });
+    if (!hit.ordinary || std::holds_alternative<Failure>(status)) return false;
+
+    out = {};
+    out.generation = view.generation;
+    out.markers = seeds.markers;
+    auto& c = out.candidates.emplace_back();
+    c.id = CandidateId{0};
+    c.window = WindowId{0};
+    c.chromosome = hit.chromosome;
+    c.orientation = hit.strand;
+    c.original_read_orientation = Orientation(unsigned(hit.strand) ^ read.revert_strand);
+    c.single_mate = MateId::First;
+    c.genome_start = hit.start;
+    c.chromosome_start = view.metadata->chromosomes[hit.chromosome.value].start.value;
+    c.read_length = c.genome_length = length;
+    c.blocks.push_back({ReadOffset{0}, hit.start, length, MateId::First, {}});
+    // supportedScore() fixes the log-span adjustment to -0.25.
+    c.metrics.score = Score(length) - (int(std::bit_width(length)) + 1) / 4;
+    c.metrics.mapped_length = c.metrics.matches = length;
+    c.metrics.unique_seeds = c.metrics.anchor_seeds = 1;
+    out.windows.push_back({c.window, {c.id}});
+    out.best = c.id;
+    return true;
 }
 
 class Workspace final : public StageWorkspace {
@@ -174,9 +223,13 @@ class Mapper final : public ISingleCandidateMapper {
         const auto &read = typed.view();
         const auto view = reference_->view();
         w.reset();
-        auto status = seed_->find(read, *w.seed, w.seeds);
+        const bool simplify = simplify_exact && w.eligible;
+        auto status = simplify ? seed_->findForSingleWindows(read, *w.seed, w.seeds)
+                               : seed_->find(read, *w.seed, w.seeds);
         if (std::holds_alternative<Failure>(status))
             return status;
+        if (simplify && !w.seeds.markers.normal_early_stop && singleExact(read, w.seeds, view, out))
+            return std::monostate{};
         if (w.seeds.markers.normal_early_stop) {
             out = {};
             out.generation = view.generation;
@@ -339,8 +392,8 @@ Result<std::shared_ptr<const ISingleCandidateMapper>> makeAnchorPairMapper(
         std::holds_alternative<Failure>(status))
         return std::get<Failure>(status);
     std::fprintf(stderr,
-                 "anchor_pair requested=anchor-pair actual=window-score-certificate seed=complete "
-                 "window=complete stitch=legacy true_SE=1 strict_score_range=1\n");
+                 "anchor_pair requested=anchor-pair actual=window-score-certificate "
+                 "unique_end_shortcut=%d true_SE=1 strict_score_range=1\n", int(simplify_exact));
     return std::shared_ptr<const ISingleCandidateMapper>(std::make_shared<Mapper>(
         std::move(r), std::move(seed), std::move(window), std::move(stitch), c));
 }

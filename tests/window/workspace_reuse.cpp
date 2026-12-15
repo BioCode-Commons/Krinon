@@ -144,6 +144,32 @@ static int verify(unsigned mate_count) {
                     throw std::runtime_error("window workspace retained previous read state");
             }
         }
+        if (mate_count == 1) {
+            // A bridge must keep the left owner even if its window was
+            // created second. Exercise clipped probes on both chromosomes.
+            WindowConfig layout{50, 1, 0, 512, 9, 4, 50, 10, 100, 0, 0};
+            auto work = checked(alternative->createWorkspace(layout, reference->view(), {}, {}));
+            auto original = checked(builder->createWorkspace(layout, reference->view(), {}, {}));
+            WindowBatch actual, expected;
+            seeds.markers = {};
+            source->fail = false;
+            for (const auto base : {0U, 228U, 250U, 256U, 484U}) {
+                for (unsigned gap = 1; gap <= 20; ++gap) {
+                    for (unsigned i = 0; i <= gap; ++i) {
+                        source->hits.clear();
+                        for (auto bin : {base + gap, base, base + i, base + gap + 1, base + i}) {
+                            const auto k = source->hits.size();
+                            source->hits.push_back({{bin / 256}, Orientation::Forward, k,
+                                {{{k * 3}, {bin * 2}, 2, MateId::First, {}}}});
+                        }
+                        checked(builder->build(read, seeds, reference->view(), layout, *original, expected));
+                        checked(alternative->build(read, seeds, reference->view(), layout, *work, actual));
+                        if (snapshot(actual) != snapshot(expected))
+                            throw std::runtime_error("window flank bridge mismatch");
+                    }
+                }
+            }
+        }
         // STAR replacement ordering: move left/right/in place, and insert
         // after existing equal starts. The longer seed must actually overlap
         // under STAR's endpoint test (containing an old seed is not sufficient).

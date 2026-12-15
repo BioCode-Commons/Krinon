@@ -220,6 +220,12 @@ Extension TransitionEngine::extend(const ExtensionKey& key) {
     auto& entry = extensions.slot(key);
     if (entry.generation == extensions.generation && entry.key == key) { ++extensions.hits; return entry.value; }
     ++extensions.misses;
+    const auto result = extendUncached(key);
+    entry = {extensions.generation, key, result};
+    return result;
+}
+
+Extension TransitionEngine::extendUncached(const ExtensionKey& key) const {
     Extension result;
     Score score = 0;
     std::uint64_t matches = 0, mismatches = 0;
@@ -252,7 +258,6 @@ Extension TransitionEngine::extend(const ExtensionKey& key) {
     }
     if (key.forced && !result.performed && traversed > 0)
         result = {std::uint64_t(traversed), matches, mismatches, score, true};
-    entry = {extensions.generation, key, result};
     return result;
 }
 
@@ -447,15 +452,39 @@ bool TransitionEngine::sameMate(PathState& path, const WindowSeed& seed, const G
             right += left;
             left = 0;
         }
-        for (int offset = std::min(1, split + 1); offset <= std::max(read_gap, split); ++offset) {
-            const auto base = offset <= split ? donor(offset) : acceptor(offset);
-            if (!canonical(base) || !canonical(r(offset))) continue;
-            if (base == r(offset)) {
-                if (offset >= 1 && offset <= read_gap) { ++delta; ++matches; }
-            } else {
-                --delta;
-                ++mismatches;
-                if (offset < 1 || offset > read_gap) { --delta; --matches; }
+#ifdef KRINON_SCALAR_SPLICE_RECOUNT
+        constexpr bool legacy_recount = true;
+#else
+        constexpr bool legacy_recount = false;
+#endif
+        // Reassigned positions outside the gap already had a match.
+        // For V valid gap positions and E mismatches in the whole affected
+        // range, the net gains are V-E matches and V-2E score points.
+        const auto lo = std::min(1, split + 1), hi = std::max(read_gap, split);
+        if (read.mates.size() == 1 && hi >= lo && !legacy_recount) {
+            int valid = 0, errors = 0;
+            int offset = lo;
+            for (; offset <= hi; ++offset) {
+                const auto q = r(offset), base = offset <= split ? donor(offset) : acceptor(offset);
+                const bool usable = canonical(q) && canonical(base);
+                valid += usable && offset >= 1 && offset <= read_gap;
+                errors += usable && base != q;
+            }
+            mismatches = errors;
+            if (path.counts.mismatches + mismatches > read.budget.mismatch_limit) return false;
+            matches += valid - errors;
+            delta += valid - 2 * errors;
+        } else {
+            for (int offset = std::min(1, split + 1); offset <= std::max(read_gap, split); ++offset) {
+                const auto base = offset <= split ? donor(offset) : acceptor(offset);
+                if (!canonical(base) || !canonical(r(offset))) continue;
+                if (base == r(offset)) {
+                    if (offset >= 1 && offset <= read_gap) { ++delta; ++matches; }
+                } else {
+                    --delta;
+                    ++mismatches;
+                    if (offset < 1 || offset > read_gap) { --delta; --matches; }
+                }
             }
         }
         const auto start = genome_end + split + 1, end = acceptor_end + split;

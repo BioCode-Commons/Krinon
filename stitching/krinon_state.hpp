@@ -54,6 +54,12 @@ struct WindowScoreBound {
     std::int64_t maximum = 0;
     std::array<std::int64_t, 2> mates{};
 };
+struct SeedLinks {
+    std::uint64_t next[64], starts, finishes;
+};
+// Short-read scoring only (insertion open and base costs both -2).
+std::uint64_t viableSeeds(const GenomeReferenceData&, const MappingRead&,
+    const AlignmentWindow&, Score positive_sj_bonus, std::int64_t required, SeedLinks&);
 bool scoreBoundApplicable(const ScoreConfig&);
 // Returning an unbounded result once stop_at is reached avoids unnecessary
 // extension scans when this window cannot be discarded by its score bound.
@@ -252,6 +258,7 @@ public:
           sequence(read.encoded[(static_cast<unsigned>(window.orientation) ^ read.revert_strand) ? 2 : 0]),
           genome(reference.starGenome()) {}
     Extension extend(const ExtensionKey&);
+    Extension extendUncached(const ExtensionKey&) const;
     bool join(const PathState&, std::uint32_t next, const Geometry&, PathState&, TailDomain* = nullptr);
     const GenomeReferenceData& reference;
     const MappingRead& read;
