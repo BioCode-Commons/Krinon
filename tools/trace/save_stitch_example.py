@@ -17,6 +17,25 @@ sys.path.insert(0, str(PROJECT_ROOT / "tests/integration"))
 from run_stitch_diff import compare, run, sample_fastq
 
 
+TRACE_FORMAT = """# Single-end stitching trace columns
+
+Rows are tab-separated. The first two columns are the record type and read name.
+The table lists the remaining columns in order. Genome offsets are zero-based
+positions in the concatenated reference. Chromosome IDs follow `chromosomes.tsv`.
+
+| Record type | Remaining columns |
+| --- | --- |
+| `STITCH_READ` | Read length, mismatch limit |
+| `STITCH_WIN` | Window, chromosome, strand, read orientation, read length, mismatch limit, seed count, last anchor |
+| `STITCH_WA` | Window, seed, read start, genome start, length, hit count, anchor flag, mate, annotated junction ID |
+| `STITCH_OUT` | Window, candidate count, elapsed nanoseconds |
+| `STITCH_TR` | Window, candidate, score, read start, original read start, read length, genome start, genome span, exon count, matches, mismatches, mapped length, gap count, gap bases, deletion count, deleted bases, insertion count, inserted bases, anchor count |
+| `STITCH_META` | Window, candidate, unique seeds, extension length, motif counts 0 through 2 (three columns), motif strand, splice flag, mate |
+| `STITCH_EXON` | Window, candidate, exon, read start, genome start, length, mate, annotated junction ID |
+| `STITCH_JUNCTION` | Window, candidate, preceding exon, junction code, annotation flag, strand, left shift, right shift |
+| `STITCH_BEST` | Score, genome start, genome span, chromosome, strand, accepted window count |
+"""
+
 WINDOW_TYPES = ("STITCH_READ\t", "STITCH_WIN\t", "STITCH_WA\t")
 
 
@@ -152,8 +171,7 @@ def main() -> None:
     sam_records = verify_sam_reads(sampled, sam)
     save_summary(sampled, output / "krinon.stitch.tsv", args.star_index,
                  output / "summary.tsv", output / "chromosomes.tsv")
-    (output / "FORMAT.md").write_text(
-        (PROJECT_ROOT / "docs/stitch_trace_format.md").read_text())
+    (output / "FORMAT.md").write_text(TRACE_FORMAT)
 
     files = ("reads.fastq", "star.windows.tsv", "star.stitch.tsv",
              "krinon.stitch.tsv", "star.Aligned.out.sam", "summary.tsv",
@@ -180,24 +198,22 @@ def main() -> None:
     }
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     (output / "README.md").write_text(
-        f"# {args.count} 条单端 read 的完整 Stitching 阶段输出\n\n"
-        "`reads.fastq` 是输入；`star.windows.tsv` 是测试用 STAR 在运行时输出的有序窗口与 seed，"
-        "也是 Krinon 阶段的实际输入。`star.stitch.tsv` 和 `krinon.stitch.tsv` 分别保存**全部**"
-        "窗口候选、内部指标、exon、junction 和每条 read 的最佳候选，按相同顺序排列。"
-        "两文件除 `STITCH_OUT` 最后一列的纳秒耗时外，已逐行逐字段核对一致。\n\n"
-        "`summary.tsv` 每条 read 一行，给出最佳分数、染色体、染色体内 1-based 位置、"
-        "方向、窗口和候选数；`chromosomes.tsv` 提供数字染色体 ID、名称与全局起点对照。"
-        "`manifest.json` 记录数量、路径和 SHA-256。数字染色体 ID 对应 STAR 索引的染色体顺序，"
-        "genome_start 是拼接参考的全局坐标。`STITCH_TR` 之后依次有同一候选的"
-        "`STITCH_META`、`STITCH_EXON` 和可能的 `STITCH_JUNCTION`。所有列的说明见 `FORMAT.md`。\n\n"
-        f"`star.Aligned.out.sam` 是**项目目录原版 STAR** 对同一批 read 的 SAM，"
-        f"包含 {sam_records:,} 条记录，覆盖全部 {args.count:,} 个输入 read；"
-        "设置 `--outSAMunmapped Within` 以保留未比对 read。其余 `star.*` 与 `trace.*` 是 STAR 的"
-        "运行日志或 SJ 输出。当前 Krinon 完整 align CLI 尚未实现，因此这里没有 Krinon SAM，"
-        "也不宣称这两份阶段输出已证明最终 SAM 等价。\n\n"
-        "复现脚本：`KrinonRefactored/tools/trace/save_stitch_example.py`。"
-        "保存文件时，两个程序的候选来源都是相同的 STAR 运行时窗口；"
-        "比较逻辑位于 `run_stitch_diff.py`。\n"
+        f"# Single-end stitching output for {args.count:,} reads\n\n"
+        "`reads.fastq` contains the input. The instrumented STAR executable writes ordered windows and seeds "
+        "to `star.windows.tsv`. Krinon uses these same windows. `star.stitch.tsv` and `krinon.stitch.tsv` list "
+        "all candidates, internal metrics, exons, junctions and the best candidate for each read in the same order. "
+        "Every field matched except the elapsed nanoseconds in the last column of `STITCH_OUT`.\n\n"
+        "`summary.tsv` lists each read's best score, chromosome, 1-based position, strand and counts of windows "
+        "and candidates. `chromosomes.tsv` maps chromosome IDs in STAR index order to names and global offsets. "
+        "`manifest.json` records counts, paths and SHA-256 checksums. `genome_start` is a global coordinate "
+        "in the concatenated reference. Each `STITCH_TR` is followed by `STITCH_META`, `STITCH_EXON` and any "
+        "`STITCH_JUNCTION` records for that candidate. See `FORMAT.md` for column definitions.\n\n"
+        f"The unmodified STAR executable wrote {sam_records:,} records for all {args.count:,} reads to "
+        "`star.Aligned.out.sam`. The option `--outSAMunmapped Within` retains unmapped reads. Remaining "
+        "`star.*` and `trace.*` files contain STAR logs or splice junctions. This example compares stitching "
+        "on shared input windows. It does not generate Krinon SAM output or establish final SAM equivalence.\n\n"
+        "Use `tools/trace/save_stitch_example.py` to reproduce the example. "
+        "`tests/integration/run_stitch_diff.py` implements the comparison.\n"
     )
     print(json.dumps({key: manifest[key] for key in
                       ("sample_reads", "windows", "candidates", "exons",

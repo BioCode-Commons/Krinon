@@ -1,17 +1,17 @@
 # 文件职责
 
-本分支实际维护 259 个文件；不计生成的构建产物、Git 元数据与 Python 缓存。
+本分支维护 265 个文件，不计构建产物、Git 元数据和 Python 缓存。
 
-[Branch behavior / 分支说明](README.md)
+[测速结果、正确性报告与复现命令](README.md)
 
 ## Project files
 
 | 文件 | 职责 |
 | --- | --- |
-| [CMakeLists.txt](CMakeLists.txt) | 生产模块库依赖和命令目标；引入独立的测试、工具构建定义。 |
+| [CMakeLists.txt](CMakeLists.txt) | 默认以 Release 模式构建，沿用编译器默认的处理器架构，定义程序库、命令、工具和测试。 |
 | [FILES.md](FILES.md) | 完整的英文逐文件职责说明。 |
 | [FILES.zh-CN.md](FILES.zh-CN.md) | 完整的中文逐文件职责说明。 |
-| [README.md](README.md) | Current branch scope, safe certificate, supported modes and historical measurement limits. |
+| [README.md](README.md) | 列出单端比对的性能和正确性结果，以及复现所需的编译和运行命令。 |
 
 ## annotation
 
@@ -33,13 +33,13 @@
 | --- | --- |
 | [cli/align_paired.cpp](cli/align_paired.cpp) | 双端 CLI 参数、仅运行时计时及结果报告。 |
 | [cli/align_paired.hpp](cli/align_paired.hpp) | 双端比对命令行入口（接口与类型声明）。 |
-| [cli/align_reads.cpp](cli/align_reads.cpp) | 解析 STAR 风格比对参数、输出前缀及 SE/PE 分流。 |
+| [cli/align_reads.cpp](cli/align_reads.cpp) | 解析 STAR 风格参数和输出路径，选择单端默认配置，按输入文件数调用单端或双端流程。 |
 | [cli/align_reads.hpp](cli/align_reads.hpp) | STAR 风格比对入口声明。 |
-| [cli/align_single.cpp](cli/align_single.cpp) | 单端 CLI 参数、阶段/仅运行时计时选项及结果报告。 |
+| [cli/align_single.cpp](cli/align_single.cpp) | 解析单端命令，按索引选择默认配置，报告耗时和输出数量。 |
 | [cli/align_single.hpp](cli/align_single.hpp) | 单端比对命令行入口（接口与类型声明）。 |
 | [cli/genome_generate.cpp](cli/genome_generate.cpp) | GenomeGenerate 及保留源目录的索引升级命令、校验和一致的构建清单。 |
 | [cli/genome_generate.hpp](cli/genome_generate.hpp) | GenomeGenerate 命令行入口（接口与类型声明）。 |
-| [cli/main.cpp](cli/main.cpp) | 主命令分派与帮助信息（实现）。 |
+| [cli/main.cpp](cli/main.cpp) | 分派命令，说明程序怎样根据索引和显式参数选择比对实现。 |
 
 ## common
 
@@ -104,13 +104,16 @@
 | [pipeline/paired_end/pipeline.cpp](pipeline/paired_end/pipeline.cpp) | 双端比对、选择与投影流水线（实现）。 |
 | [pipeline/paired_end/pipeline.hpp](pipeline/paired_end/pipeline.hpp) | 双端比对、选择与投影流水线（接口与类型声明）。 |
 | [pipeline/paired_end/result.hpp](pipeline/paired_end/result.hpp) | 双端计算结果与追踪数据（接口与类型声明）。 |
-| [pipeline/single_end/anchor_pair.cpp](pipeline/single_end/anchor_pair.cpp) | Complete find/build followed by a strict real-window score certificate and original-order fallback. |
-| [pipeline/single_end/anchor_pair.hpp](pipeline/single_end/anchor_pair.hpp) | Safe candidate mapper factory and binding eligibility declaration. |
+| [pipeline/single_end/anchor_pair.cpp](pipeline/single_end/anchor_pair.cpp) | 直接处理符合条件的唯一整长命中。只有当得分上界证明其他窗口都无法入选时，才跳过它们。 |
+| [pipeline/single_end/anchor_pair.hpp](pipeline/single_end/anchor_pair.hpp) | 声明利用窗口得分上界筛选候选的接口及适用条件。 |
 | [pipeline/single_end/mapping_composition.cpp](pipeline/single_end/mapping_composition.cpp) | 单端候选 mapper 的组装（实现）。 |
 | [pipeline/single_end/mapping_interface.hpp](pipeline/single_end/mapping_interface.hpp) | 单端候选 mapper 接口与组装参数；使用拼接模块提供的内核接口。 |
-| [pipeline/single_end/pipeline.cpp](pipeline/single_end/pipeline.cpp) | 单端比对、选择与投影流水线（实现）。 |
-| [pipeline/single_end/pipeline.hpp](pipeline/single_end/pipeline.hpp) | 单端比对、选择与投影流水线（接口与类型声明）。 |
+| [pipeline/single_end/pipeline.cpp](pipeline/single_end/pipeline.cpp) | 依次完成比对、选择和过滤。相同输入可复用已缓存的结果，输出仍使用当前读段的名称和质量值。 |
+| [pipeline/single_end/pipeline.hpp](pipeline/single_end/pipeline.hpp) | 声明单端比对流程的接口和复用筛选结果的选项。 |
+| [pipeline/single_end/resolved_codec.cpp](pipeline/single_end/resolved_codec.cpp) | 把选中的候选、比对细节和过滤决定编码后存入缓存，在遇到重复读段时还原。 |
+| [pipeline/single_end/resolved_codec.hpp](pipeline/single_end/resolved_codec.hpp) | 定义单端缓存的编码缓冲区、解码结果和大小上限。 |
 | [pipeline/single_end/result.hpp](pipeline/single_end/result.hpp) | 单端计算结果与追踪数据（接口与类型声明）。 |
+| [pipeline/single_end/selection_memo.hpp](pipeline/single_end/selection_memo.hpp) | 分区加锁，用固定容量的缓冲区保存筛选结果。查找时逐一核对序列和允许的错配数。 |
 
 ## profiling
 
@@ -137,8 +140,8 @@
 
 | 文件 | 职责 |
 | --- | --- |
-| [reference/genome.cpp](reference/genome.cpp) | Reference sequence loading, persistence and reference identity implementation. |
-| [reference/genome.hpp](reference/genome.hpp) | Reference storage ownership and read-only genome interface. |
+| [reference/genome.cpp](reference/genome.cpp) | 读写参考序列并校验参考数据的标识。 |
+| [reference/genome.hpp](reference/genome.hpp) | 管理参考序列的存储，提供只读访问接口。 |
 | [reference/synthetic_junction.cpp](reference/synthetic_junction.cpp) | 构造合成剪接序列及填充，保持参考文件布局。 |
 | [reference/synthetic_junction.hpp](reference/synthetic_junction.hpp) | 声明从已准备剪接条目构造合成 donor/acceptor 参考序列的函数。 |
 | [reference/view.hpp](reference/view.hpp) | 参考序列视图、元数据与租约（接口与类型声明）。 |
@@ -151,11 +154,11 @@
 | [runtime/alignment_scheduler.hpp](runtime/alignment_scheduler.hpp) | 并行比对入口和 worker 局部统计/SJ 归并。 |
 | [runtime/backend_names.hpp](runtime/backend_names.hpp) | 运行计划使用的后端标识（接口与类型声明）。 |
 | [runtime/commit.hpp](runtime/commit.hpp) | 保留的 worker 提交和去重契约；已实现的产品提交路径在 alignment_scheduler.cpp。 |
-| [runtime/defaults.cpp](runtime/defaults.cpp) | 集中维护共用拼接、打分、种子、选择、过滤、SAM 默认参数及单双端差异。 |
+| [runtime/defaults.cpp](runtime/defaults.cpp) | 设置打分、筛选、过滤和 SAM 输出的默认参数。常规单端比对默认不单独连接同一对角线上的种子。 |
 | [runtime/defaults.hpp](runtime/defaults.hpp) | 声明产品路径使用的默认 STAR 兼容参数配置。 |
 | [runtime/execution_config.hpp](runtime/execution_config.hpp) | 运行期执行参数（接口与类型声明）。 |
-| [runtime/mapping_backends.cpp](runtime/mapping_backends.cpp) | 绑定所选 seed/window，绑定独立单双端 stitching。 |
-| [runtime/mapping_backends.hpp](runtime/mapping_backends.hpp) | 逐阶段后端选择与装配接口。 |
+| [runtime/mapping_backends.cpp](runtime/mapping_backends.cpp) | 单端比对未指定后端且索引含搜索扩展时，选择 Krinon。为种子搜索、建窗和拼接分别绑定实现。 |
+| [runtime/mapping_backends.hpp](runtime/mapping_backends.hpp) | 声明各阶段后端选项、按索引选择默认实现的函数和绑定接口。 |
 | [runtime/paired_alignment.cpp](runtime/paired_alignment.cpp) | 产品双端组件组装及并行执行，使用双端预处理和联合 mapper。 |
 | [runtime/paired_alignment.hpp](runtime/paired_alignment.hpp) | 双端 FASTQ 到 SAM 的运行选项、报告及入口函数。 |
 | [runtime/paired_plan.hpp](runtime/paired_plan.hpp) | 双端运行计划（接口与类型声明）。 |
@@ -169,7 +172,7 @@
 | [runtime/report.hpp](runtime/report.hpp) | 运行报告数据类型（接口与类型声明）。 |
 | [runtime/resources.hpp](runtime/resources.hpp) | 管理参考、索引、种子计划、配置的共享生命周期，不引入完整单双端配置。 |
 | [runtime/run_config.hpp](runtime/run_config.hpp) | 解析后的运行参数及来源（接口与类型声明）。 |
-| [runtime/single_alignment.cpp](runtime/single_alignment.cpp) | 单端产品编排及 profiling；阶段路径与普通路径保持相同 chunk 语义，并提供精确 mapping 墙钟计时。 |
+| [runtime/single_alignment.cpp](runtime/single_alignment.cpp) | 加载索引，设置单端窗口筛选和结果缓存，启动比对线程并报告耗时。 |
 | [runtime/single_alignment.hpp](runtime/single_alignment.hpp) | 单端 FASTQ 到 SAM 的运行选项、报告及入口函数。 |
 | [runtime/single_plan.hpp](runtime/single_plan.hpp) | 单端运行计划（接口与类型声明）。 |
 | [runtime/single_runner.cpp](runtime/single_runner.cpp) | 保留的通用单端 runner 占位实现，返回 unavailable；产品使用 single_alignment.cpp。 |
@@ -196,15 +199,15 @@
 | --- | --- |
 | [seed_search/base_compare.hpp](seed_search/base_compare.hpp) | 仅供 STAR 唯一命中延伸使用的有界机器字比较，保持首个差异位置与反向基因组 N 判定。 |
 | [seed_search/config.hpp](seed_search/config.hpp) | 种子搜索参数（接口与类型声明）。 |
-| [seed_search/delivery.hpp](seed_search/delivery.hpp) | Seed/hit 交付契约、按需共享的 source lease、源限定句柄、拥有型 cursor；按完整 hit、block 或 anchor 坐标同步借用。 |
-| [seed_search/interface.hpp](seed_search/interface.hpp) | 种子查找器与命中来源接口（接口与类型声明）。 |
+| [seed_search/delivery.hpp](seed_search/delivery.hpp) | 定义种子批次，以及访问命中、坐标和指定区域内匹配片段的接口。 |
+| [seed_search/interface.hpp](seed_search/interface.hpp) | 声明种子查找器、创建查找器的接口和单端建窗专用的搜索入口。 |
 | [seed_search/junction_projection.hpp](seed_search/junction_projection.hpp) | 保留的 STAR 合成命中拆分声明；共用产品命中投影实际在 sa_delivery.cpp 中实现。 |
-| [seed_search/krinon_search.cpp](seed_search/krinon_search.cpp) | 采样区间查询、精确 LCP 边界和有序种子调度。 |
-| [seed_search/krinon_search.hpp](seed_search/krinon_search.hpp) | 独立 Krinon 查询和 finder 绑定接口。 |
-| [seed_search/native_capability.hpp](seed_search/native_capability.hpp) | Read-only native byte finder/reference capability checks; no search or approximation. |
+| [seed_search/krinon_search.cpp](seed_search/krinon_search.cpp) | 查找精确的后缀区间，复用已完成的搜索。对符合条件的唯一整长命中，直接换算反向坐标。 |
+| [seed_search/krinon_search.hpp](seed_search/krinon_search.hpp) | 声明 Krinon 种子查询、搜索状态和单端搜索接口。 |
+| [seed_search/native_capability.hpp](seed_search/native_capability.hpp) | 检查当前查找器和参考序列能否按字节直接搜索种子。 |
 | [seed_search/native_trace.hpp](seed_search/native_trace.hpp) | 可选的 STAR SA 秩种子追踪值类型，与索引和逻辑命中接口分开。 |
 | [seed_search/plan.hpp](seed_search/plan.hpp) | 种子搜索绑定计划（接口与类型声明）。 |
-| [seed_search/sa_delivery.cpp](seed_search/sa_delivery.cpp) | 共用 occurrence 投影、独占 source 复用和 cursor 快照生命周期；连续 SA 读取与下一原生区间预取。 |
+| [seed_search/sa_delivery.cpp](seed_search/sa_delivery.cpp) | 把后缀数组命中换算为基因组坐标，拆分跨剪接点的命中，跳过所选窗口之外的片段。 |
 | [seed_search/sa_delivery.hpp](seed_search/sa_delivery.hpp) | 原生后缀种子记录及共用交付接口。 |
 | [seed_search/star_search.cpp](seed_search/star_search.cpp) | 现有 STAR 兼容多级 SAi/MMP 搜索和 seed 反向插入；绑定共用后缀交付设施。 |
 | [seed_search/star_search.hpp](seed_search/star_search.hpp) | 与 STAR 一致的种子搜索（接口与类型声明）。 |
@@ -243,13 +246,14 @@
 | --- | --- |
 | [stitching/blocks_overlap.cpp](stitching/blocks_overlap.cpp) | 相邻比对块的重叠处理（实现）。 |
 | [stitching/candidate.hpp](stitching/candidate.hpp) | 比对候选与转录本值类型（接口与类型声明）。 |
-| [stitching/config.hpp](stitching/config.hpp) | 拼接与 gap 参数（接口与类型声明）。 |
+| [stitching/config.hpp](stitching/config.hpp) | 定义空缺、剪接、末端延伸参数，以及是否连接同一对角线上的单端种子。 |
 | [stitching/extend_alignment.cpp](stitching/extend_alignment.cpp) | 与 STAR 一致的比对块延伸（实现）。 |
-| [stitching/krinon_bound.cpp](stitching/krinon_bound.cpp) | Krinon DP 前的保守窗口得分上界：放宽的两端延伸、read 跨度与 SJ 奖励。 |
-| [stitching/krinon_state.hpp](stitching/krinon_state.hpp) | 模块私有 seed 端口图、完整路径标签、共享历史和成功转移缓存。 |
-| [stitching/krinon_stitch.cpp](stitching/krinon_stitch.cpp) | 精确多标签 DAG 搜索、完整路径终检和考虑分数的候选保留。 |
+| [stitching/junction_filter.hpp](stitching/junction_filter.hpp) | 先用位图排除注释中不存在的剪接点或起点区域，再对其余位置精确查表。 |
+| [stitching/krinon_bound.cpp](stitching/krinon_bound.cpp) | 根据读段覆盖范围、两端可延伸长度和注释剪接点的加分，计算窗口得分上界。 |
+| [stitching/krinon_state.hpp](stitching/krinon_state.hpp) | 保存拼接路径历史、图中各状态的标签、剪接点过滤信息和已缓存的连接结果。 |
+| [stitching/krinon_stitch.cpp](stitching/krinon_stitch.cpp) | 搜索候选路径，直接处理简单窗口，跳过得分上界达不到入选门槛的窗口和连接。 |
 | [stitching/krinon_stitch.hpp](stitching/krinon_stitch.hpp) | 独立单双端 DP 工厂接口。 |
-| [stitching/krinon_transition.cpp](stitching/krinon_transition.cpp) | 上下文转移检查、成功图边、剪接评分及端延伸。 |
+| [stitching/krinon_transition.cpp](stitching/krinon_transition.cpp) | 检查种子能否连接，为空缺和剪接点打分，并延伸比对两端。 |
 | [stitching/paired_interface.hpp](stitching/paired_interface.hpp) | 独立于流水线组装的双端联合拼接内核接口。 |
 | [stitching/paired_stitch.cpp](stitching/paired_stitch.cpp) | 将双端窗口及 mate 约束适配到共用拼接内核。 |
 | [stitching/paired_stitch.hpp](stitching/paired_stitch.hpp) | 双端 STAR 拼接适配器工厂。 |
@@ -265,7 +269,7 @@
 
 | 文件 | 职责 |
 | --- | --- |
-| [tests/CMakeLists.txt](tests/CMakeLists.txt) | 核心测试与可选 STAR 差分测试注册，由项目根构建文件引入。 |
+| [tests/CMakeLists.txt](tests/CMakeLists.txt) | 注册单元测试、单端默认配置的命令行测试和可选的 STAR 对照测试。 |
 | [tests/architecture/check_architecture.py](tests/architecture/check_architecture.py) | 检查相对 include、模块依赖、头文件独立编译及单双端/窗口边界。 |
 | [tests/common/sha256_correctness.cpp](tests/common/sha256_correctness.cpp) | SHA-256 已知答案与流式测试，覆盖硬件加速和可移植后端。 |
 | [tests/fixtures/seed_edge_reads.fastq](tests/fixtures/seed_edge_reads.fastq) | 覆盖种子搜索边界条件的 FASTQ。 |
@@ -288,6 +292,7 @@
 | [tests/integration/run_stitch_diff.py](tests/integration/run_stitch_diff.py) | 用 STAR 运行窗口对拍单端拼接。 |
 | [tests/integration/run_stitch_edge_diff.py](tests/integration/run_stitch_edge_diff.py) | 在带注释边界输入上进行拼接对拍。 |
 | [tests/integration/run_window_chain_diff.py](tests/integration/run_window_chain_diff.py) | 比较种子、窗口及拼接阶段。 |
+| [tests/integration/single_defaults.py](tests/integration/single_defaults.py) | 检查两个单端入口、搜索扩展缺失或损坏时的行为、显式参数覆盖和双端默认配置。 |
 | [tests/integration/star_cli.py](tests/integration/star_cli.py) | 实际构建索引并测试 SE/PE 命令行、默认值、输出前缀和旧入口一致性；可选 STAR 对照。 |
 | [tests/integration/test_fragment_comparison.py](tests/integration/test_fragment_comparison.py) | 片段比较、重复次数及 FASTQ 身份回归测试。 |
 | [tests/integration/test_primary_comparison.py](tests/integration/test_primary_comparison.py) | 主比对比较字段契约测试。 |
@@ -296,6 +301,7 @@
 | [tests/output/concurrent_sink.cpp](tests/output/concurrent_sink.cpp) | 并发文件区间写入、fragment 邻接及输出故障测试。 |
 | [tests/pipeline/pe_link_smoke.cpp](tests/pipeline/pe_link_smoke.cpp) | 检查双端库独立链接。 |
 | [tests/pipeline/se_link_smoke.cpp](tests/pipeline/se_link_smoke.cpp) | 检查单端库独立链接。 |
+| [tests/pipeline/selection_memo.cpp](tests/pipeline/selection_memo.cpp) | 测试缓存键冲突、淘汰、并发访问和重复读段复用结果时的输出。 |
 | [tests/profiling/stage_progress_smoke.cpp](tests/profiling/stage_progress_smoke.cpp) | 检查阶段计时间隔及最终行。 |
 | [tests/reads/fastq_io_smoke.cpp](tests/reads/fastq_io_smoke.cpp) | 检查读入后端、EOF 与双端同步。 |
 | [tests/reads/input_dispatch_smoke.cpp](tests/reads/input_dispatch_smoke.cpp) | 检查类型化输入批次分派。 |
@@ -305,14 +311,14 @@
 | [tests/runtime/alignment_scheduler.cpp](tests/runtime/alignment_scheduler.cpp) | 并发/串行适配、有界在途批次、错误传播与取消唤醒测试。 |
 | [tests/sam/single_projection.cpp](tests/sam/single_projection.cpp) | 检查 FASTQ 字符串所有权、可选剪接标签、标签顺序及反向/NoQS/FASTA 的 SAM 输出。 |
 | [tests/seed_search/base_compare.cpp](tests/seed_search/base_compare.cpp) | 用 STAR 式标量循环核对四种方向、全部首个差异位置、碱基编码及保护区边界。 |
-| [tests/seed_search/equivalence.hpp](tests/seed_search/equivalence.hpp) | equivalence: module declarations and data contracts. |
-| [tests/seed_search/krinon_backends.cpp](tests/seed_search/krinon_backends.cpp) | seed/window 穷举和随机差分测试。 |
+| [tests/seed_search/equivalence.hpp](tests/seed_search/equivalence.hpp) | 当种子来自不同后缀区间或方向时，统一换算到基因组坐标后核对命中是否相同。 |
+| [tests/seed_search/krinon_backends.cpp](tests/seed_search/krinon_backends.cpp) | 用穷举和随机输入核对种子和窗口结果，覆盖反向命中和重复搜索。 |
 | [tests/seed_search/seed_binding_smoke.cpp](tests/seed_search/seed_binding_smoke.cpp) | 检查种子查找、游标与工作区绑定。 |
-| [tests/stitching/krinon_dp.cpp](tests/stitching/krinon_dp.cpp) | 图搜索穷举对照、上下文合并、mate 候选保留及工作区隔离测试。 |
+| [tests/stitching/krinon_dp.cpp](tests/stitching/krinon_dp.cpp) | 以穷举拼接为对照，检查得分上界、剪枝、候选保留和工作区隔离。 |
 | [tests/stitching/se_workspace.cpp](tests/stitching/se_workspace.cpp) | 验证 SE 内部工作区复用时零堆分配，以及容量不足时显式报错。 |
 | [tests/stitching/transition_oracle.hpp](tests/stitching/transition_oracle.hpp) | 独立 STAR 转移及无 indel 评分 oracle；图拓扑和分数账本检查。 |
 | [tests/support/snapshot.hpp](tests/support/snapshot.hpp) | 诊断快照与重放值类型约定；snapshotSeeds/compareSnapshots 仍是未实现声明。 |
-| [tests/window/workspace_reuse.cpp](tests/window/workspace_reuse.cpp) | 窗口工作区复用回归测试：合并、侧翼、双链、提前结束、容量和失败路径。 |
+| [tests/window/workspace_reuse.cpp](tests/window/workspace_reuse.cpp) | 测试窗口缓冲区复用、跨间隔合并、染色体边界、正反链处理和容量限制。 |
 
 ## third_party
 
@@ -329,7 +335,7 @@
 
 | 文件 | 职责 |
 | --- | --- |
-| [tools/CMakeLists.txt](tools/CMakeLists.txt) | 构建索引比较与阶段追踪程序，BUILD_TESTING 关闭时也可使用。 |
+| [tools/CMakeLists.txt](tools/CMakeLists.txt) | 独立于测试套件构建索引扩展工具、结果比较工具和阶段追踪工具。 |
 | [tools/benchmark/audit_io_migration.py](tools/benchmark/audit_io_migration.py) | 核对完整测试矩阵、加速比门槛、源码身份和清理结果。 |
 | [tools/benchmark/benchmark_backend_matrix.py](tools/benchmark/benchmark_backend_matrix.py) | 后端、I/O 与线程组合对拍及耗时/RSS 记录。 |
 | [tools/benchmark/benchmark_genome_generate.py](tools/benchmark/benchmark_genome_generate.py) | STAR 与 Krinon 索引生成基准。 |
@@ -340,17 +346,17 @@
 | [tools/benchmark/benchmark_stage_timing.py](tools/benchmark/benchmark_stage_timing.py) | 阶段计时开销基准。 |
 | [tools/benchmark/benchmark_stitch_stage_timing.py](tools/benchmark/benchmark_stitch_stage_timing.py) | 拼接重放计时开销基准。 |
 | [tools/benchmark/compare_primary.py](tools/benchmark/compare_primary.py) | 流式主比对与 multimap SAM 差异比较。 |
-| [tools/benchmark/compare_sam_fragments.cpp](tools/benchmark/compare_sam_fragments.cpp) | 逐片段全字段 SAM 多重集精确比较；序号索引和 FASTQ 身份验证/提取。 |
+| [tools/benchmark/compare_sam_fragments.cpp](tools/benchmark/compare_sam_fragments.cpp) | 按读段名或编号核对完整 SAM 记录，保留重复行。可按编号校验和抽取 FASTQ 读段。 |
 | [tools/benchmark/explain_stitch_diff.py](tools/benchmark/explain_stitch_diff.py) | SAM 差异片段的得分/覆盖见证及无 indel 消融归因。 |
 | [tools/benchmark/extract_sam_body.cpp](tools/benchmark/extract_sam_body.cpp) | 流式分离 SAM 头与正文，并校验记录数。 |
-| [tools/benchmark/report_io_migration.py](tools/benchmark/report_io_migration.py) | 从实测和差分记录生成迁移报告。 |
+| [tools/benchmark/report_io_migration.py](tools/benchmark/report_io_migration.py) | 用已记录的输入输出耗时、线程扩展效率、输出核对和清理结果生成英文 Markdown 报告。 |
 | [tools/benchmark/sam_compare_streams.py](tools/benchmark/sam_compare_streams.py) | 完整 SAM 和主比对工具共用的 GNU 外部排序字节流。 |
 | [tools/build_search_extension.cpp](tools/build_search_extension.cpp) | 搜索扩展构建工具。 |
 | [tools/oracle/build_star_seed_oracle.py](tools/oracle/build_star_seed_oracle.py) | 构建临时 STAR 种子追踪基线。 |
 | [tools/oracle/build_star_stitch_oracle.py](tools/oracle/build_star_stitch_oracle.py) | 构建临时 STAR 拼接追踪基线。 |
 | [tools/trace/mapping_stage_profile.cpp](tools/trace/mapping_stage_profile.cpp) | 复用并行调度的单双端阶段及初始化计时、各 workspace 工作量与最慢 read/pair stitching 记录。 |
 | [tools/trace/paired_stitch_trace.cpp](tools/trace/paired_stitch_trace.cpp) | 输出 Krinon 双端拼接追踪。 |
-| [tools/trace/save_stitch_example.py](tools/trace/save_stitch_example.py) | 保存可读的千条 read STAR/Krinon 示例。 |
+| [tools/trace/save_stitch_example.py](tools/trace/save_stitch_example.py) | 保存两版共用的输入窗口、STAR 和 Krinon 的拼接记录、STAR 的 SAM 输出及英文阅读说明。 |
 | [tools/trace/se_sam_trace.cpp](tools/trace/se_sam_trace.cpp) | 输出 Krinon 单端 SAM 追踪。 |
 | [tools/trace/seed_trace.cpp](tools/trace/seed_trace.cpp) | 输出 Krinon 种子搜索追踪。 |
 | [tools/trace/stitch_trace.cpp](tools/trace/stitch_trace.cpp) | 输出 Krinon 单端拼接追踪。 |
@@ -362,7 +368,7 @@
 | --- | --- |
 | [window/config.hpp](window/config.hpp) | 种子聚类与窗口参数（接口与类型声明）。 |
 | [window/interface.hpp](window/interface.hpp) | 窗口构建接口与工作区契约（接口与类型声明）。 |
-| [window/krinon_window.cpp](window/krinon_window.cpp) | 独立的有序窗口构建和 seed 分配。 |
+| [window/krinon_window.cpp](window/krinon_window.cpp) | 按种子顺序建窗，按需建立区间归属表，分配种子时复用建窗阶段已读出的命中。 |
 | [window/krinon_window.hpp](window/krinon_window.hpp) | 可替换窗口实现工厂。 |
 | [window/model.hpp](window/model.hpp) | 种子窗口与锚点数据类型；WindowJunction 用 STAR 的空值标记保存 junction。 |
 | [window/star_window.cpp](window/star_window.cpp) | STAR 顺序的 anchor 建窗、flank 扩展、block 分配；复用窗口容量并保留重叠/容量判定。 |
