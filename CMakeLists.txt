@@ -3,10 +3,15 @@ project(KrinonRefactored VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-# The recursive stitching hot path crosses translation-unit boundaries.
-# Release IPO lets the compiler optimize those calls while retaining a
-# portable non-IPO build when the selected toolchain does not support it.
-option(KRINON_ENABLE_RELEASE_IPO "Enable interprocedural optimization in Release" ON)
+# Match the measured Release build unless the caller selected a configuration.
+if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build configuration" FORCE)
+    set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS Debug Release RelWithDebInfo MinSizeRel)
+elseif(CMAKE_GENERATOR STREQUAL "Ninja Multi-Config" AND "Release" IN_LIST CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_DEFAULT_BUILD_TYPE Release CACHE STRING "Default Ninja configuration")
+endif()
+
+option(KRINON_ENABLE_RELEASE_IPO "Enable interprocedural optimization in Release" OFF)
 if(KRINON_ENABLE_RELEASE_IPO)
     include(CheckIPOSupported)
     check_ipo_supported(RESULT KRINON_IPO_SUPPORTED OUTPUT KRINON_IPO_ERROR

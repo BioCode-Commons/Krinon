@@ -17,6 +17,7 @@ int runAlignReads(int argc, char** argv) {
         std::uint32_t runThreadN = 1;
         std::string backend = "pread", outSAMorder = "Paired";
         krinon::star2711b::MappingBackendOptions mapping_backends;
+        bool explicit_backends = false;
         bool within = false, profile = false, runtime_profile = false;
         for (int i = 1; i < argc;) {
             const std::string_view flag(argv[i++]);
@@ -59,6 +60,7 @@ int runAlignReads(int argc, char** argv) {
                 const auto selected = value();
                 if (selected != "star" && selected != "krinon")
                     throw std::invalid_argument("backend must be star or krinon");
+                explicit_backends = true;
                 auto& destination = flag == "--seed-backend" ? mapping_backends.seed :
                     flag == "--window-backend" ? mapping_backends.window : mapping_backends.stitch;
                 destination = selected;
@@ -81,10 +83,13 @@ int runAlignReads(int argc, char** argv) {
         const std::filesystem::path sam(outFileNamePrefix + "Aligned.out.sam");
         if (!sam.parent_path().empty()) std::filesystem::create_directories(sam.parent_path());
         using namespace krinon::star2711b;
-        if (readFilesIn.size() == 1)
+        if (readFilesIn.size() == 1) {
+            if (!explicit_backends)
+                mapping_backends = MappingBackendOptions::singleEndDefaults(genomeDir);
             return runAlignSingleSam(SingleSamOptions{genomeDir, readFilesIn[0], sam,
                 std::move(command), profile, runThreadN, backend, outFileNamePrefix, within,
                 outSAMorder, mapping_backends}, runtime_profile);
+        }
         return runAlignPairedSam(PairedSamOptions{genomeDir, readFilesIn[0], readFilesIn[1],
             sam, std::move(command), runThreadN, backend, outFileNamePrefix, within,
             outSAMorder, mapping_backends}, runtime_profile);

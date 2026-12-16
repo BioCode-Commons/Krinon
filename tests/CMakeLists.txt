@@ -3,6 +3,9 @@ if(BUILD_TESTING)
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
     add_test(NAME star_cli COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/star_cli.py $<TARGET_FILE:krinon-refactored>)
+    add_test(NAME single_defaults COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/single_defaults.py
+        $<TARGET_FILE:krinon-refactored> $<TARGET_FILE:krinon-build-search-extension> master)
     add_test(NAME sam_multiset_comparison COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/test_sam_multiset.py)
     add_executable(single_projection_test tests/sam/single_projection.cpp)

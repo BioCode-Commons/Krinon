@@ -55,6 +55,7 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& options) {
             throw std::runtime_error("input-order output has been removed; use Paired");
         checked(requireAvailableStitchBackend(options.mapping_backends.stitch));
         const auto job_started = std::chrono::system_clock::now();
+        const bool krinon = options.mapping_backends.allKrinon();
         const bool profile = options.profile_stages;
         using Clock = std::chrono::steady_clock;
         const auto elapsed = [](Clock::time_point start) {
@@ -98,7 +99,8 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& options) {
         auto selector = makeStarAlignmentSelector();
         const auto selection = defaultStarSelectionConfig();
         const auto* requested = std::getenv("KRINON_SE_CANDIDATE");
-        const std::string candidate_mode = requested ? requested : "legacy";
+        const std::string_view candidate_mode = requested ? requested :
+            (krinon ? "anchor-pair" : "legacy");
         if (candidate_mode != "legacy" && candidate_mode != "full-unique" && candidate_mode != "anchor-pair")
             throw std::runtime_error("KRINON_SE_CANDIDATE must be legacy, full-unique or anchor-pair");
         if (candidate_mode == "full-unique") {
@@ -118,9 +120,7 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& options) {
         const SinglePipelineConfig pipeline_config{selection, filter, sj_config,
             sam, stitch_config, limits};
         const auto* reuse = std::getenv("KRINON_SE_MEMO");
-        const bool memoize = reuse && std::string_view(reuse) == "1" && !profile &&
-            options.mapping_backends.seed == "krinon" && options.mapping_backends.window == "krinon" &&
-            options.mapping_backends.stitch == "krinon";
+        const bool memoize = krinon && !profile && (!reuse || std::string_view(reuse) == "1");
         const auto compose = memoize ? composeMemoizedFastqPipeline : composeSinglePipeline;
         if (memoize) std::fprintf(stderr, "KRINON_SE_MEMO enabled=1 payload_mib=2048\n");
         auto pipeline = checked(compose(reference,

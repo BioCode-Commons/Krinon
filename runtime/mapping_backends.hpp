@@ -9,6 +9,11 @@ namespace krinon::star2711b {
 
 struct MappingBackendOptions {
     std::string seed = "star", window = "star", stitch = "star";
+
+    static MappingBackendOptions singleEndDefaults(const std::filesystem::path& directory);
+    bool allKrinon() const {
+        return seed == "krinon" && window == "krinon" && stitch == "krinon";
+    }
 };
 
 Result<std::shared_ptr<const ISeedFinder>> bindSeedBackend(std::string_view,

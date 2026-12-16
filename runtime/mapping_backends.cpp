@@ -14,6 +14,15 @@ Failure unavailableBackend(std::string message) {
 }
 }
 
+MappingBackendOptions MappingBackendOptions::singleEndDefaults(const std::filesystem::path& directory) {
+    // genomeGenerate alone produces the base index. If an extension is present,
+    // let the normal loader verify its identity and report any errors.
+    std::error_code error;
+    if (std::filesystem::exists(directory / krinon_search_extension_file, error) || error)
+        return {"krinon", "krinon", "krinon"};
+    return {};
+}
+
 Result<std::shared_ptr<const ISeedFinder>> bindSeedBackend(std::string_view name,
     const std::filesystem::path& directory, SearchIndexLease index, ReferenceLease reference,
     std::shared_ptr<const SeedSearchPlan> plan) {
