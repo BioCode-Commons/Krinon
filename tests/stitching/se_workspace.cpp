@@ -19,8 +19,89 @@ void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
 
 using namespace krinon::star2711b;
 using namespace krinon::star2711b::krinon_stitch;
+
+void checkSharedEdges() {
+    SharedSplices graph;
+    graph.nodes[0] = {120, 180};
+    graph.nodes[1] = {210, 270};
+    SharedSplices::Cursor cursor{2, SharedSplices::pending, 0, 3};
+    // One-base open tail. A contiguous read seed of length upper - start
+    // permits donors in [start + 1, upper] before the actual split is known.
+    const auto allows = [&](unsigned start, unsigned upper, int gap, unsigned minimum = 60) {
+        AlignmentWindow w{};
+        w.seeds = {{{50}, {start}, 1, 1, true, MateId::Second, JunctionId{0}},
+                   {{51}, {start + 1 + gap}, upper - start, 1, true, MateId::Second, JunctionId{0}}};
+        const auto relation = geometry(w.seeds[0], w.seeds[1]);
+        return graph.admits(cursor, initialPath(w, 0), w.seeds[1], relation, minimum);
+    };
+    if (allows(100,119,60) || !allows(100,120,60) || !allows(119,120,60) || allows(120,121,60))
+        throw std::runtime_error("wrong inclusive donor bounds");
+    if (allows(100,270,61) || !allows(100,271,61) || !allows(185,210,60))
+        throw std::runtime_error("unclosed first block skipped the last acceptor on equality");
+    if (!allows(100,119,59) || !allows(100,119,0,0) || !allows(100,119,-1,0))
+        throw std::runtime_error("short deletion or nonpositive gap required a splice");
+    cursor.begin = 0;
+    if (allows(185,210,60) || allows(100,271,61))
+        throw std::runtime_error("closed first block allowed a different successor");
+    cursor.count = 1;
+    if (!allows(185,210,60) || allows(185,209,60))
+        throw std::runtime_error("wrong second shared successor");
+    cursor.count = 2;
+    if (!allows(210,235,61))
+        throw std::runtime_error("exhausted chain constrained the second mate");
+}
+
+// Keep the old terminal scan as an independent check on the active chain.
+// The same graph is reused across sibling paths, including rejected joins.
+void checkSharedSplices(const TransitionEngine& engine) {
+    struct Block { unsigned start, end; int code; };
+    SharedSplices graph;
+    const auto check = [&](std::initializer_list<Block> second, bool expected, unsigned shared) {
+        FinishedPath path;
+        std::uint64_t read = 0;
+        const auto add = [&](Block b, unsigned mate) {
+            auto& s = path.segments[path.blocks++];
+            s.read = read;
+            s.genome = b.start;
+            s.length = b.end - b.start;
+            s.mate = mate;
+            s.following.code = b.code;
+            read += s.length + (b.code == -2);
+        };
+        add({100, 120, 1}, 0);
+        add({180, 190, -1}, 0);
+        add({195, 210, 0}, 0);
+        add({270, 280, -2}, 0);
+        add({280, 310, -3}, 0);
+        read = engine.read.mates[1].combined_forward_interval.begin.value;
+        for (auto b : second) add(b, 1);
+        auto original = path;
+        if (checkBlocks(original, engine, 0) != expected)
+            throw std::runtime_error("unexpected terminal splice check in fixture");
+        SharedSplices::Cursor cursor;
+        bool ok = true;
+        for (unsigned j = 1; ok && j < path.blocks; ++j)
+            ok = graph.close(cursor, path.segments[j-1], path.segments[j], j);
+        if (ok != expected || cursor.second != 5 || cursor.size != 2 || cursor.count != shared ||
+            (ok && !checkBlocks(path, engine, cursor.second)))
+            throw std::runtime_error("shared splice chain disagrees with the terminal scan");
+    };
+    // Two shared junctions despite different exon lengths and intervening indels.
+    check({{105,120,1}, {180,185,-2}, {185,210,0}, {270,315,0}}, true, 2);
+    check({{105,121,1}, {180,210,0}, {270,315,0}}, false, 0);
+    check({{105,120,1}, {180,210,0}, {271,315,0}}, false, 1);
+    // The first closed block ends exactly at, then one base beyond, acceptor 180.
+    check({{150,180,-2}, {180,210,1}, {270,315,0}}, false, 0);
+    check({{150,181,-1}, {186,210,1}, {270,315,0}}, true, 1);
+    // Either splice chain may end first. Touching mates do not overlap.
+    check({{105,120,1}, {180,230,0}}, true, 1);
+    check({{105,120,1}, {180,210,0}, {270,300,1}, {360,380,0}}, true, 2);
+    check({{310,330,1}, {390,410,0}}, true, 0);
+}
+
 int main() {
     try {
+        checkSharedEdges();
         constexpr std::array<std::array<unsigned, 4>, 6> motifs{{
             {2,3,0,2}, {1,3,0,1}, {2,1,0,2}, {1,3,2,1}, {0,3,0,1}, {2,3,0,3}}};
         for (unsigned code = 0; code < 65536; ++code) {
@@ -71,6 +152,13 @@ int main() {
             scratch.solve(engine);
             counting = false;
             if (allocations) throw std::runtime_error("gapped SE solve allocated heap memory");
+        }
+        {
+            auto pair = preparePairedFastq("@nodes/1", std::string(180, 'A'), std::string(180, 'I'),
+                "@nodes/2", std::string(180, 'T'), std::string(180, 'I'), 0);
+            TransitionEngine engine(*reference, pair.mapping.view(), window, settings,
+                scratch.histories, scratch.extensions, scratch.transitions);
+            checkSharedSplices(engine);
         }
 #ifndef KRINON_KEEP_PAIRED_HISTORY
         // Every path here opens at most one block, at the mate gap.

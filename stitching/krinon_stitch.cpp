@@ -32,10 +32,95 @@ struct FinalPath {
 
 using FinishedPath = FinalPath<block_capacity>;
 
-bool checkBlocks(FinishedPath&, const TransitionEngine&);
+// The first mate owns a chain of splice nodes. The overlapping part of the
+// second mate is a subpath in that same chain, with its own read coordinates,
+// lengths, motif annotations and scores kept in the ordinary segment history.
+// Only closed blocks contribute nodes. A final left extension preserves the
+// first donor, and a final right extension cannot introduce another splice.
+struct SharedSplices {
+    struct Node {
+        std::uint64_t donor, acceptor;
+        bool operator==(const Node&) const = default;
+    };
+    // First path [0, size), shared path [begin, begin + count).
+    // The active branch owns nodes below size. A sibling only overwrites
+    // the discarded suffix, so rollback needs just a copy of this cursor.
+    struct Cursor {
+        std::uint8_t size = 0, begin = 0, count = 0, second = 0;
+    };
+    static constexpr std::uint8_t pending = 255;
+    Node nodes[block_capacity - 1];
 
-template<std::size_t capacity>
-bool finish(const PathState& path, TransitionEngine& engine, FinalPath<capacity>& result) {
+    // A successful intron join leaves at least one base on each side.
+    // Moving its split shifts donor and acceptor equally. Short deletions
+    // and insertions need not consume a splice node, so leave them to join.
+    bool admits(Cursor cursor, const PathState& path, const WindowSeed& seed,
+                const Geometry& relation, std::uint64_t intron_min) const {
+        const auto next = cursor.begin + cursor.count;
+        if (!cursor.second || next == cursor.size || relation.covered ||
+            path.last.mate != static_cast<unsigned>(seed.mate)) return true;
+        const auto gap = std::int64_t(relation.genome_gap) - relation.read_gap;
+        if (gap <= 0 || std::uint64_t(gap) < intron_min) return true;
+        const auto upper = path.genome_end + (seed.read_start.value + seed.length - 1 - path.read_end);
+        const auto fits = [&](const Node& n) {
+            return n.donor > path.last.genome && n.donor <= upper &&
+                   n.acceptor - n.donor == std::uint64_t(gap);
+        };
+        if (cursor.begin != pending) return fits(nodes[next]);
+        // The first split could skip every node only beyond the last
+        // acceptor. On equality the last node still has to match.
+        if (upper > nodes[cursor.size - 1].acceptor) return true;
+        return std::any_of(nodes, nodes + cursor.size, fits);
+    }
+
+    bool close(Cursor& path, const Segment& before, const Segment& after, unsigned after_index) {
+        const auto code = before.following.code;
+        const auto end = before.genome + before.length;
+        if (code == -3) {
+            // crossMate has already extended both inner ends.
+            path.second = after_index;
+            path.begin = path.size && end > after.genome ? pending : path.size;
+            return true;
+        }
+        if (!path.second) {
+            if (code >= 0) nodes[path.size++] = {end, after.genome};
+            return true;
+        }
+        if (path.begin == pending) {
+            // Only now is the first block on this mate closed, even when
+            // this boundary is an indel. Intra-mate starts are increasing,
+            // so omitting indels from the chain preserves the strict test.
+            path.begin = 0;
+            while (path.begin < path.size && nodes[path.begin].acceptor < end) ++path.begin;
+        }
+        const auto next = path.begin + path.count;
+        if (code < 0 || next == path.size) return true;
+        if (nodes[next] != Node{end, after.genome}) return false;
+        ++path.count; // The second path now ends at the same node, not a copy.
+        return true;
+    }
+};
+
+template<bool simple = false>
+bool checkBlocks(FinishedPath&, const TransitionEngine&, unsigned second);
+
+Score scoreWithSpan(Score score, std::uint64_t span, double scale) {
+    if (scale != 0) {
+        score += int(std::ceil(std::log2(double(span)) * scale - 0.5));
+        score = std::max(0, score);
+    }
+    return score;
+}
+
+bool protrudes(const TransitionEngine& engine, const Segment& first, const Segment& before,
+               const Segment& after, const Segment& last) {
+    return first.genome > after.genome + first.read + engine.settings.protrusion ||
+        before.genome + before.length > last.genome + engine.read.budget.legacy_Lread -
+            last.read + engine.settings.protrusion;
+}
+
+template<bool exhaustive = false, std::size_t capacity>
+bool finish(const PathState& path, TransitionEngine& engine, FinalPath<capacity>& result, unsigned second = 0) {
     const auto& config = engine.settings.common;
     const auto length = engine.read.budget.legacy_Lread;
     if (path.read_end == 0) return false;
@@ -43,8 +128,14 @@ bool finish(const PathState& path, TransitionEngine& engine, FinalPath<capacity>
     result.blocks = capacity == 1 ? 1 : path.blocks;
     result.counts = path.counts;
     result.score = path.score;
-    if constexpr (capacity == 1) result.segments[0] = path.last;
-    else engine.histories.unpack(path, result.segments);
+#ifdef KRINON_KEEP_FULL_BLOCK_CHECK
+    constexpr bool simple = false;
+#else
+    constexpr bool simple = !exhaustive;
+#endif
+    const bool single = capacity == 1 || (simple && result.blocks == 1);
+    if (single) result.segments[0] = path.last;
+    else if constexpr (capacity > 1) engine.histories.unpack(path, result.segments);
     auto& first = result.segments[0];
     auto& last = result.segments[result.blocks - 1];
     auto read_end = path.read_end, genome_end = path.genome_end;
@@ -80,21 +171,27 @@ bool finish(const PathState& path, TransitionEngine& engine, FinalPath<capacity>
         (last.genome + length - last.read > chromosome.start.value + chromosome.length ||
          first.genome < chromosome.start.value + first.read)) return false;
     result.genome_length = genome_end + 1 - first.genome;
-    if constexpr (capacity == 1) {
+    if (single) {
         result.mapped = first.length;
         result.mate = first.mate;
-    } else if (!checkBlocks(result, engine)) return false;
-    const auto scale = engine.settings.score.scoreGenomicLengthLog2scale;
-    if (scale != 0) {
-        result.score += int(std::ceil(std::log2(double(last.genome + last.length - first.genome)) * scale - 0.5));
-        result.score = std::max(0, result.score);
+    } else if constexpr (capacity > 1) {
+        // A plain mate gap has no intron, annotation or within-mate boundary.
+        if (simple && result.blocks == 2 && first.mate != last.mate &&
+            first.following.code == -3 && !first.following.annotation) {
+            if (last.genome + last.length <= first.genome ||
+                (first.genome + first.length > last.genome &&
+                 protrudes(engine, first, first, last, last))) return false;
+            result.mapped = first.length + last.length;
+        } else if (!checkBlocks<simple>(result, engine, second)) return false;
     }
+    result.score = scoreWithSpan(result.score, last.genome + last.length - first.genome,
+                                 engine.settings.score.scoreGenomicLengthLog2scale);
     return true;
 }
 
-bool checkBlocks(FinishedPath& result, const TransitionEngine& engine) {
+template<bool simple>
+bool checkBlocks(FinishedPath& result, const TransitionEngine& engine, unsigned second) {
     const auto& config = engine.settings.common;
-    const auto length = engine.read.budget.legacy_Lread;
     const auto& first = result.segments[0];
     const auto& last = result.segments[result.blocks - 1];
     for (unsigned i = 0; i < result.blocks; ++i) result.mapped += result.segments[i].length;
@@ -140,13 +237,16 @@ bool checkBlocks(FinishedPath& result, const TransitionEngine& engine) {
     if (first.mate == last.mate) result.mate = first.mate;
     else {
         if (last.genome + last.length <= first.genome) return false;
-        unsigned second = 1;
-        while (result.segments[second - 1].following.code != -3) ++second;
+        const bool shared = second != 0;
+        if (!shared) {
+            second = 1;
+            while (result.segments[second - 1].following.code != -3) ++second;
+        }
         const auto& before = result.segments[second - 1];
         const auto& after = result.segments[second];
         if (before.genome + before.length > after.genome) {
-            if (first.genome > after.genome + first.read + engine.settings.protrusion ||
-                before.genome + before.length > last.genome + length - last.read + engine.settings.protrusion) return false;
+            if (protrudes(engine, first, before, after, last)) return false;
+            if (shared || (simple && (second == 1 || second + 1 == result.blocks || !result.spliced))) return true;
             unsigned a = 1, b = second + 1;
             while (a < second && result.segments[a].genome < after.genome + after.length) ++a;
             while (a < second && b < result.blocks) {
@@ -426,7 +526,18 @@ public:
     static constexpr unsigned paired_join_limit = reuse_history ? 65536 : 8192;
     static constexpr unsigned paired_result_limit = 8192;
 
-    template<bool indexed, bool bounded = false>
+    static bool shareSplices(const AlignmentWindow& window) {
+#ifdef KRINON_KEEP_FINAL_SPLICE_SCAN
+        return false;
+#else
+        // Seeds are in combined read order. Each mate needs two seeds
+        // to contribute a splice, regardless of the window orientation.
+        const auto& seeds = window.seeds;
+        return seeds.size() >= 4 && seeds[1].mate != seeds[seeds.size() - 2].mate;
+#endif
+    }
+
+    template<bool indexed, bool bounded = false, bool shared = false>
     bool solveDirect(TransitionEngine& engine, const Successors* successors,
                      const PairedPathBounds* bounds = nullptr, std::optional<Score> selected_best = {}) {
         histories.reset(false);
@@ -436,6 +547,7 @@ public:
         const auto& seeds = engine.window.seeds;
         const auto anchor = engine.window.last_anchor;
         FinishedPath finished;
+        SharedSplices splices;
         std::uint64_t order = 0;
         unsigned attempts = 0;
         const bool selected_only = selected_best.has_value();
@@ -451,16 +563,30 @@ public:
         }
         // Visiting children before their parent reproduces include-before-exclude
         // order. The ordinal replaces a stored seed chain for tie breaking.
-        const auto visit = [&](auto&& self, const PathState& path) -> bool {
+        const auto visit = [&](auto&& self, const PathState& path, SharedSplices::Cursor cursor) -> bool {
             const bool needs_anchor = anchor && !path.counts.anchors;
             const auto& last = seeds[path.last_seed];
             const auto follow = [&](std::uint32_t j) {
                 const auto relation = geometry(last, seeds[j]);
                 if constexpr (!indexed) if (relation.covered) return true;
+#ifndef KRINON_KEEP_ALL_SPLICE_EDGES
+                if constexpr (shared)
+                    if (!splices.admits(cursor, path, seeds[j], relation, settings.common.alignIntronMin)) return true;
+#endif
+                if constexpr (bounded)
+                    if (++attempts > paired_join_limit) return false;
                 PathState joined;
                 TailDomain domain;
                 if (!engine.join(path, j, relation, joined, bounded ? nullptr : &domain)) return true;
-                const bool complete = self(self, joined);
+                auto next = cursor;
+                bool compatible = true;
+                if constexpr (shared) {
+                    if (joined.blocks != path.blocks)
+                        compatible = splices.close(next, histories.closedBlock(joined), joined.last, path.blocks);
+                }
+                // A conflict between closed blocks persists for all descendants.
+                // Even a rejected child must release its history node below.
+                const bool complete = !compatible || self(self, joined, next);
                 // A successful join appends exactly one history node iff
                 // it opens a block. Finished candidates own their segments.
                 // Keep at most block_capacity - 1 nodes on the active path.
@@ -475,10 +601,8 @@ public:
                 for (; bits; bits &= bits - 1) {
                     const auto j = static_cast<std::uint32_t>(std::countr_zero(bits));
                     if (needs_anchor && j > *anchor) break;
-                    if constexpr (bounded) {
+                    if constexpr (bounded)
                         if (bounds && bounds->discard<false>(path, j, best, mate_scores, selected_only)) continue;
-                        if (++attempts > paired_join_limit) return false;
-                    }
                     if (!follow(j)) return false;
                 }
             } else {
@@ -495,7 +619,7 @@ public:
                 best > single_limit[path.last.mate]) return true;
             if constexpr (bounded)
                 if (bounds && bounds->discard<true>(path, path.last_seed, best, mate_scores, selected_only)) return true;
-            if (finish(path, engine, finished)) {
+            if (finish(path, engine, finished, shared ? cursor.second : 0)) {
                 finished.witness = order++;
                 results.retain(std::move(finished), settings.common.outFilterMultimapScoreRange, mate_scores);
                 best = std::max(best, results.bestScore());
@@ -512,7 +636,7 @@ public:
             // no root can reach a paired result.
             if (selected_only && seeds[i].mate == seeds.back().mate &&
                 best > single_limit[static_cast<unsigned>(seeds[i].mate)]) break;
-            if (!visit(visit, initialPath(engine.window, i))) return false;
+            if (!visit(visit, initialPath(engine.window, i), {})) return false;
             if (anchor == i) break;
         }
         results.complete();
@@ -529,7 +653,10 @@ public:
     void solve(TransitionEngine& engine, const SeedLinks* links = nullptr, std::optional<Score> selected_best = {}) {
         // At most 31 nonempty subsets fit even the smallest fixed workspace.
         if (!diagnostics && (sparse_single || direct_paired) && engine.window.seeds.size() <= direct_seed_limit) {
-            solveDirect<false>(engine, nullptr, nullptr, selected_best);
+            if (!sparse_single && shareSplices(engine.window))
+                solveDirect<false, false, true>(engine, nullptr, nullptr, selected_best);
+            else
+                solveDirect<false>(engine, nullptr, nullptr, selected_best);
             return;
         }
         if (sparse_single && !diagnostics) {
@@ -557,7 +684,9 @@ public:
                 bounds = &estimates;
             }
 #endif
-            if (solveDirect<true, true>(engine, &successors, bounds, selected_best)) return;
+            if (shareSplices(engine.window)
+                ? solveDirect<true, true, true>(engine, &successors, bounds, selected_best)
+                : solveDirect<true, true>(engine, &successors, bounds, selected_best)) return;
             mate_scores = saved;
         }
 #endif
@@ -825,7 +954,7 @@ public:
             const auto anchor = engine.window.last_anchor;
             if (!(anchor && *anchor > path.last_seed && path.counts.anchors == 0)) {
                 FinishedPath c;
-                if (finish(path, engine, c)) { c.seeds = selected; all.push_back(std::move(c)); }
+                if (finish</*exhaustive=*/true>(path, engine, c)) { c.seeds = selected; all.push_back(std::move(c)); }
             }
             for (std::uint32_t j = path.last_seed + 1; j < engine.window.seeds.size(); ++j) {
                 if (anchor && j > *anchor && path.counts.anchors == 0) continue;
@@ -1007,6 +1136,58 @@ AlignmentCandidate deliver(const FinalPath<capacity>& path, CandidateId id,
     return result;
 }
 
+// Two complete mates can share one continuous exon [begin,end). Its span
+// counts overlapping reference bases once, while both reads earn every match.
+bool emitSharedExon(const TransitionEngine& engine, Score positive_sj_bonus, const auto& emit) {
+    const auto& window = engine.window;
+    const auto& a = window.seeds[0];
+    const auto& b = window.seeds[1];
+    const auto& settings = engine.settings;
+    const auto& force = settings.force;
+    const auto& read = engine.read;
+    if (a.mate == b.mate || a.sjdb || b.sjdb || read.mates.size() != 2 ||
+        a.read_start.value != 0 || b.read_start.value != a.length + 1 ||
+        a.length != read.mates[static_cast<unsigned>(a.mate)].clipped_length ||
+        b.length != read.mates[static_cast<unsigned>(b.mate)].clipped_length ||
+        b.read_start.value + b.length != read.budget.legacy_Lread ||
+        !a.length || !b.length || engine.sequence[a.length] != BaseCode::MateSpacer ||
+        (window.last_anchor && *window.last_anchor > 1) ||
+        !settings.common.alignTranscriptsPerWindowNmax || !settings.common.alignSoftClipAtReferenceEnds ||
+        force[0][0] || force[0][1] || force[1][0] || force[1][1]) return false;
+
+    const auto begin = a.genome_start.value, right = b.genome_start.value;
+    const auto left_end = begin + a.length, end = right + b.length;
+    if (begin > right || right > left_end || left_end > end ||
+        settings.mate_gap > absent - end || settings.protrusion > absent - end) return false;
+    const auto span = end - begin;
+    const auto matched = a.length + b.length;
+    const auto score = scoreWithSpan(static_cast<Score>(matched), span,
+                                     settings.score.scoreGenomicLengthLog2scale);
+    // solveDirect visits the paired result first. Only strictly above both
+    // singleton limits does it avoid updating either running mate score.
+    const auto limit = std::int64_t(std::max(a.length, b.length)) +
+        settings.common.outFilterMultimapScoreRange + positive_sj_bonus;
+    if (score <= limit) return false;
+
+    // Both inner extensions stop at the spacer. Restore the per-read
+    // coordinates and mate boundary only for the ordinary output projection.
+    const auto initial = initialPath(window, 0);
+    FinalPath<2> path;
+    path.score = score;
+    path.genome_length = span;
+    path.mapped = matched;
+    path.counts = initial.counts;
+    path.counts.matches += b.length;
+    path.counts.unique += b.repeat_count == 1;
+    path.counts.anchors += b.anchor || window.last_anchor == 1;
+    path.blocks = 2;
+    path.segments[0] = initial.last;
+    path.segments[0].following.code = -3;
+    path.segments[1] = {b.read_start.value, right, b.length, absent, static_cast<unsigned>(b.mate), {}};
+    emit(path);
+    return true;
+}
+
 Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceView& view,
     const GenomeReferenceData& reference, GraphWorkspace& scratch, CandidateSet& out, bool exhaustive = false) {
     out = CandidateSet{};
@@ -1149,6 +1330,11 @@ Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceV
             scratch.mate_scores[path.mate] = std::max(scratch.mate_scores[path.mate], path.score);
             candidates.ordered.reserve(1);
             emit(path);
+#if !defined(KRINON_KEEP_SEPARATE_MATE_EXONS) && !defined(KRINON_KEEP_UNSELECTED_PATHS)
+        } else if (GraphWorkspace::direct_paired && selected_only && prune_windows &&
+                   window.seeds.size() == 2 && emitSharedExon(engine, scratch.positive_sj_bonus, emit)) {
+            // The shared exon supplied the only eligible result.
+#endif
         } else {
             if (exhaustive) scratch.solveExhaustive(engine);
 #ifndef KRINON_KEEP_UNSELECTED_PATHS

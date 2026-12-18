@@ -116,6 +116,86 @@ void compareSelection(const MappingRead& read, const CandidateSet& a, const Cand
         }
     }
 }
+
+std::uint64_t checkSharedExons(const std::string& text, const GenomeReferenceData& reference,
+    const IPairedStitcher& stitcher, StitchCommonConfig common, const ScoreConfig& score,
+    const CompatibilityLimits& limits) {
+    common.alignTranscriptsPerWindowNmax = 10;
+    const auto view = reference.view();
+    std::uint64_t cases = 0;
+    struct Example { unsigned left, right; int offset; unsigned protrusion = 0; };
+    constexpr Example examples[]{
+        {48,48,0}, {39,60,0}, {59,43,16},             // same start or end
+        {31,45,18}, {31,45,19}, {31,45,31},           // spans 63, 64 and touching
+        {60,3,57}, {60,4,56}, {60,5,55},              // below, at and above the single limit
+        {31,45,32}, {51,40,10}, {51,40,10,1},         // disjoint and contained
+        {31,45,-1}, {31,45,-1,1}, {31,45,-45,45}      // protrusion and reversed order
+    };
+    for (const bool reverse : {false, true})
+    for (const auto [left, right, offset, protrusion] : examples) {
+        auto r1 = text.substr(720, left);
+        auto r2 = reverseComplement(text.substr(720 + offset, right));
+        if (reverse) {
+            r1 = reverseComplement(text.substr(720 + offset, right));
+            r2 = text.substr(720, left);
+        }
+        auto input = preparePairedFastq("@shared/1", r1, std::string(r1.size(), 'I'),
+            "@shared/2", r2, std::string(r2.size(), 'I'), cases);
+        AlignmentWindow window{};
+        window.alive = true;
+        window.orientation = reverse ? Orientation::Reverse : Orientation::Forward;
+        window.seeds = {seed(0, 720, left, reverse), seed(left + 1, 720 + offset, right, !reverse)};
+        window.seeds[reverse].repeat_count = 3;
+        window.seeds[0].anchor = window.seeds[1].anchor = false;
+        window.last_anchor = reverse ? 0 : 1;
+        const PairedStitchConfig config{common, {}, 0, protrusion, false, false, true};
+        const auto check = [&](const AlignmentWindow& w, const PairedStitchConfig& cfg,
+                               const ScoreConfig& scoring, bool full = false) {
+            const WindowBatch windows{view.generation, {w}, {}};
+            auto workspace = checked(stitcher.createWorkspace(cfg, scoring, view, limits, {}));
+            CandidateSet actual, oracle;
+            checked(stitcher.stitchPair(input.mapping, windows, view, cfg, scoring, *workspace, actual));
+            krinon_stitch::Settings settings{cfg.common, scoring, cfg.force_end_extension,
+                cfg.alignMatesGapMax, cfg.protrusion_bases_max};
+            settings.join_collinear_seeds = cfg.join_collinear_seeds;
+            checked(krinon_stitch::exhaustiveReference(input.mapping.view(), windows, view,
+                reference, settings, oracle));
+            compareSelection(input.mapping.view(), oracle, actual, cfg.common.outFilterMultimapScoreRange);
+            if (!cfg.selected_alignments_only && snapshot(oracle) != snapshot(actual))
+                throw std::runtime_error("complete paired stream changed for consecutive exon blocks");
+            if (full) {
+                if (!actual.best) throw std::runtime_error("missing shared exon");
+                const auto& c = actual.candidates[actual.best->value];
+                const auto span = unsigned(offset) + right;
+                if (c.genome_length != span || c.metrics.score != Score(left + right) - (span < 64 ? 1 : 2) ||
+                    c.metrics.matches != left + right || c.metrics.unique_seeds != 1 || c.metrics.anchor_seeds != 1 ||
+                    c.blocks.size() != 2 || c.boundaries.size() != 1 || c.boundaries[0].kind != BoundaryKind::MateGap)
+                    throw std::runtime_error("shared exon lost mate projection, span penalty or seed credits");
+            }
+            ++cases;
+        };
+        check(window, config, score, offset >= 0 && unsigned(offset) <= left && unsigned(offset) + right >= left);
+        if (offset != 19) continue;
+        auto fallback = config;
+        fallback.selected_alignments_only = false;
+        check(window, fallback, score);
+        fallback = config;
+        fallback.force_end_extension[1][1] = true;
+        check(window, fallback, score);
+        fallback = config;
+        fallback.common.alignSoftClipAtReferenceEnds = false;
+        check(window, fallback, score);
+        auto unpenalized = score;
+        unpenalized.scoreGenomicLengthLog2scale = 0;
+        check(window, config, unpenalized);
+        auto annotated = window;
+        annotated.seeds[1].sjdb = JunctionId{0};
+        check(annotated, config, score);
+        --window.seeds[0].length;
+        check(window, config, score);
+    }
+    return cases;
+}
 }
 
 int main() {
@@ -185,7 +265,8 @@ int main() {
         common.alignSplicedMateMapLminOverLmate = 0.66;
         const ScoreConfig score{0, -8, -4, -8, -2, -2, -2, -2, 1, 2, -0.25};
         const CompatibilityLimits limits{650, 1024, 20, 10000, 255};
-        std::uint64_t cases = 0, legacy_differences = 0;
+        std::uint64_t cases = checkSharedExons(text, *reference, *krinon_pair, common, score, limits);
+        std::uint64_t legacy_differences = 0;
         struct Example { std::string sequence; std::vector<WindowSeed> seeds; };
         std::vector<Example> examples;
         examples.push_back({text.substr(100, 60), {seed(0,100,12),seed(8,108,16),seed(22,122,10),seed(35,135,12),seed(48,148,12)}});
@@ -812,6 +893,70 @@ int main() {
                 throw std::runtime_error("cross-mate join lost the doubly spliced alignment");
             compareSelection(input.mapping.view(), oracle, actual, common.outFilterMultimapScoreRange);
             ++cases;
+        }
+        // Four seeds exercise the small direct walk. In the five-seed
+        // case the same downstream exon also occurs at 270. The first
+        // branch disagrees with the other mate and its sibling must still
+        // reach the shared junction at 180. Doubling each seed enables the
+        // bounded walk, with exactly the same candidate paths.
+        {
+            auto sequence = text;
+            sequence[119] = sequence[180] = 'C';
+            sequence.replace(268, 37, sequence.substr(178, 37));
+            auto local_bases = std::make_shared<std::vector<BaseCode>>(*bases);
+            for (unsigned i = 0; i < sequence.size(); ++i)
+                (*local_bases)[i] = static_cast<BaseCode>(std::string_view("ACGT").find(sequence[i]));
+            auto local_storage = std::make_shared<GenomeStorage>(*storage);
+            local_storage->sequence_storage = local_bases;
+            local_storage->forward = *local_bases;
+            std::vector<SjdbEntry> junctions{
+                {{0}, {{120}, {180}}, {{120}, {180}}, Strand::Plus, Motif::GT_AG, 0, 0, {104}, {180}},
+                {{1}, {{120}, {270}}, {{120}, {270}}, Strand::Plus, Motif::GT_AG, 0, 0, {104}, {270}},
+                {{2}, {{121}, {181}}, {{121}, {181}}, Strand::Plus, Motif::Noncanonical, 0, 0, {105}, {181}}};
+            auto local = std::make_shared<GenomeReferenceData>(local_storage, junctions, std::vector<BaseCode>{}, 16);
+            const auto local_view = local->view();
+            const auto stitcher = checked(makeKrinonPairedStitcher(local));
+            auto options = common;
+            options.outFilterIntronMotifs = "None";
+            options.outSAMstrandField = "None";
+            PairedStitchConfig config{options, {}, 0, 0, false, false};
+            auto workspace = checked(stitcher->createWorkspace(config, scores, local_view, limits, {}));
+            krinon_stitch::Settings settings{options, scores};
+            settings.join_collinear_seeds = false;
+            for (const unsigned variant : {0u, 1u, 2u})
+            for (const bool reverse : {false, true})
+            for (const unsigned copies : {1u, 2u}) {
+                // A shift at both endpoints preserves intron length but
+                // cannot refer to the same splice node.
+                const auto shift = unsigned(variant == 1);
+                auto first = sequence.substr(100, 20) + sequence.substr(180, 30);
+                auto second = reverseComplement(sequence.substr(105 + shift, 15) +
+                                                sequence.substr(180 + shift, 35));
+                if (reverse) std::swap(first, second);
+                auto input = preparePairedFastq("@shared/1", first, std::string(50, 'I'),
+                    "@shared/2", second, std::string(50, 'I'), 0);
+                auto window = make_window(0, {});
+                window.orientation = reverse ? Orientation::Reverse : Orientation::Forward;
+                const auto append = [&](WindowSeed s, unsigned junction) {
+                    s.sjdb = JunctionId{junction};
+                    if (reverse) s.mate = s.mate == MateId::First ? MateId::Second : MateId::First;
+                    window.seeds.insert(window.seeds.end(), copies, s);
+                };
+                append(seed(0,100,20), 0);
+                append(seed(20,180,30), 0);
+                append(seed(51,105 + shift,15,1), variant == 2 ? 1 : 2 * shift);
+                if (variant == 2) append(seed(66,270,35,1), 1);
+                append(seed(66,180 + shift,35,1), 2 * shift);
+                const WindowBatch batch{local_view.generation, {window}, {}};
+                CandidateSet actual, oracle;
+                checked(stitcher->stitchPair(input.mapping, batch, local_view, config, scores, *workspace, actual));
+                checked(krinon_stitch::exhaustiveReference(input.mapping.view(), batch, local_view, *local, settings, oracle));
+                if (snapshot(actual) != snapshot(oracle) || !actual.best ||
+                    (actual.candidates[actual.best->value].metrics.score == 104) != (shift == 0))
+                    throw std::runtime_error("shared junction differs from exhaustive walk, variant " +
+                        std::to_string(variant) + "\n" + snapshot(actual) + "\n" + snapshot(oracle));
+                ++cases;
+            }
         }
         // A three-base insertion is needed for both copies to tie.
         // The mates overlap by 15 reference bases, so each copy must

@@ -115,6 +115,7 @@ public:
     }
     static std::size_t bytes(std::size_t capacity) { return capacity * (sizeof(Node) + 2 * sizeof(Slot)); }
     std::uint64_t append(std::uint64_t parent, const Segment& segment);
+    const Segment& closedBlock(const PathState& child) const { return nodes[child.history].segment; }
     // Only after reset(false): direct children never share a history node.
     void popDirect() { nodes.pop_back(); }
     void unpack(const PathState&, std::array<Segment, block_capacity>&) const;
