@@ -17,6 +17,7 @@ int runAlignReads(int argc, char** argv) {
         std::uint32_t runThreadN = 1;
         std::string backend = "pread", outSAMorder = "Paired";
         krinon::star2711b::MappingBackendOptions mapping_backends;
+        krinon::star2711b::OverlapConfig overlap{};
         bool explicit_backends = false;
         bool within = false, profile = false, runtime_profile = false;
         for (int i = 1; i < argc;) {
@@ -56,6 +57,9 @@ int runAlignReads(int argc, char** argv) {
                 outSAMorder = value();
                 if (outSAMorder != "Paired")
                     throw std::invalid_argument("--outSAMorder only supports Paired; input-order output has been removed");
+            } else if (flag == "--peOverlapNbasesMin" || flag == "--peOverlapMMp") {
+                if (!parseOverlapOption(flag, value(), overlap))
+                    throw std::invalid_argument("invalid value for " + std::string(flag));
             } else if (flag == "--seed-backend" || flag == "--window-backend" || flag == "--stitch-backend") {
                 const auto selected = value();
                 if (selected != "star" && selected != "krinon")
@@ -83,16 +87,16 @@ int runAlignReads(int argc, char** argv) {
         const std::filesystem::path sam(outFileNamePrefix + "Aligned.out.sam");
         if (!sam.parent_path().empty()) std::filesystem::create_directories(sam.parent_path());
         using namespace krinon::star2711b;
+        if (!explicit_backends)
+            mapping_backends = MappingBackendOptions::singleEndDefaults(genomeDir);
         if (readFilesIn.size() == 1) {
-            if (!explicit_backends)
-                mapping_backends = MappingBackendOptions::singleEndDefaults(genomeDir);
             return runAlignSingleSam(SingleSamOptions{genomeDir, readFilesIn[0], sam,
                 std::move(command), profile, runThreadN, backend, outFileNamePrefix, within,
                 outSAMorder, mapping_backends}, runtime_profile);
         }
         return runAlignPairedSam(PairedSamOptions{genomeDir, readFilesIn[0], readFilesIn[1],
             sam, std::move(command), runThreadN, backend, outFileNamePrefix, within,
-            outSAMorder, mapping_backends}, runtime_profile);
+            outSAMorder, mapping_backends, overlap}, runtime_profile);
     } catch (const std::exception& error) {
         std::cerr << "alignReads: " << error.what() << '\n';
         return 2;

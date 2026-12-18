@@ -189,7 +189,7 @@ bool legacyBefore(const std::vector<std::uint32_t>& a, const std::vector<std::ui
     return a.size() > b.size();
 }
 
-// Set to false to use the original longest-coverage rule for both read types.
+// Set to false to use the original longest-coverage rule for single reads.
 constexpr bool single_ordered_ties = true;
 
 class WindowResults {
@@ -202,10 +202,10 @@ public:
         if (direct_order) return a.witness < b.witness;
         return witness_before ? witness_before(order_context, a.witness, b.witness) : legacyBefore(a.seeds, b.seeds);
     }
-    void reset(std::size_t capacity, bool single, bool direct = false) {
+    void reset(const TransitionEngine& engine, bool direct = false) {
         direct_order = direct;
-        maximum = capacity;
-        ordered_ties = single && single_ordered_ties;
+        maximum = engine.settings.common.alignTranscriptsPerWindowNmax;
+        ordered_ties = engine.read.mates.size() == 1 ? single_ordered_ties : !engine.settings.join_collinear_seeds;
         storage.clear();
         best = std::numeric_limits<Score>::min();
     }
@@ -252,8 +252,8 @@ public:
                     const auto& other = storage[j];
                     if (other.mate == candidate.mate || other.score < candidate.score ||
                         overlap(candidate, other) != candidate.mapped) continue;
-                    dominated[i] = other.score > candidate.score || other.mapped > candidate.mapped ||
-                        before(candidate, other);
+                    dominated[i] = other.score > candidate.score ||
+                        (!ordered_ties && other.mapped > candidate.mapped) || before(candidate, other);
                 }
             }
             std::size_t i = 0;
@@ -289,6 +289,7 @@ public:
         complete();
     }
     const FinishedPath& operator[](std::size_t position) const { return storage[position]; }
+    Score bestScore() const { return best; }
     std::size_t capacity() const { return storage.capacity(); }
     std::size_t size() const { return storage.size(); }
 private:
@@ -312,6 +313,7 @@ public:
             (common.alignTranscriptsPerReadNmax - 1) / common.alignTranscriptsPerWindowNmax : 0;
         const auto* diagnostic = std::getenv("KRINON_STITCH_GRAPH_STATS");
         diagnostics = diagnostic && std::string_view(diagnostic) == "1";
+        extensions.collect_stats = transitions.collect_stats = diagnostics;
     }
     ~GraphWorkspace() override {
         if (diagnostics) std::osyncstream(std::cerr) << "stitch_graph windows=" << windows_seen
@@ -363,6 +365,27 @@ public:
             }
             return true;
         }
+        // Across mates the genome coordinate can move backwards. Within
+        // one mate, join() rejects covered ends and (in short-read mode)
+        // equal shifts. Clipping overlap moves both starts by the same amount.
+        void buildPaired(const AlignmentWindow& window, bool allow_collinear) {
+            const auto& seeds = window.seeds;
+            std::uint64_t later[2]{}, read_end[64], genome_end[64];
+            for (auto i = seeds.size(); i-- > 0;) {
+                const auto mate = static_cast<unsigned>(seeds[i].mate);
+                const auto r = read_end[i] = seeds[i].read_start.value + seeds[i].length;
+                const auto g = genome_end[i] = seeds[i].genome_start.value + seeds[i].length;
+                auto bits = later[mate ^ 1];
+                for (auto same = later[mate]; same; same &= same - 1) {
+                    const auto j = std::countr_zero(same);
+                    const auto eligible = (r < read_end[j]) & (g < genome_end[j]) &
+                        (allow_collinear | (read_end[j] - r != genome_end[j] - g));
+                    bits |= std::uint64_t(eligible) << j;
+                }
+                later[mate] |= std::uint64_t{1} << i;
+                mask[i] = bits;
+            }
+        }
         bool build(const AlignmentWindow& window, std::size_t limit) {
             const auto& seeds = window.seeds;
             if (seeds.size() > std::size(mask)) return false;
@@ -387,36 +410,76 @@ public:
         }
     };
     static constexpr bool extend_single_seed = true; // false keeps the original direct walk
+#ifdef KRINON_KEEP_PAIRED_GRAPH
+    static constexpr bool direct_paired = false;
+#else
+    static constexpr bool direct_paired = true;
+#endif
     static constexpr unsigned direct_seed_limit = 5;
     static constexpr unsigned direct_path_limit = 128;
 
-    template<bool indexed>
-    void solveDirect(TransitionEngine& engine, const Successors* successors) {
+#ifdef KRINON_KEEP_PAIRED_HISTORY
+    static constexpr bool reuse_history = false;
+#else
+    static constexpr bool reuse_history = true;
+#endif
+    static constexpr unsigned paired_join_limit = reuse_history ? 65536 : 8192;
+    static constexpr unsigned paired_result_limit = 8192;
+
+    template<bool indexed, bool bounded = false>
+    bool solveDirect(TransitionEngine& engine, const Successors* successors,
+                     const PairedPathBounds* bounds = nullptr, std::optional<Score> selected_best = {}) {
         histories.reset(false);
         extensions.reset();
-        transitions.reset();
-        results.reset(settings.common.alignTranscriptsPerWindowNmax, true, true);
+        transitions.reset(bounded);
+        results.reset(engine, true);
         const auto& seeds = engine.window.seeds;
         const auto anchor = engine.window.last_anchor;
         FinishedPath finished;
         std::uint64_t order = 0;
+        unsigned attempts = 0;
+        const bool selected_only = selected_best.has_value();
+        auto best = selected_best.value_or(std::numeric_limits<Score>::min());
+        std::int64_t single_limit[2]{};
+        if (selected_only) {
+            // A single mate can earn each read base once, plus at most one
+            // annotation reward per boundary. Include ties at the cutoff.
+            const auto margin = std::int64_t(settings.common.outFilterMultimapScoreRange) +
+                std::int64_t(positive_sj_bonus) * std::int64_t(std::min<std::size_t>(seeds.size(), block_capacity) - 1);
+            for (unsigned mate = 0; mate < 2; ++mate)
+                single_limit[mate] = std::int64_t(engine.read.mates[mate].clipped_length) + margin;
+        }
         // Visiting children before their parent reproduces include-before-exclude
         // order. The ordinal replaces a stored seed chain for tie breaking.
-        const auto visit = [&](auto&& self, const PathState& path) -> void {
+        const auto visit = [&](auto&& self, const PathState& path) -> bool {
             const bool needs_anchor = anchor && !path.counts.anchors;
             const auto& last = seeds[path.last_seed];
             const auto follow = [&](std::uint32_t j) {
                 const auto relation = geometry(last, seeds[j]);
-                if constexpr (!indexed) if (relation.covered) return;
+                if constexpr (!indexed) if (relation.covered) return true;
                 PathState joined;
                 TailDomain domain;
-                if (engine.join(path, j, relation, joined, &domain)) self(self, joined);
+                if (!engine.join(path, j, relation, joined, bounded ? nullptr : &domain)) return true;
+                const bool complete = self(self, joined);
+                // A successful join appends exactly one history node iff
+                // it opens a block. Finished candidates own their segments.
+                // Keep at most block_capacity - 1 nodes on the active path.
+                if constexpr (bounded && reuse_history)
+                    if (joined.blocks != path.blocks) histories.popDirect();
+                return complete;
             };
             if constexpr (indexed) {
-                for (auto bits = successors->mask[path.last_seed]; bits; bits &= bits - 1) {
+                auto bits = successors->mask[path.last_seed];
+                if constexpr (bounded && PairedPathBounds::tight)
+                    if (bounds) bits = bounds->viableSuccessors(path, bits, best);
+                for (; bits; bits &= bits - 1) {
                     const auto j = static_cast<std::uint32_t>(std::countr_zero(bits));
                     if (needs_anchor && j > *anchor) break;
-                    follow(j);
+                    if constexpr (bounded) {
+                        if (bounds && bounds->discard<false>(path, j, best, mate_scores, selected_only)) continue;
+                        if (++attempts > paired_join_limit) return false;
+                    }
+                    if (!follow(j)) return false;
                 }
             } else {
                 for (auto j = path.last_seed + 1; j < seeds.size(); ++j) {
@@ -424,39 +487,80 @@ public:
                     follow(j);
                 }
             }
-            if (needs_anchor && *anchor > path.last_seed) return;
-            if constexpr (indexed) if (!((successors->finishes >> path.last_seed) & 1)) return;
+            if (needs_anchor && *anchor > path.last_seed) return true;
+            if constexpr (indexed) if (!((successors->finishes >> path.last_seed) & 1)) return true;
+            // This suppresses only the single-mate result. Children that
+            // cross the spacer have already been visited.
+            if (selected_only && seeds[path.first_seed].mate == last.mate &&
+                best > single_limit[path.last.mate]) return true;
+            if constexpr (bounded)
+                if (bounds && bounds->discard<true>(path, path.last_seed, best, mate_scores, selected_only)) return true;
             if (finish(path, engine, finished)) {
                 finished.witness = order++;
                 results.retain(std::move(finished), settings.common.outFilterMultimapScoreRange, mate_scores);
+                best = std::max(best, results.bestScore());
+                // More attempts must not grow the candidate pool beyond
+                // the previous walk's budget. Restart the exact graph instead.
+                if constexpr (bounded && reuse_history)
+                    if (results.size() >= paired_result_limit) return false;
             }
+            return true;
         };
         for (std::uint32_t i = 0; i < seeds.size(); ++i) {
             if constexpr (indexed) if (!((successors->starts >> i) & 1)) continue;
-            visit(visit, initialPath(engine.window, i));
+            // Seeds are in combined read order. From the last mate onward
+            // no root can reach a paired result.
+            if (selected_only && seeds[i].mate == seeds.back().mate &&
+                best > single_limit[static_cast<unsigned>(seeds[i].mate)]) break;
+            if (!visit(visit, initialPath(engine.window, i))) return false;
             if (anchor == i) break;
         }
         results.complete();
+        return true;
     }
     bool canExtendSingleSeed(const AlignmentWindow& window) const {
         // Keep graph observation and unusual retention settings on the original path.
-        return extend_single_seed && sparse_single && !diagnostics && window.seeds.size() == 1 &&
-            !window.seeds.front().sjdb && window.seeds.front().mate == MateId::First &&
+        return extend_single_seed && !diagnostics && window.seeds.size() == 1 &&
+            (sparse_single ? !window.seeds.front().sjdb && window.seeds.front().mate == MateId::First : direct_paired) &&
             (!window.last_anchor || *window.last_anchor == 0) &&
             settings.common.alignTranscriptsPerWindowNmax != 0 &&
             settings.common.outFilterMultimapScoreRange >= 0;
     }
-    void solve(TransitionEngine& engine, const SeedLinks* links = nullptr) {
+    void solve(TransitionEngine& engine, const SeedLinks* links = nullptr, std::optional<Score> selected_best = {}) {
+        // At most 31 nonempty subsets fit even the smallest fixed workspace.
+        if (!diagnostics && (sparse_single || direct_paired) && engine.window.seeds.size() <= direct_seed_limit) {
+            solveDirect<false>(engine, nullptr, nullptr, selected_best);
+            return;
+        }
         if (sparse_single && !diagnostics) {
-            // At most 31 nonempty subsets fit even the smallest fixed workspace.
-            if (engine.window.seeds.size() <= direct_seed_limit)
-                return solveDirect<false>(engine, nullptr);
             Successors successors;
             const auto limit = std::min<std::size_t>(direct_path_limit, results.capacity());
             if (links ? successors.filtered(*links, engine.window.seeds.size(), limit)
-                      : successors.build(engine.window, limit))
-                return solveDirect<true>(engine, &successors);
+                      : successors.build(engine.window, limit)) {
+                solveDirect<true>(engine, &successors);
+                return;
+            }
         }
+#ifndef KRINON_KEEP_PAIRED_LARGE_GRAPH
+        if (direct_paired && !sparse_single && !diagnostics && engine.window.seeds.size() <= 64) {
+            Successors successors;
+            successors.buildPaired(engine.window, settings.join_collinear_seeds);
+            // Most geometrically possible chains fail join(). Bound actual
+            // attempts (each adds at most one history node), then restart the
+            // exact graph search if needed. Only mate scores span windows.
+            const auto saved = mate_scores;
+            const PairedPathBounds* bounds = nullptr;
+#ifndef KRINON_KEEP_ALL_PAIRED_PATHS
+            PairedPathBounds estimates;
+            if (bound_applicable && settings.common.outFilterMultimapScoreRange >= 0 && engine.window.seeds.size() >= 8) {
+                estimates.build(engine, successors.mask);
+                bounds = &estimates;
+            }
+#endif
+            if (solveDirect<true, true>(engine, &successors, bounds, selected_best)) return;
+            mate_scores = saved;
+        }
+#endif
         using Clock = std::chrono::steady_clock;
         const auto started = diagnostics ? Clock::now() : Clock::time_point{};
         const auto& seeds = engine.window.seeds;
@@ -477,7 +581,7 @@ public:
             success_begin.resize(count + 1); deferred_begin.resize(count + 1);
             previous_same_end.assign(count, absent);
         } else relations.resize(count * count);
-        results.reset(settings.common.alignTranscriptsPerWindowNmax, sparse_single);
+        results.reset(engine);
         ++windows_seen;
         for (std::uint32_t i = 0; i < count; ++i) {
             initial.push_back(initialPath(engine.window, i));
@@ -714,7 +818,7 @@ public:
     }
     void solveExhaustive(TransitionEngine& engine) {
         histories.reset(); extensions.reset(); transitions.reset();
-        results.reset(settings.common.alignTranscriptsPerWindowNmax, engine.read.mates.size() == 1);
+        results.reset(engine);
         std::vector<FinishedPath> all;
         std::vector<std::uint32_t> selected;
         const auto visit = [&](auto&& self, const PathState& path) -> void {
@@ -912,13 +1016,17 @@ Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceV
     const auto& config = scratch.settings.common;
     // A discarded low-scoring window must not free capacity that the original
     // traversal would have consumed before reaching a later window.
-    // Keep the cheap batch proof for the common case and the existing PE policy.
+    // Use the cheap batch proof first. Only final-selection callers can
+    // discard extra paired windows after the tighter capacity proof.
     // The exhaustive oracle must not share any window pruning with production.
     bool prune_windows = !exhaustive && scratch.bound_applicable &&
         windows.windows.size() <= scratch.bound_window_limit;
     const bool single_bound = !exhaustive && scratch.bound_applicable && read.mates.size() == 1;
+    const bool selected_only = !exhaustive && scratch.bound_applicable && scratch.settings.selected_alignments_only &&
+        !scratch.tracing() && config.outFilterMultimapScoreRange >= 0;
+    const bool prove_capacity = single_bound || selected_only;
     std::uint64_t remaining = 0;
-    if (single_bound && !prune_windows) {
+    if (prove_capacity && !prune_windows) {
         // Each nonempty seed subset gives at most one result. Only the
         // windows preceding the last live one can trigger the stop rule.
         const auto width = config.alignTranscriptsPerWindowNmax;
@@ -942,7 +1050,7 @@ Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceV
                 "alignTranscriptsPerReadNmax", "remaining stitch windows were skipped"});
             break;
         }
-        if (single_bound && !prune_windows) {
+        if (prove_capacity && !prune_windows) {
             // remaining includes this window. C + remaining * W < P proves
             // that even the unpruned suffix cannot reach the legacy stop rule.
             // Division avoids overflow; the capacity check above ensures C < P.
@@ -951,7 +1059,7 @@ Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceV
                     config.alignTranscriptsPerWindowNmax)
                 prune_windows = true; // Valid for the entire remaining suffix.
             --remaining;
-            if (!prune_windows && out.best) scratch.recordSingleWindowCapacityBlock();
+            if (single_bound && !prune_windows && out.best) scratch.recordSingleWindowCapacityBlock();
         }
         SeedLinks permitted;
         const SeedLinks* links = nullptr;
@@ -997,8 +1105,25 @@ Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceV
                 if (scratch.settings.score.scoreGenomicLengthLog2scale == -0.25 &&
                     threshold >= bonus + 64) required += 2;
             }
-            const auto bound = windowScoreBound(reference, read, window, reward, required);
-            const bool skip = bound.maximum < required && (single_bound ||
+            const std::array<Score, 2>* mate_limits = nullptr;
+#ifndef KRINON_KEEP_PAIRED_WINDOW_BOUND
+            if (selected_only) {
+                // A skipped mate score below the final selection threshold
+                // can only affect other unselected scores. Capacity is safe
+                // even if every remaining window fills all of its slots.
+                const auto& seeds = window.seeds;
+                const auto mate = seeds.front().mate;
+                if (seeds.back().mate == mate) {
+                    const auto bonus = std::int64_t(reward) *
+                        std::int64_t(std::min<std::size_t>(seeds.size(), block_capacity) - 1);
+                    const auto upper = std::int64_t(read.mates[static_cast<unsigned>(mate)].clipped_length) + bonus;
+                    if (upper < required && std::all_of(seeds.begin(), seeds.end(),
+                            [mate](const auto& seed) { return seed.mate == mate; })) continue;
+                }
+            } else if (!single_bound) mate_limits = &scratch.mate_scores;
+#endif
+            const auto bound = windowScoreBound(reference, read, window, reward, required, mate_limits);
+            const bool skip = bound.maximum < required && (single_bound || selected_only ||
                 (bound.mates[0] <= scratch.mate_scores[0] && bound.mates[1] <= scratch.mate_scores[1]));
             if (single_bound) scratch.recordSingleWindowBound(skip);
             if (skip) continue;
@@ -1021,11 +1146,14 @@ Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceV
             if (!finish(initialPath(window, 0), engine, path)) continue;
             // A nonnegative score range admits the sole result against its own
             // window best, independently of the best score of previous windows.
-            scratch.mate_scores[0] = std::max(scratch.mate_scores[0], path.score);
+            scratch.mate_scores[path.mate] = std::max(scratch.mate_scores[path.mate], path.score);
             candidates.ordered.reserve(1);
             emit(path);
         } else {
             if (exhaustive) scratch.solveExhaustive(engine);
+#ifndef KRINON_KEEP_UNSELECTED_PATHS
+            else if (selected_only && prune_windows) scratch.solve(engine, links, static_cast<Score>(best));
+#endif
             else scratch.solve(engine, links);
             if (scratch.results.size() == 0) continue;
             candidates.ordered.reserve(scratch.results.size());
@@ -1085,11 +1213,21 @@ private:
 
 class PairedStitcher final : public IPairedStitcher {
 public:
-    explicit PairedStitcher(std::shared_ptr<const GenomeReferenceData> reference) : reference_(std::move(reference)) {}
+    explicit PairedStitcher(std::shared_ptr<const GenomeReferenceData> reference)
+        : reference_(std::move(reference)) {
+#ifndef KRINON_KEEP_PAIRED_TRANSITIONS
+        junction_filter_ = std::make_shared<JunctionFilter>(reference_->junctions());
+#endif
+    }
     std::string_view backendId() const noexcept override { return "krinon-paired-stitch-v1"; }
     Result<std::unique_ptr<StageWorkspace>> createWorkspace(const PairedStitchConfig& config, const ScoreConfig& score,
         const ReferenceView& reference, const CompatibilityLimits&, const WorkspaceBudget&) const override {
         Settings settings{config.common, score, config.force_end_extension, config.alignMatesGapMax, config.protrusion_bases_max};
+        settings.join_collinear_seeds = config.join_collinear_seeds;
+        settings.junction_filter = junction_filter_;
+#ifndef KRINON_KEEP_PAIRED_WINDOW_BOUND
+        settings.selected_alignments_only = config.selected_alignments_only;
+#endif
         return std::unique_ptr<StageWorkspace>(std::make_unique<GraphWorkspace>(std::string(reference.semantic_id),
             std::move(settings), std::string(backendId())));
     }
@@ -1099,6 +1237,7 @@ public:
     }
 private:
     std::shared_ptr<const GenomeReferenceData> reference_;
+    std::shared_ptr<const JunctionFilter> junction_filter_;
 };
 
 } // namespace

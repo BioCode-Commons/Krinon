@@ -6,6 +6,7 @@
 #include <optional>
 #include "../common/types.hpp"
 #include "mapping_backends.hpp"
+#include "../pipeline/paired_end/overlap_config.hpp"
 
 namespace krinon::star2711b {
 
@@ -21,6 +22,7 @@ struct PairedSamOptions {
     bool outSAMunmappedWithin = true;
     std::string outSAMorder = "Paired";
     MappingBackendOptions mapping_backends;
+    OverlapConfig overlap{};
 };
 
 struct PairedSamReport {

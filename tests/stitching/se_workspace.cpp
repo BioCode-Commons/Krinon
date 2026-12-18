@@ -72,6 +72,39 @@ int main() {
             counting = false;
             if (allocations) throw std::runtime_error("gapped SE solve allocated heap memory");
         }
+#ifndef KRINON_KEEP_PAIRED_HISTORY
+        // Every path here opens at most one block, at the mate gap.
+        // Thousands of sibling paths must fit a pool frozen at one node.
+        auto pair = preparePairedFastq("@pe/1", std::string(60, 'A'), std::string(60, 'I'),
+            "@pe/2", std::string(60, 'T'), std::string(60, 'I'), 0);
+        auto paired_settings = settings;
+        paired_settings.score.scoreGenomicLengthLog2scale = 0;
+        GraphWorkspace direct("test", paired_settings, "paired-test");
+        direct.histories.preallocate(1);
+        for (const unsigned count : {13u, 16u, 13u}) {
+            window.seeds.clear();
+            for (unsigned i = 0; i < count; ++i)
+                window.seeds.push_back({{3 * i}, {300 + 3 * i}, 3, 1, true, MateId::First, {}});
+            window.seeds.push_back({{61}, {310}, 10, 1, true, MateId::Second, {}});
+            GraphWorkspace::Successors successors;
+            successors.buildPaired(window, true);
+            TransitionEngine engine(*reference, pair.mapping.view(), window, paired_settings,
+                direct.histories, direct.extensions, direct.transitions);
+            const bool completed = direct.solveDirect<true, true>(engine, &successors);
+            if (completed != (count == 13))
+                throw std::runtime_error("unexpected paired walk attempt limit");
+            if (completed && (direct.results.size() != 1 || direct.results[0].score != 120))
+                throw std::runtime_error("recycling a history node changed a retained candidate");
+            if (!completed) {
+                GraphWorkspace fallback("test", paired_settings, "paired-test");
+                TransitionEngine retry(*reference, pair.mapping.view(), window, paired_settings,
+                    fallback.histories, fallback.extensions, fallback.transitions);
+                fallback.solve(retry);
+                if (fallback.results.size() != 1 || fallback.results[0].score != 120)
+                    throw std::runtime_error("graph restart lost the best pair");
+            }
+        }
+#endif
         // Exhaustion must report a failure rather than silently grow/truncate.
         WorkVector<unsigned> tiny; tiny.freeze(1); tiny.push_back(1);
         bool failed = false;

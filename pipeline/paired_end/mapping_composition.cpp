@@ -72,14 +72,17 @@ public:
     bool timing_enabled = false;
     std::uint64_t stage_ns[3]{};
     std::uint64_t calls = 0;
-    template<class Operation>
-    Status timed(unsigned stage, Operation&& operation) {
-        if (!timing_enabled) return operation();
-        const auto started = Clock::now();
-        auto status = operation();
-        stage_ns[stage] += std::chrono::duration_cast<std::chrono::nanoseconds>(
-            Clock::now() - started).count();
-        return status;
+    template<bool timed, class Operation>
+    Status runStage(unsigned stage, Operation&& operation) {
+        if constexpr (timed) {
+            const auto started = Clock::now();
+            auto status = operation();
+            stage_ns[stage] += std::chrono::duration_cast<std::chrono::nanoseconds>(
+                Clock::now() - started).count();
+            return status;
+        } else {
+            return operation();
+        }
     }
 private:
     WorkspaceIdentity identity_;
@@ -95,7 +98,12 @@ public:
         : reference_(std::move(reference)), seed_(std::move(seed)),
           window_(std::move(window)), stitch_(std::move(stitch)),
           config_(std::move(config)),
-          semantic_id_(reference_->view().semantic_id) {}
+          semantic_id_(reference_->view().semantic_id) {
+#ifndef KRINON_KEEP_PAIRED_SEED_STREAM
+        reduce_seeds_ = window_->backendId() == "krinon-window-v1" &&
+            config_.window.winAnchorMultimapNmax > 0;
+#endif
+    }
 
     std::string_view backendId() const noexcept override {
         return "star-2.7.11b-paired-candidate-v1";
@@ -124,11 +132,22 @@ public:
     Status mapPair(const PairedMappingRead& typed, StageWorkspace& workspace,
                    CandidateSet& out) const override {
         auto* stages = static_cast<PairedMapperWorkspace*>(&workspace);
+        return stages->timing_enabled ? mapImpl<true>(typed, stages, out) :
+                                        mapImpl<false>(typed, stages, out);
+    }
+private:
+    template<bool timed>
+    Status mapImpl(const PairedMappingRead& typed, PairedMapperWorkspace* stages,
+                   CandidateSet& out) const {
         const auto& read = typed.view();
         stages->reset();
-        if (stages->timing_enabled) ++stages->calls;
+        if constexpr (timed) ++stages->calls;
         auto& seeds = stages->seeds;
-        if (auto status = stages->timed(0, [&] { return seed_->find(read, *stages->seed, seeds); });
+        if (auto status = stages->runStage<timed>(0, [&] {
+                return reduce_seeds_ ? seed_->findForPairedWindows(
+                    read, *stages->seed, seeds, config_.window.winBinNbits) :
+                    seed_->find(read, *stages->seed, seeds);
+            });
             std::holds_alternative<Failure>(status)) return status;
         if (seeds.markers.normal_early_stop) {
             out = CandidateSet{};
@@ -138,7 +157,7 @@ public:
         }
         auto& windows = stages->windows;
         const auto view = reference_->view();
-        if (auto status = stages->timed(1, [&] { return window_->build(
+        if (auto status = stages->runStage<timed>(1, [&] { return window_->build(
                 read, seeds, view, config_.window, *stages->window, windows); });
             std::holds_alternative<Failure>(status)) return status;
         if (windows.markers.normal_early_stop) {
@@ -147,16 +166,16 @@ public:
             out.markers = windows.markers;
             return std::monostate{};
         }
-        return stages->timed(2, [&] { return stitch_->stitchPair(
+        return stages->runStage<timed>(2, [&] { return stitch_->stitchPair(
             typed, windows, view, config_.stitch, config_.score, *stages->stitch, out); });
     }
-private:
     ReferenceLease reference_;
     std::shared_ptr<const ISeedFinder> seed_;
     std::shared_ptr<const IWindowBuilder> window_;
     std::shared_ptr<const IPairedStitcher> stitch_;
     PairedCandidateMappingConfig config_;
     std::string semantic_id_;
+    bool reduce_seeds_ = false;
 };
 
 } // namespace

@@ -73,6 +73,8 @@ void checkKrinonOverlap(const IWindowBuilder& builder, const IWindowBuilder& bas
         {{{60,160,20},{80,180,20}}, 2},
         {{{70,170,10},{60,160,40}}, 2},
         {{{80,180,20},{60,260,40}}, 2},
+        // Replace the first seed in a full window and reject its shorter, equal-start subset.
+        {{{10,110,10},{20,150,10},{30,190,10},{40,230,10},{5,105,12},{5,105,8}}, 4},
     };
     seeds.markers = {};
     source.fail = false;

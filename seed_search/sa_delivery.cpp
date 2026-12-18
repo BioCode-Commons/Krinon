@@ -73,6 +73,9 @@ public:
         revert_strand_ = read.revert_strand;
     }
     SuffixSeedSearchResult native;
+#ifndef KRINON_RECHECK_FIRST_MATE
+    KrinonSeedSearch::FirstMateCache first_mate;
+#endif
     const OccurrenceSourceIdentity& identity() const noexcept override { return identity_; }
     Result<std::unique_ptr<ISeedHitCursor>> open(OccurrenceHandle handle) const override {
         // Explicit cursors retain just the selected seed. Synchronous mapping
@@ -411,15 +414,19 @@ public:
     }
     Status find(const MappingRead& read, StageWorkspace& workspace,
                 SeedBatch& out) const override {
-        return collect(read, workspace, out, nullptr);
+        return collect(read, workspace, out, false);
+    }
+    Status findForPairedWindows(const MappingRead& read, StageWorkspace& workspace,
+                                SeedBatch& out, unsigned bin_bits) const override {
+        return collect(read, workspace, out, false, bin_bits);
     }
     Status findForSingleWindows(const MappingRead& read, StageWorkspace& workspace,
                                 SeedBatch& out) const override {
-        return collect(read, workspace, out, window_search_);
+        return collect(read, workspace, out, true);
     }
 private:
     Status collect(const MappingRead& read, StageWorkspace& workspace, SeedBatch& out,
-                   const KrinonSeedSearch* window_search) const {
+                   bool single_windows, std::optional<unsigned> paired_bins = {}) const {
         auto* actual = static_cast<SuffixSeedWorkspace*>(&workspace);
         auto reclaimed = out.occurrences.reclaim(actual->resources.get());
         auto source = std::unique_ptr<SuffixSeedOccurrenceSource>(
@@ -428,8 +435,15 @@ private:
         source->reset(read);
         auto& native = source->native;
         native.splits.swap(out.splits);
-        const auto status = window_search ? window_search->searchImpl(read, native, true)
-                                          : search_->search(read, native);
+        // Only exclusive publications from this workspace can be reclaimed.
+#ifdef KRINON_RECHECK_FIRST_MATE
+        auto* cache = static_cast<KrinonSeedSearch::FirstMateCache*>(nullptr);
+#else
+        auto* cache = &source->first_mate;
+#endif
+        const auto status = window_search_ ?
+            window_search_->searchImpl(read, native, single_windows, cache, paired_bins) :
+            search_->search(read, native);
         if (std::holds_alternative<Failure>(status))
             return std::get<Failure>(std::move(status));
         out.seeds.clear();

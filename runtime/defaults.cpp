@@ -36,6 +36,7 @@ PairedStitchConfig defaultStarPairedStitchConfig() {
     result.alignMatesGapMax = 0;
     result.protrusion_bases_max = 0;
     result.protrusion_concordant_pair = false;
+    result.join_collinear_seeds = false;
     return result;
 }
 

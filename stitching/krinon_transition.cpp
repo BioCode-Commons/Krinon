@@ -218,8 +218,11 @@ ExtensionCache::Entry& ExtensionCache::slot(const ExtensionKey& key) {
 
 Extension TransitionEngine::extend(const ExtensionKey& key) {
     auto& entry = extensions.slot(key);
-    if (entry.generation == extensions.generation && entry.key == key) { ++extensions.hits; return entry.value; }
-    ++extensions.misses;
+    if (entry.generation == extensions.generation && entry.key == key) {
+        if (extensions.collect_stats) ++extensions.hits;
+        return entry.value;
+    }
+    if (extensions.collect_stats) ++extensions.misses;
     const auto result = extendUncached(key);
     entry = {extensions.generation, key, result};
     return result;
@@ -291,11 +294,13 @@ bool TransitionEngine::join(const PathState& from, std::uint32_t next,
     if (from.blocks == block_capacity || relation.covered) return false;
     // A zero diagonal shift creates no junction. STAR's short-read search
     // leaves this connection to extension, even for touching seeds.
-    if (!settings.join_collinear_seeds && relation.read_gap == relation.genome_gap) return false;
+    // A cross-mate geometry also has zero gaps, but still needs crossMate().
     const auto& seed = window.seeds[next];
+    const auto mate = static_cast<unsigned>(seed.mate);
+    if (!settings.join_collinear_seeds && from.last.mate == mate && relation.read_gap == relation.genome_gap)
+        return false;
     to = from;
     const auto junction = seed.sjdb.encoded();
-    const auto mate = static_cast<unsigned>(seed.mate);
     if (junction != absent && from.last.junction == junction && from.last.mate == mate &&
         seed.read_start.value == from.read_end + 1 && from.genome_end + 1 < seed.genome_start.value) {
         const auto& annotated = reference.junctions()[junction];
@@ -319,17 +324,35 @@ bool TransitionEngine::join(const PathState& from, std::uint32_t next,
             const SegmentTransitionKey key{from.last_seed, next, to.last};
             auto& cached = transitions.slot(key);
             if (domain || cached.generation != transitions.generation || !(cached.key == key)) {
-                ++transitions.misses;
+                if (transitions.collect_stats) ++transitions.misses;
                 auto delta = to;
                 delta.counts = {};
                 delta.score = 0;
                 SegmentTransition value;
-                if (!sameMate(delta, seed, relation, value.former, value.opens_block, domain)) return false;
+                if (!sameMate(delta, seed, relation, value.former, value.opens_block, domain)) {
+#ifndef KRINON_RETRY_FAILED_JOINS
+                    // The two seed IDs fix the end coordinates and geometry.
+                    // sameMate sees only that geometry, the keyed open tail,
+                    // and zero local counts. A prefix over budget below is
+                    // different: it cannot disqualify any other prefix.
+                    if (transitions.cache_failures && !domain) {
+                        cached.generation = transitions.generation;
+                        cached.key = key;
+                        cached.value.failed = true;
+                    }
+#endif
+                    return false;
+                }
                 value.latter = delta.last;
                 value.added = delta.counts;
                 value.score = delta.score;
                 cached = {transitions.generation, key, value};
-            } else ++transitions.hits;
+            } else {
+                if (transitions.collect_stats) ++transitions.hits;
+#ifndef KRINON_RETRY_FAILED_JOINS
+                if (cached.value.failed) return false;
+#endif
+            }
             const auto& delta = cached.value;
             if (from.counts.mismatches + delta.added.mismatches > read.budget.mismatch_limit)
                 return false;
@@ -384,7 +407,15 @@ bool TransitionEngine::sameMate(PathState& path, const WindowSeed& seed, const G
     const auto donor = [&](int offset) { return genome[genome_end + offset]; };
     const auto acceptor = [&](int offset) { return genome[acceptor_end + offset]; };
 
-    if (read_gap >= 32 && genome_gap >= 32 && read.mates.size() == 1) {
+    // join() dispatches across the mate spacer separately. Both seed
+    // endpoints, and thus the intervening bases, belong to this mate.
+    // Cacheable local failures must use the full read mismatch limit.
+#ifdef KRINON_KEEP_PAIRED_TRANSITIONS
+    const bool fast_same_mate = read.mates.size() == 1;
+#else
+    constexpr bool fast_same_mate = true;
+#endif
+    if (fast_same_mate && read_gap >= 32 && genome_gap >= 32) {
         const auto* q = sequence.data() + read_end + 1;
         const auto* g = genome.data() + genome_end + 1;
         const auto errors = genome_gap >= read_gap
@@ -461,7 +492,7 @@ bool TransitionEngine::sameMate(PathState& path, const WindowSeed& seed, const G
         // For V valid gap positions and E mismatches in the whole affected
         // range, the net gains are V-E matches and V-2E score points.
         const auto lo = std::min(1, split + 1), hi = std::max(read_gap, split);
-        if (read.mates.size() == 1 && hi >= lo && !legacy_recount) {
+        if (fast_same_mate && hi >= lo && !legacy_recount) {
             int valid = 0, errors = 0;
             int offset = lo;
             for (; offset <= hi; ++offset) {

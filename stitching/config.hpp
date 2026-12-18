@@ -34,6 +34,11 @@ struct PairedStitchConfig {
     std::array<std::array<bool, 2>, 2> force_end_extension;
     std::uint64_t alignMatesGapMax, protrusion_bases_max;
     bool protrusion_concordant_pair;
+    // False selects STAR short-read joins within each mate and STAR tie order.
+    bool join_collinear_seeds = true;
+    // The caller consumes only STAR-selected alignments at the same score
+    // range. Weaker candidates may be omitted before selection.
+    bool selected_alignments_only = false;
 };
 
 } // namespace krinon::star2711b

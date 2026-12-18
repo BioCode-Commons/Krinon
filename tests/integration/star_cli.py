@@ -83,6 +83,51 @@ with tempfile.TemporaryDirectory(prefix="krinon-star-cli-") as temp:
                 assert records(Path(prefix + "Aligned.out.sam")) == records(actual)
                 assert statistics(Path(prefix + "Log.final.out")) == statistics(out / "Log.final.out")
                 assert Path(prefix + "SJ.out.tab").read_bytes() == (out / "SJ.out.tab").read_bytes()
+    # A shorter mate contained in the longer one exercises the projection
+    # back to PE on both strands. One mismatching base over 100 matching
+    # bases passes the default ratio, while 1 over 99 does not.
+    pairs = []
+    for n in (100, 101):
+        a = genome[500:650]
+        for error in ("exact", "mismatch", "N"):
+            b = a[20:20+n]
+            if error != "exact":
+                replacement = "N" if error == "N" else ("G" if b[30] != "G" else "T")
+                b = b[:30] + replacement + b[31:]
+            pairs.extend([(a, revcomp(b)), (revcomp(b), a)])
+    pairs.append((genome[100:200], revcomp(genome[250:350])))  # no overlap
+    for i, mate in enumerate(mates):
+        mate.write_text("".join(f"@r{j}\n{pair[i]}\n+\n{'I' * len(pair[i])}\n"
+                                 for j, pair in enumerate(pairs)))
+    def overlap_rows(minimum, ratio=None):
+        args = ["--peOverlapNbasesMin", str(minimum)]
+        if ratio is not None:
+            args.extend(["--peOverlapMMp", str(ratio)])
+        legacy = root / "overlap.sam"
+        run("alignPairedSam", index, *mates, legacy, *args)
+        options = ["--readFilesIn", *map(str, mates), "--outSAMunmapped", "Within", *args]
+        run("--genomeDir", index, *options, cwd=root)
+        actual = records(root / "Aligned.out.sam")
+        assert actual == records(legacy)
+        if star:
+            subprocess.run([star, "--genomeDir", root / "star-index", *options],
+                           cwd=root, check=True, capture_output=True, timeout=60)
+            assert actual == records(root / "Aligned.out.sam")
+        return [actual[i:i+2] for i in range(0, len(actual), 2)]
+
+    disabled = overlap_rows(0)
+    enabled = overlap_rows(20)
+    assert enabled == overlap_rows(20, 0.01)
+    exact = overlap_rows(20, 0)
+    assert enabled != disabled and enabled[-1] == disabled[-1]
+    assert enabled[2:6] == disabled[2:6] and enabled[8:12] != disabled[8:12]
+    assert exact[8:12] == disabled[8:12]
+    for flag, token in (("--peOverlapNbasesMin", "-1"), ("--peOverlapNbasesMin", "1x"),
+                        ("--peOverlapMMp", "nan"), ("--peOverlapMMp", "-0.1"),
+                        ("--peOverlapMMp", "1")):
+        run("--genomeDir", index, "--readFilesIn", *mates, flag, token, ok=False, cwd=root)
+        run("alignPairedSam", index, *mates, root / "invalid.sam", flag, token, ok=False)
+
     # Exercise multiple batches, all IO aliases, normal/profile paths and PE.
     for mate_number, mate in enumerate(mates):
         with mate.open("w") as out:

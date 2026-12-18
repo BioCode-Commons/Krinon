@@ -14,6 +14,7 @@
 #include "alignment_scheduler.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -46,7 +47,8 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& options) {
         checked(requireAvailableStitchBackend(options.mapping_backends.stitch));
         const auto job_started = std::chrono::system_clock::now();
         auto reference=checked(loadGenomeReference(options.genome_dir));
-        SuffixArrayIndexBackend backend({}, options.mapping_backends.seed != "krinon");
+        const bool merge = options.overlap.peOverlapNbasesMin != 0;
+        SuffixArrayIndexBackend backend({}, merge || options.mapping_backends.seed != "krinon");
         SearchIndexRequest request{"krinon-sa",options.genome_dir/"index.sa",{}};
         auto index = checked(backend.load(request, reference));
         const SeedDeliveryContract delivery{SeedContract::Star2711bEquivalent,
@@ -64,7 +66,9 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& options) {
             storage.chromosome_bin_bits-win_bits,
             (storage.forward.size()+reference->synthetic().size())/(1ULL<<win_bits)+1,
             9, 4, 50, 10, 10000, 0, 0};
-        const auto stitch_config = defaultStarPairedStitchConfig();
+        auto stitch_config = defaultStarPairedStitchConfig();
+        // The SAM pipeline consumes only the final selection and its best score.
+        stitch_config.selected_alignments_only = options.mapping_backends.stitch == "krinon";
         const auto score = defaultStarScoreConfig();
         const CompatibilityLimits limits{650, 1024, 20, 10000, 255};
         const WorkspaceBudget budget{std::numeric_limits<std::uint64_t>::max(), 128};
@@ -72,6 +76,21 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& options) {
             window_config, stitch_config, score, limits};
         auto mapper = checked(composePairedCandidateMapper(reference, finder,
             builder, stitcher, candidate_config));
+        std::shared_ptr<const ISingleCandidateMapper> merged_mapper;
+        std::shared_ptr<const IPairedOverlapRefiner> overlap;
+        if (merge) {
+            // Merged reads can exceed the lengths covered by Krinon's seed
+            // optimizations. Use the STAR prefix table in the same SA index.
+            auto single_finder = options.mapping_backends.seed == "star" ? finder :
+                checked(bindSeedBackend("star", options.genome_dir, index, reference, seed_plan));
+            // A weak single-read window can become the best pair after rescoring
+            // both copies of the overlap. Keep STAR's window retention here.
+            auto single_stitch = checked(bindSingleStitchBackend("star", reference));
+            merged_mapper = checked(composeSingleCandidateMapper(reference, single_finder,
+                builder, single_stitch, {window_config, defaultStarSingleStitchConfig(),
+                                         score, limits}));
+            overlap = checked(makeStarPairedOverlapRefiner(reference));
+        }
         auto selector = makeStarAlignmentSelector();
         const auto selection = defaultStarSelectionConfig();
         const auto filter = defaultStarReadFilterConfig();
@@ -82,9 +101,13 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& options) {
         auto projector = makeStarPairedSamProjector();
         const auto sj_config = defaultStarSjOutputConfig();
         const PairedPipelineConfig pipeline_config{selection, filter, sj_config,
-            paired_sam, stitch_config, OverlapConfig{0, 0}, score, limits};
-        auto pipeline = checked(composePairedPipeline(reference,
-            PairedKernelBundle{mapper, {}, {}, selector, projector},
+            paired_sam, stitch_config, options.overlap, score, limits};
+        const auto* reuse = std::getenv("KRINON_PE_MEMO");
+        const bool memoize = options.mapping_backends.allKrinon() &&
+            (!reuse || std::string_view(reuse) == "1");
+        const auto compose = memoize ? composeMemoizedPairedFastqPipeline : composePairedPipeline;
+        auto pipeline = checked(compose(reference,
+            PairedKernelBundle{mapper, merged_mapper, overlap, selector, projector},
             pipeline_config));
         sam.command_line_full = options.command_line;
         sam.command_line_user = sam.command_line_full;

@@ -14,6 +14,7 @@
 #include <sstream>
 #include <stdexcept>
 using namespace krinon::star2711b;
+std::string windows(const WindowBatch& batch);
 namespace {
 template<class T> T checked(Result<T> result) {
     if (std::holds_alternative<Failure>(result))
@@ -256,6 +257,136 @@ void checkUniqueEnds(const std::filesystem::path& directory) {
         for (auto& base : query) base = base == 'A' ? 'T' : base == 'C' ? 'G' : base == 'G' ? 'C' : 'A';
         check(query, simple);
     }
+
+    // A whole first mate can skip its initial reverse walk. The second
+    // mate's offset changes STAR's condition, so that walk still contributes
+    // to the counters even if the seed is ultimately deduplicated.
+    StarSeedSearch baseline(index, reference, search.config());
+    KrinonSeedSearch::FirstMateCache cache;
+    KrinonSeedSearch::FirstMateCache paired_cache;
+    SuffixSeedSearchResult reused, paired;
+    const auto check_pair = [&](const std::string& a, const std::string& b) {
+        auto input = preparePairedFastq("@ends/1", a, std::string(a.size(), 'I'),
+            "@ends/2", b, std::string(b.size(), 'I'), 0);
+        SuffixSeedSearchResult expected, actual, windows;
+        checked(baseline.search(input.mapping.view(), expected));
+        checked(search.search(input.mapping.view(), actual));
+        checked(search.searchImpl(input.mapping.view(), windows, true));
+        checked(search.searchImpl(input.mapping.view(), reused, false, &cache));
+        if (snapshot(reused) != snapshot(actual) || cache.valid != (a.find('N') == std::string::npos))
+            throw std::runtime_error("first mate reuse changed native seed stream");
+        if (snapshot(expected, true) != snapshot(actual, true) ||
+            !test::sameSeeds(expected, actual, *index, *reference) ||
+            snapshot(windows) != snapshot(actual))
+            throw std::runtime_error("paired whole hits changed counters or occurrences");
+        checked(search.searchImpl(input.mapping.view(), paired, false, &paired_cache, 8));
+        if (snapshot(paired, true) != snapshot(actual, true))
+            throw std::runtime_error("paired window delivery changed seed counters or markers");
+        if (a == left && b == right && snapshot(paired) != snapshot(actual))
+            throw std::runtime_error("paired window delivery lost repeated end occurrences");
+    };
+    check_pair(clean, border);
+    check_pair(clean, right); // Shorter R2 changes no_good_piece_length.
+    check_pair(clean, std::string(151, 'N'));
+    check_pair(clean, border);
+    check_pair(border, clean);
+    check_pair(left, right);
+    check_pair(clean, left.substr(0, 40)); // One start, repeated full hit.
+    check_pair(clean.substr(0, 49), right.substr(111));
+    check_pair(clean.substr(0, 67) + "N" + clean.substr(68),
+               border.substr(0, 113) + "N" + border.substr(114));
+
+    // A whole ordinary hit and all its unique subpieces are redundant
+    // only if they fit a single bin. Keep the raw delivery intact in both
+    // cases, including opposite orientations and mixed multiplicities.
+    auto plan = std::make_shared<SeedSearchPlan>(SeedSearchPlan{
+        {SeedContract::Star2711bEquivalent, HitOrder::BackendNative, true, true, true, 1,
+         std::string(star_seed_search_domain)}, {}, search.config(), {}});
+    auto finder = makeSuffixSeedFinder(index, reference, plan,
+        std::make_unique<KrinonSeedSearch>(index, reference, extension, search.config()), "krinon-seed-v1");
+    auto work = checked(finder->createWorkspace({}, {}));
+    auto original = checked(makeStarWindowBuilder(reference));
+    auto reduced = checked(makeKrinonWindowBuilder(reference));
+    auto reversed = clean;
+    std::reverse(reversed.begin(), reversed.end());
+    for (auto& base : reversed) base = base == 'A' ? 'T' : base == 'C' ? 'G' : base == 'G' ? 'C' : 'A';
+    for (const unsigned shift : {4u, 8u}) {
+        const auto bins = (reference->starGenome().size() >> shift) + 1;
+        WindowConfig layout{50, shift, 8 - shift, bins, 9, 4, 50, 10, 100, 0, 0};
+        auto sw = checked(original->createWorkspace(layout, reference->view(), {}, {}));
+        auto kw = checked(reduced->createWorkspace(layout, reference->view(), {}, {}));
+        WindowBatch expected, actual;
+        SeedBatch seeds;
+        for (const auto& first : {clean, reversed, left})
+        for (const auto& second : {clean, reversed, right, border}) {
+            auto input = preparePairedFastq("@whole/1", first, std::string(first.size(), 'I'),
+                "@whole/2", second, std::string(second.size(), 'I'), 0);
+            const auto& read = input.mapping.view();
+            checked(finder->find(read, *work, seeds));
+            checked(original->build(read, seeds, reference->view(), layout, *sw, expected));
+            checked(reduced->build(read, seeds, reference->view(), layout, *kw, actual));
+            if (windows(expected) != windows(actual) || seeds.seeds.size() <= 2)
+                throw std::runtime_error("paired windows or ordinary seed delivery changed");
+            for (std::size_t i = 0; i < seeds.seeds.size(); ++i)
+                if (seeds.seeds[i].occurrences.set.value != i)
+                    throw std::runtime_error("ordinary paired delivery renumbered raw handles");
+            const auto count = seeds.seeds.size();
+            checked(finder->findForPairedWindows(read, *work, seeds, shift));
+            checked(reduced->build(read, seeds, reference->view(), layout, *kw, actual));
+            if (windows(expected) != windows(actual) || (shift == 4 && seeds.seeds.size() != count))
+                throw std::runtime_error("paired seed shortcut changed windows or crossed a bin");
+#if !defined(KRINON_LEGACY_SEED_SEARCH) && !defined(KRINON_KEEP_PAIRED_SEARCH)
+            if (shift == 8 && first != left && second != right && seeds.seeds.size() != 2)
+                throw std::runtime_error("unique ends did not reduce to one seed per mate");
+#endif
+            checked(finder->findForPairedWindows(read, *work, seeds, 4));
+            if (seeds.seeds.size() != count)
+                throw std::runtime_error("first mate reused across different window bin sizes");
+            checked(finder->findForPairedWindows(read, *work, seeds, shift));
+            checked(finder->find(read, *work, seeds));
+            if (seeds.seeds.size() != count)
+                throw std::runtime_error("reduced first mate leaked into ordinary find");
+        }
+    }
+
+    // R2 length can change the effective start spacing even when R1 is
+    // identical. Use a ratio that crosses the boundary between start counts.
+    auto variable = search.config();
+    variable.seedSearchStartLmaxOverLread = 0.15;
+    KrinonSeedSearch spaced(index, reference, extension, variable);
+    KrinonSeedSearch::FirstMateCache spaced_cache;
+    SuffixSeedSearchResult previous;
+    for (auto length : {151u, 40u, 40u, 255u}) {
+        auto read = preparePairedFastq("@spacing/1", clean, std::string(clean.size(), 'I'),
+            "@spacing/2", border.substr(0, length), std::string(length, 'I'), 0);
+        SuffixSeedSearchResult fresh;
+        checked(spaced.search(read.mapping.view(), fresh));
+        checked(spaced.searchImpl(read.mapping.view(), previous, false, &spaced_cache));
+        if (snapshot(previous) != snapshot(fresh))
+            throw std::runtime_error("first mate reused across incompatible start spacing");
+    }
+
+    // Force a failure in R2 after a reusable R1. No partial state may survive.
+    auto limited = search.config();
+    auto first_only = preparePairedFastq("@capacity/1", clean, std::string(clean.size(), 'I'),
+        "@capacity/2", std::string(151, 'N'), std::string(151, 'I'), 0);
+    auto both = preparePairedFastq("@capacity/1", clean, std::string(clean.size(), 'I'),
+        "@capacity/2", right, std::string(right.size(), 'I'), 1);
+    SuffixSeedSearchResult limited_result;
+    checked(search.search(first_only.mapping.view(), limited_result));
+    limited.seedPerReadNmax = limited_result.pieces.size();
+    KrinonSeedSearch restricted(index, reference, extension, limited);
+    KrinonSeedSearch::FirstMateCache limited_cache;
+    checked(restricted.searchImpl(first_only.mapping.view(), limited_result, false, &limited_cache));
+    const auto status = restricted.searchImpl(both.mapping.view(), limited_result, false, &limited_cache);
+    if (!std::holds_alternative<Failure>(status) ||
+        std::get<Failure>(status).kind != ErrorKind::Capacity || limited_cache.valid)
+        throw std::runtime_error("R2 failure left a reusable first mate");
+    checked(restricted.searchImpl(first_only.mapping.view(), limited_result, false, &limited_cache, 8));
+    const auto reduced_status = restricted.searchImpl(both.mapping.view(), limited_result, false, &limited_cache, 8);
+    if (!std::holds_alternative<Failure>(reduced_status) ||
+        std::get<Failure>(reduced_status).kind != ErrorKind::Capacity || limited_cache.valid)
+        throw std::runtime_error("reduced first mate failed to charge omitted seeds against capacity");
 }
 
 void checkLcpLimit(const std::filesystem::path& directory) {

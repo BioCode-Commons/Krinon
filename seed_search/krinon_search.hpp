@@ -11,12 +11,24 @@ public:
         std::shared_ptr<const GenomeReferenceData>,
         std::shared_ptr<const KrinonSearchExtension>, SeedConfig);
     Status search(const MappingRead&, SuffixSeedSearchResult&) const override;
-    Status searchImpl(const MappingRead&, SuffixSeedSearchResult&, bool for_single_windows) const;
+    // The occurrence source owns this state together with its native result.
+    // Reuse requires exclusive access to both, from the same bound finder.
+    struct FirstMateCache {
+        std::vector<BaseCode> sequence;
+        std::uint64_t spacing = 0;
+        std::size_t piece_count = 0;
+        std::optional<unsigned> paired_bins; // Empty for complete delivery.
+        std::uint64_t omitted = 0;
+        SuffixSeedCounters counters;
+        bool valid = false;
+    };
+    Status searchImpl(const MappingRead&, SuffixSeedSearchResult&, bool for_single_windows,
+                      FirstMateCache* = nullptr, std::optional<unsigned> paired_bins = {}) const;
     const SeedConfig& config() const noexcept { return config_; }
 private:
     struct Match { std::uint64_t length; SuffixInterval suffixes; };
     bool store(SuffixSeedSearchResult&, Match,
-                 std::uint64_t, unsigned, MateId) const;
+                 std::uint64_t, unsigned, MateId, std::uint64_t piece_limit) const;
     void preparePrefixes(Match, std::uint64_t, std::uint64_t,
                          std::span<SuffixSeedPrefix>) const;
     struct Occurrence { std::uint64_t position, length; };

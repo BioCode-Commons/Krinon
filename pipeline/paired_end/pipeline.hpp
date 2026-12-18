@@ -44,4 +44,9 @@ public:
 Result<std::shared_ptr<const IPairedReadPipeline>> composePairedPipeline(
     ReferenceLease, PairedKernelBundle, const PairedPipelineConfig&);
 
+// Only for the native deterministic FASTQ kernels with preparePairedFastq.
+// Every mapping input other than the fragment ID is determined by encoded[0].
+Result<std::shared_ptr<const IPairedReadPipeline>> composeMemoizedPairedFastqPipeline(
+    ReferenceLease, PairedKernelBundle, const PairedPipelineConfig&);
+
 } // namespace krinon::star2711b

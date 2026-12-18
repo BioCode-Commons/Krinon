@@ -222,6 +222,15 @@ int main() {
             auto kw = checked(krinon_single->createWorkspace(single, score, view, limits, {}));
             auto sp = checked(star_pair->createWorkspace(paired, score, view, limits, {}));
             auto kp = checked(krinon_pair->createWorkspace(paired, score, view, limits, {}));
+            auto short_read = paired;
+            short_read.join_collinear_seeds = false;
+            auto short_workspace = checked(krinon_pair->createWorkspace(short_read, score, view, limits, {}));
+            krinon_stitch::Settings short_settings{paired.common, score, paired.force_end_extension,
+                paired.alignMatesGapMax, paired.protrusion_bases_max};
+            short_settings.join_collinear_seeds = false;
+            auto selected_config = short_read;
+            selected_config.selected_alignments_only = true;
+            auto selected_workspace = checked(krinon_pair->createWorkspace(selected_config, score, view, limits, {}));
             for (unsigned example = 0; example < examples.size(); ++example) {
                 auto data = examples[example];
                 if (mode & 2) data.sequence[data.sequence.size()/2] = 'N';
@@ -289,6 +298,15 @@ int main() {
                 legacy_differences += snapshot(a) != snapshot(b);
                 a = std::move(oracle);
                 if (snapshot(a)!=snapshot(b)) throw std::runtime_error("PE mode="+std::to_string(mode)+" trial="+std::to_string(trial)+"\n"+snapshot(a)+"\n"+snapshot(b));
+                ++cases;
+                verifyTransitions(*reference, input.view(), window, short_settings);
+                checked(krinon_pair->stitchPair(input, windows, view, short_read, score, *short_workspace, b));
+                checked(krinon_stitch::exhaustiveReference(input.view(), windows, view, *reference, short_settings, oracle));
+                if (snapshot(oracle) != snapshot(b))
+                    throw std::runtime_error("paired short-read search differs from exhaustive enumeration");
+                ++cases;
+                checked(krinon_pair->stitchPair(input, windows, view, selected_config, score, *selected_workspace, b));
+                compareSelection(input.view(), oracle, b, common.outFilterMultimapScoreRange);
                 ++cases;
             }
         }
@@ -634,8 +652,233 @@ int main() {
                 }
             }
         }
+        // A 20-base mate loses two span points. Adding the second mate
+        // earns two bases and costs two more points. The single-mate path
+        // is visited after the pair and must survive this tie in STAR mode.
+        // Duplicate starts force the graph path as well as the direct walk.
+        {
+            auto scoring = scores;
+            scoring.scoreGenomicLengthLog2scale = -0.5;
+            auto input = preparePairedFastq("@tie/1", text.substr(100, 20), std::string(20, 'I'),
+                "@tie/2", reverseComplement(text.substr(260, 2)), std::string(2, 'I'), 0);
+            PairedStitchConfig original{common, {}, 0, 0, false};
+            auto compatible = original;
+            compatible.join_collinear_seeds = false;
+            auto sw = checked(star_pair->createWorkspace(compatible, scoring, view, limits, {}));
+            auto kw = checked(krinon_pair->createWorkspace(compatible, scoring, view, limits, {}));
+            auto old = checked(krinon_pair->createWorkspace(original, scoring, view, limits, {}));
+            krinon_stitch::Settings settings{common, scoring};
+            settings.join_collinear_seeds = false;
+            for (const unsigned copies : {1u, 5u, 63u, 64u}) {
+                auto window = make_window(0, std::vector<WindowSeed>(copies, seed(0, 100, 20)));
+                window.seeds.push_back(seed(21, 260, 2, 1));
+                const WindowBatch batch{view.generation, {window}, {}};
+                CandidateSet star, actual, oracle, legacy;
+                checked(star_pair->stitchPair(input.mapping, batch, view, compatible, scoring, *sw, star));
+                checked(krinon_pair->stitchPair(input.mapping, batch, view, compatible, scoring, *kw, actual));
+                checked(krinon_pair->stitchPair(input.mapping, batch, view, original, scoring, *old, legacy));
+                checked(krinon_stitch::exhaustiveReference(input.mapping.view(), batch, view, *reference, settings, oracle));
+                if (star.candidates.size() != 2 || star.candidates[0].single_mate != MateId::First ||
+                    star.candidates[1].single_mate || star.candidates[0].metrics.score != 18 ||
+                    star.candidates[1].metrics.score != 18 || snapshot(star) != snapshot(actual) ||
+                    snapshot(star) != snapshot(oracle))
+                    throw std::runtime_error("paired tie differs from STAR\n" + snapshot(star) + "\n" + snapshot(actual));
+                if (legacy.candidates.size() != 1 || legacy.candidates[0].single_mate)
+                    throw std::runtime_error("default paired config lost the longest-coverage tie rule");
+                ++cases;
+            }
+        }
+        // The second seed ends before the first mate's final seed, but
+        // its extension produces a valid overlapping pair. Fourteen seeds
+        // also give 16,383 valid chains when collinear merges are enabled,
+        // enough to exceed the original direct walk's attempt limit.
+        {
+            auto input = preparePairedFastq("@overlap/1", text.substr(100, 60), std::string(60, 'I'),
+                "@overlap/2", reverseComplement(text.substr(110, 60)), std::string(60, 'I'), 0);
+            for (const bool collinear : {false, true}) {
+                PairedStitchConfig config{common, {}, 0, 0, false, collinear};
+                auto workspace = checked(krinon_pair->createWorkspace(config, scores, view, limits, {}));
+                krinon_stitch::Settings settings{common, scores};
+                settings.join_collinear_seeds = collinear;
+                auto window = make_window(0, {});
+                if (collinear) {
+                    for (unsigned i = 0; i < 13; ++i)
+                        window.seeds.push_back(seed(4 * i, 100 + 4 * i, 4));
+                } else {
+                    window.seeds.assign(63, seed(0, 100, 60));
+                }
+                window.seeds.push_back(seed(61, 110, 10, 1));
+                const WindowBatch batch{view.generation, {window}, {}};
+                CandidateSet actual, oracle;
+                checked(krinon_pair->stitchPair(input.mapping, batch, view, config, scores, *workspace, actual));
+                checked(krinon_stitch::exhaustiveReference(input.mapping.view(), batch, view, *reference, settings, oracle));
+                if (snapshot(actual) != snapshot(oracle) || !actual.best ||
+                    actual.candidates[actual.best->value].metrics.score != 120)
+                    throw std::runtime_error("overlapping mate lost in a large paired window");
+                ++cases;
+            }
+        }
+        // The second mate starts five bases before the first. At the
+        // exact protrusion limit the root must still allow a mate change.
+        for (const unsigned protrusion : {4u, 5u, 6u}) {
+            auto input = preparePairedFastq("@protrude/1", text.substr(100, 60), std::string(60, 'I'),
+                "@protrude/2", reverseComplement(text.substr(95, 60)), std::string(60, 'I'), 0);
+            auto window = make_window(0, std::vector<WindowSeed>(5, seed(0, 100, 60)));
+            window.seeds.push_back(seed(61, 95, 60, 1));
+            const WindowBatch batch{view.generation, {window}, {}};
+            PairedStitchConfig config{common, {}, 0, protrusion, false};
+            auto workspace = checked(krinon_pair->createWorkspace(config, scores, view, limits, {}));
+            CandidateSet actual, oracle;
+            checked(krinon_pair->stitchPair(input.mapping, batch, view, config, scores, *workspace, actual));
+            checked(krinon_stitch::exhaustiveReference(input.mapping.view(), batch, view, *reference,
+                {common, scores, {}, 0, protrusion}, oracle));
+            if (snapshot(actual) != snapshot(oracle) || !actual.best ||
+                actual.candidates[actual.best->value].metrics.score != (protrusion < 5 ? 60 : 120))
+                throw std::runtime_error("cross-mate join changed the protrusion boundary");
+            ++cases;
+        }
+        // Both mates span the same annotated intron, with different
+        // lengths on either side. An upper bound must credit both inner
+        // extensions and both junction bonuses even on the reverse strand.
+        for (unsigned mode = 0; mode < 32; ++mode) {
+            auto options = common;
+            options.outFilterMultimapScoreRange = mode & 1;
+            const bool reverse = mode & 2;
+            const bool force = mode & 4;
+            const bool collinear = mode & 8;
+            PairedStitchConfig config{options, {{{force, force}, {force, force}}}, 0, 0, false, collinear};
+            auto workspace = checked(krinon_pair->createWorkspace(config, score, view, limits, {}));
+            krinon_stitch::Settings settings{options, score, config.force_end_extension};
+            settings.join_collinear_seeds = collinear;
+            auto first = text.substr(100, 20) + text.substr(180, 30);
+            auto second = reverseComplement(text.substr(106, 14) + text.substr(180, 46));
+            if (reverse) std::swap(first, second);
+            auto input = preparePairedFastq("@spliced/1", first, std::string(first.size(), 'I'),
+                "@spliced/2", second, std::string(second.size(), 'I'), 0);
+            auto window = make_window(0, {seed(3, 103, 12), seed(9, 109, 11), seed(20, 180, 9), seed(28, 188, 13),
+                seed(53, 108, 10, 1), seed(56, 111, 9, 1), seed(65, 180, 11, 1), seed(84, 199, 15, 1)});
+            if (reverse) {
+                window.orientation = Orientation::Reverse;
+                for (auto& s : window.seeds) s.mate = s.mate == MateId::First ? MateId::Second : MateId::First;
+            }
+            if (mode & 16)
+                for (const auto i : {1, 2, 5, 6}) window.seeds[i].sjdb = JunctionId{0};
+            const WindowBatch batch{view.generation, {window}, {}};
+            CandidateSet actual, oracle;
+            checked(krinon_pair->stitchPair(input.mapping, batch, view, config, score, *workspace, actual));
+            checked(krinon_stitch::exhaustiveReference(input.mapping.view(), batch, view, *reference, settings, oracle));
+            if (snapshot(actual) != snapshot(oracle) || !actual.best ||
+                actual.candidates[actual.best->value].metrics.score != 112)
+                throw std::runtime_error("spliced paired score bound failed for mode " + std::to_string(mode) +
+                    "\n" + snapshot(actual) + "\n" + snapshot(oracle));
+            ++cases;
+            // The first copy raises the global threshold. The second
+            // must retain all equally scoring paired paths, in order.
+            auto duplicate = window;
+            duplicate.id = WindowId{1};
+            const WindowBatch both{view.generation, {window, duplicate}, {}};
+            config.selected_alignments_only = true;
+            auto selected = checked(krinon_pair->createWorkspace(config, score, view, limits, {}));
+            checked(krinon_pair->stitchPair(input.mapping, both, view, config, score, *selected, actual));
+            checked(krinon_stitch::exhaustiveReference(input.mapping.view(), both, view, *reference, settings, oracle));
+            compareSelection(input.mapping.view(), oracle, actual, options.outFilterMultimapScoreRange);
+            ++cases;
+        }
+        // Both mates must cross the annotated intron. The first mate
+        // starts on diagonal 100 and ends on 160. The second starts at
+        // genomic position 105, so testing the last diagonal would wrongly
+        // drop the only transition that permits two splice rewards.
+        {
+            auto first = text.substr(100, 20) + text.substr(180, 30);
+            auto second = reverseComplement(text.substr(105, 15) + text.substr(180, 35));
+            auto input = preparePairedFastq("@roots/1", first, std::string(50, 'I'),
+                "@roots/2", second, std::string(50, 'I'), 0);
+            auto window = make_window(0, {seed(0, 100, 20), seed(20, 180, 30),
+                seed(51, 105, 15, 1), seed(66, 180, 35, 1)});
+            for (auto& piece : window.seeds) piece.sjdb = JunctionId{0};
+            for (unsigned i = 0; i < 4; ++i) {
+                const auto copy = window.seeds[2 * i];
+                window.seeds.insert(window.seeds.begin() + 2 * i, copy);
+            }
+            const WindowBatch batch{view.generation, {window}, {}};
+            PairedStitchConfig config{common, {}, 0, 0, false, false, true};
+            auto workspace = checked(krinon_pair->createWorkspace(config, scores, view, limits, {}));
+            krinon_stitch::Settings settings{common, scores};
+            settings.join_collinear_seeds = false;
+            CandidateSet actual, oracle;
+            checked(krinon_pair->stitchPair(input.mapping, batch, view, config, scores, *workspace, actual));
+            checked(krinon_stitch::exhaustiveReference(input.mapping.view(), batch, view, *reference, settings, oracle));
+            if (!actual.best || actual.candidates[actual.best->value].metrics.score != 104)
+                throw std::runtime_error("cross-mate join lost the doubly spliced alignment");
+            compareSelection(input.mapping.view(), oracle, actual, common.outFilterMultimapScoreRange);
+            ++cases;
+        }
+        // A three-base insertion is needed for both copies to tie.
+        // The mates overlap by 15 reference bases, so each copy must
+        // receive all 110 matches before the insertion penalty.
+        for (const bool reverse : {false, true}) {
+            auto first = text.substr(400, 20) + "TAG" + text.substr(420, 30);
+            auto second = reverseComplement(text.substr(435, 60));
+            if (reverse) std::swap(first, second);
+            auto input = preparePairedFastq("@insert/1", first, std::string(first.size(), 'I'),
+                "@insert/2", second, std::string(second.size(), 'I'), 0);
+            auto window = make_window(0, {seed(0, 400, 15), seed(9, 409, 11), seed(23, 420, 16), seed(37, 434, 16),
+                seed(54, 435, 15, 1), seed(67, 448, 18, 1), seed(82, 463, 18, 1), seed(104, 485, 10, 1)});
+            if (reverse) {
+                window.orientation = Orientation::Reverse;
+                for (auto& s : window.seeds) s.mate = s.mate == MateId::First ? MateId::Second : MateId::First;
+            }
+            auto copy = window;
+            copy.id = WindowId{1};
+            const WindowBatch batch{view.generation, {window, copy}, {}};
+            auto options = common;
+            options.outFilterMultimapScoreRange = 0;
+            options.insertion_flush_right = false;
+            PairedStitchConfig config{options, {}, 0, 0, false, false, true};
+            for (const auto [open, base] : {std::pair{0, 0}, std::pair{-2, -2}, std::pair{-3, -1}}) {
+                auto scoring = scores;
+                scoring.scoreInsOpen = open;
+                scoring.scoreInsBase = base;
+                auto workspace = checked(krinon_pair->createWorkspace(config, scoring, view, limits, {}));
+                krinon_stitch::Settings settings{options, scoring};
+                settings.join_collinear_seeds = false;
+                CandidateSet actual, oracle;
+                checked(krinon_pair->stitchPair(input.mapping, batch, view, config, scoring, *workspace, actual));
+                checked(krinon_stitch::exhaustiveReference(input.mapping.view(), batch, view, *reference, settings, oracle));
+                if (!oracle.best || oracle.candidates[oracle.best->value].metrics.score != 110 + open + 3 * base)
+                    throw std::runtime_error("missing paired insertion in score-bound fixture");
+                compareSelection(input.mapping.view(), oracle, actual, 0);
+                ++cases;
+            }
+        }
         auto paired_read = preparePairedFastq("@windows/1", text.substr(100,60), std::string(60,'I'),
             "@windows/2", reverseComplement(text.substr(260,60)), std::string(60,'I'), 0);
+        // Compare the early decision to both exact thresholds, including
+        // ties on either mate and reflected read coordinates.
+        for (unsigned mode = 0; mode < 16; ++mode) {
+            const auto mate = mode & 1;
+            const bool reverse = mode & 2;
+            const unsigned offset = (mate ^ unsigned(reverse)) * 61;
+            const unsigned locus = mode & 4 ? 2990 : mate ? 260 : 100;
+            auto window = make_window(0, {seed(offset + 13, locus, 5, mate)});
+            if (mode & 8) window.seeds.push_back(seed(offset + 30, locus + 5, 5, mate));
+            if (reverse) window.orientation = Orientation::Reverse;
+            const auto& read = paired_read.mapping.view();
+            const auto exact = krinon_stitch::windowScoreBound(*reference, read, window, 2);
+            for (const auto required : {exact.maximum, exact.maximum + 1, std::int64_t(125)}) {
+                for (const int shift : {-1, 0, 1}) {
+                    std::array<Score, 2> best{};
+                    best[mate] = static_cast<Score>(exact.maximum + shift);
+                    const auto stopped = krinon_stitch::windowScoreBound(*reference, read, window, 2, required, &best);
+                    const auto skip = [&](const auto& bound) {
+                        return bound.maximum < required && bound.mates[0] <= best[0] && bound.mates[1] <= best[1];
+                    };
+                    if (skip(exact) != skip(stopped))
+                        throw std::runtime_error("paired window early exit changed a threshold decision");
+                    ++cases;
+                }
+            }
+        }
         const auto pair = make_window(0, {seed(0,100,60), seed(61,260,60,1)});
         const auto second_weak = make_window(2, {seed(91,2999,1,1)});
         for (unsigned mode = 0; mode < 2; ++mode) {
@@ -650,6 +893,46 @@ int main() {
             if (a.windows.size() != 3 || b.windows.size() != (mode == 0 ? 1 : 2))
                 throw std::runtime_error("paired score pruning lost the per-mate update");
             ++cases;
+        }
+        // Only the selection-only contract can ignore an improvement to
+        // the other mate's score. Verify that capacity stops, diagnostics
+        // and random choices are identical to unpruned enumeration.
+        {
+            auto dead = strong;
+            dead.alive = false;
+            const auto empty = make_window(0, {});
+            const auto check = [&](std::vector<AlignmentWindow> windows, unsigned width,
+                                   unsigned limit, int range, unsigned kept) {
+                auto options = common;
+                options.alignTranscriptsPerWindowNmax = width;
+                options.alignTranscriptsPerReadNmax = limit;
+                options.outFilterMultimapScoreRange = range;
+                PairedStitchConfig config{options, {}, 0, 0, false};
+                config.selected_alignments_only = true;
+                auto workspace = checked(krinon_pair->createWorkspace(config, scores, view, limits, {}));
+                for (unsigned i = 0; i < windows.size(); ++i) windows[i].id = WindowId{i};
+                WindowBatch batch{view.generation, std::move(windows), {}};
+                CandidateSet actual, oracle;
+                checked(krinon_pair->stitchPair(paired_read.mapping, batch, view, config, scores, *workspace, actual));
+                checked(krinon_stitch::exhaustiveReference(paired_read.mapping.view(), batch, view,
+                    *reference, {options, scores}, oracle));
+                compareSelection(paired_read.mapping.view(), oracle, actual, range);
+#ifndef KRINON_KEEP_PAIRED_WINDOW_BOUND
+                if (!std::getenv("KRINON_STITCH_GRAPH_STATS") && actual.windows.size() != kept)
+                    throw std::runtime_error("unexpected paired window pruning at limit " + std::to_string(limit));
+#endif
+                ++cases;
+            };
+            check({}, 3, 10, 1, 0);
+            check({dead, empty}, 3, 10, 1, 0);
+            check({strong, second_weak, last}, 1, 1, 1, 0);
+            check({strong, second_weak, last}, 1, 3, 1, 2);
+            check({strong, second_weak, last}, 1, 4, 1, 2);
+            check({strong, dead, second_weak, empty, last}, 3, 5, 1, 2);
+            check({strong, dead, second_weak, empty, last}, 3, 6, 1, 2);
+            check({pair, strong, last}, 3, 10, 59, 1);
+            check({pair, strong, last}, 3, 10, 60, 3);
+            check({pair, strong, last}, 0, 10, 1, 0);
         }
         {
             using namespace krinon_stitch;
@@ -700,12 +983,23 @@ int main() {
             HistoryPool histories;
             ExtensionCache extensions;
             TransitionCache transitions;
-            histories.reset(); extensions.reset(); transitions.reset();
+            histories.reset(); extensions.reset(); transitions.reset(true);
             TransitionEngine engine(*reference, input.mapping.view(), window, settings, histories, extensions, transitions);
             PathState result, merged;
             const auto pair = geometry(window.seeds[1], window.seeds[2]);
             if (engine.join(initialPath(window,1), 2, pair, result))
                 throw std::runtime_error("short-tail fixture unexpectedly stitched");
+            if (engine.join(initialPath(window,1), 2, pair, result))
+                throw std::runtime_error("repeated short-tail failure was lost");
+#ifndef KRINON_RETRY_FAILED_JOINS
+            if (transitions.hits != 1) throw std::runtime_error("short-tail failure was recomputed");
+#endif
+            // Rejecting a prefix on its own budget must not cache a failed
+            // join. The same pair succeeds immediately for a fresh prefix.
+            auto exhausted = initialPath(window,0);
+            exhausted.counts.mismatches = input.mapping.view().budget.mismatch_limit + 1;
+            if (engine.join(exhausted, 1, geometry(window.seeds[0],window.seeds[1]), merged))
+                throw std::runtime_error("over-budget prefix accepted");
             if (!engine.join(initialPath(window,0), 1, geometry(window.seeds[0],window.seeds[1]), merged) ||
                 !engine.join(merged, 2, pair, result) || result.blocks != 2 || result.counts.mismatches != 0)
                 throw std::runtime_error("context-dependent edge was permanently discarded");
@@ -737,6 +1031,32 @@ int main() {
             }
             ++cases;
         }
+        // Put both seeds on either side of the spacer and check local
+        // acceptance, scores and coordinates against the STAR kernel.
+        krinon_stitch::Settings pair_transfers{common, score};
+        pair_transfers.junction_filter = std::make_shared<krinon_stitch::JunctionFilter>(reference->junctions());
+        const auto check_same_mate = [&](const std::string& query, const AlignmentWindow& example) {
+            const bool reverse = example.orientation == Orientation::Reverse;
+            const auto other = text.substr(400, 30);
+            for (const bool after : {false, true}) {
+                auto first = after ? other : query;
+                auto second = reverseComplement(after ? query : other);
+                if (reverse) std::swap(first, second);
+                auto input = preparePairedFastq("@gap/1", first, std::string(first.size(), 'I'),
+                    "@gap/2", second, std::string(second.size(), 'I'), 0);
+                auto read = input.mapping.view();
+                auto window = example;
+                for (auto& piece : window.seeds) {
+                    piece.mate = reverse != after ? MateId::Second : MateId::First;
+                    if (after) piece.read_start.value += other.size() + 1;
+                }
+                for (const auto budget : {0u, 32u}) {
+                    read.budget.mismatch_limit = budget;
+                    verifyTransitions(*reference, read, window, pair_transfers);
+                    ++cases;
+                }
+            }
+        };
         // Check the splice recount at vector boundaries against the
         // independent STAR transition implementation, including ambiguous
         // query bases and the same junction in both orientations.
@@ -755,8 +1075,23 @@ int main() {
                         seed(100 + right, 180 + right, 121 - right)});
                     example.orientation = reverse ? Orientation::Reverse : Orientation::Forward;
                     verifyTransitions(*reference, input.mapping.view(), example, {common, score});
+                    check_same_mate(q, example);
                     ++cases;
                 }
+            }
+        }
+        // An insertion exchanges the two roles in the 32-position test.
+        for (const unsigned gap : {31u, 32u, 33u, 64u}) {
+            auto example = make_window(0, {seed(0, 400, 10), seed(13 + gap, 410 + gap, 10)});
+            auto query = text.substr(400, 10 + gap) + "TAG" + text.substr(410 + gap, 10);
+            for (const auto direction : {Orientation::Forward, Orientation::Reverse}) {
+                example.orientation = direction;
+                check_same_mate(query, example);
+                auto changed = query;
+                changed[10] = changed[13] = query[10] == 'A' ? 'C' : 'A';
+                check_same_mate(changed, example);
+                changed[13] = 'N';
+                check_same_mate(changed, example);
             }
         }
         // A dense collinear graph has millions of seed subsets but many

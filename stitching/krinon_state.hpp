@@ -65,7 +65,8 @@ bool scoreBoundApplicable(const ScoreConfig&);
 // extension scans when this window cannot be discarded by its score bound.
 WindowScoreBound windowScoreBound(const GenomeReferenceData&, const MappingRead&,
     const AlignmentWindow&, Score positive_sj_bonus,
-    std::int64_t stop_at = std::numeric_limits<std::int64_t>::max());
+    std::int64_t stop_at = std::numeric_limits<std::int64_t>::max(),
+    const std::array<Score, 2>* mate_scores = nullptr);
 
 inline void mix(std::uint64_t& value, std::uint64_t part) noexcept {
     value ^= part + 0x9e3779b97f4a7c15ULL + (value << 6) + (value >> 2);
@@ -114,6 +115,8 @@ public:
     }
     static std::size_t bytes(std::size_t capacity) { return capacity * (sizeof(Node) + 2 * sizeof(Slot)); }
     std::uint64_t append(std::uint64_t parent, const Segment& segment);
+    // Only after reset(false): direct children never share a history node.
+    void popDirect() { nodes.pop_back(); }
     void unpack(const PathState&, std::array<Segment, block_capacity>&) const;
 private:
     struct Node { std::uint64_t parent; Segment segment; std::uint64_t hash; };
@@ -141,6 +144,7 @@ public:
     struct Entry { std::uint64_t generation = 0; ExtensionKey key{}; Extension value; };
     Entry& slot(const ExtensionKey&);
     std::uint64_t generation = 0, hits = 0, misses = 0;
+    bool collect_stats = true;
 private:
     std::array<Entry, 2048> entries{};
 };
@@ -151,6 +155,7 @@ struct Settings {
     std::uint64_t mate_gap = 0, protrusion = 0;
     std::shared_ptr<const JunctionFilter> junction_filter{};
     bool join_collinear_seeds = true;
+    bool selected_alignments_only = false;
 };
 struct Geometry {
     std::uint64_t read = 0, genome = 0, length = 0;
@@ -176,11 +181,17 @@ struct SegmentTransition {
     Counts added;
     Score score = 0;
     bool opens_block = false;
+    bool failed = false;
 };
 class TransitionCache {
 public:
     struct Entry { std::uint64_t generation = 0; SegmentTransitionKey key; SegmentTransition value; };
-    void reset() { ++generation; }
+    bool cache_failures = false;
+    bool collect_stats = true;
+    void reset(bool remember_failures = false) {
+        ++generation;
+        cache_failures = remember_failures;
+    }
     Entry& slot(const SegmentTransitionKey& key) {
         std::uint64_t hash = key.first;
         mix(hash, key.second); mix(hash, key.tail.length); // equality still checks the complete tail
@@ -273,6 +284,72 @@ private:
                   TailDomain* = nullptr);
     bool crossMate(PathState&, const WindowSeed&);
     void append(PathState&, const Segment&);
+};
+
+// Remaining scores for paths that end on the current mate (single) or
+// may also cross the spacer (any). Each excludes the current seed's score.
+struct PairedPathBounds {
+#ifdef KRINON_KEEP_LOOSE_PAIRED_BOUNDS
+    static constexpr bool tight = false;
+#else
+    static constexpr bool tight = true;
+#endif
+    struct Point {
+        std::int64_t left, right, single, any, arrival;
+        std::int64_t read_end, genome_end, length;
+        unsigned mate;
+    };
+    Point points[64];
+    std::int64_t reward, range, insertion_open, insertion_base;
+    std::int64_t maximum_arrival[2];
+    std::uint64_t mate_mask[2];
+    void build(const TransitionEngine&, const std::uint64_t* successors);
+
+    std::int64_t gain(const Point& a, const Point& b) const {
+        // A mate change extends both inner flanks independently. On the
+        // same mate a gap can score at most one point per new aligned base
+        // plus one junction reward, and an insertion consumes no reference.
+        if (a.mate != b.mate) return a.right + b.left + b.length;
+        const auto dr = b.read_end - a.read_end, dg = b.genome_end - a.genome_end;
+        if (dg >= dr) return dr + (dg > dr ? reward : 0);
+        // The annotated shortcut requires a positive genomic gap with
+        // adjacent read bases. Every dg < dr transfer pays for an insertion.
+        if constexpr (!tight) return dg;
+        const auto penalty = insertion_open + (dr - dg) * insertion_base;
+        return penalty >= std::numeric_limits<Score>::min() ? dg + penalty : dg;
+    }
+
+    std::uint64_t viableSuccessors(const PathState& path, std::uint64_t bits, Score best) const {
+        const auto required = std::int64_t(best) - range;
+        const auto other = path.last.mate ^ 1;
+        if (required > 0 && (bits & mate_mask[other])) {
+            const auto prefix = path.score + points[path.first_seed].left + points[path.last_seed].right;
+            if (prefix + maximum_arrival[other] < required) bits &= ~mate_mask[other];
+        }
+        return bits;
+    }
+
+    template<bool finish>
+    bool discard(const PathState& path, unsigned target, Score best,
+                 const std::array<Score, 2>& mates, bool selected_only) const {
+        const auto required = std::int64_t(best) - range;
+        if (required <= 0) return false; // genomic length adjustment may clamp the score to zero
+        const auto& first = points[path.first_seed];
+        const auto& next = points[target];
+        if constexpr (!finish && tight) {
+            const auto& last = points[path.last_seed];
+            if (last.mate != next.mate)
+                return path.score + first.left + last.right + next.arrival < required;
+        }
+        const auto prefix = path.score + first.left +
+            (finish ? next.right : gain(points[path.last_seed], next));
+        if (prefix + (finish ? 0 : next.any) >= required) return false;
+        if (selected_only || first.mate != next.mate) return true;
+        // A single mate has a second eligibility threshold. With a
+        // nonnegative range this also protects every mate-score update.
+        const auto mate_required = std::int64_t(mates[first.mate]) - range;
+        return mate_required > 0 && prefix + (finish ? 0 : next.single) < mate_required;
+    }
 };
 
 // Internal small-window reference used by exhaustive correctness tests. It

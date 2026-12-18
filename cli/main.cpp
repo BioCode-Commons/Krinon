@@ -15,8 +15,9 @@ int main(int argc, char** argv) {
                      "Output: --outSAMtype SAM; --outSAMunmapped None|Within (default None); --outSAMorder Paired.\n"
                      "Krinon options: --io-backend pread (mmap|buffered are aliases), --profile-stages (single-end), --profile-runtime.\n"
                      "Mapping backends: --seed-backend star|krinon --window-backend star|krinon --stitch-backend star|krinon.\n"
-                     "Single-end defaults to krinon when krinon-search.ext exists. Otherwise defaults to star.\n"
-                     "Paired-end and unspecified stages in explicit backend selections default to star.\n"
+                     "Paired-end overlap: --peOverlapNbasesMin N (default 0 disables merging), --peOverlapMMp RATIO (default 0.01).\n"
+                     "Mapping defaults to krinon when krinon-search.ext exists. Otherwise defaults to star.\n"
+                     "Unspecified stages in explicit backend selections default to star.\n"
                      "Legacy aliases: alignSingleSam/alignPairedSam with positional paths, --threads.\n"
                      "The generated reference.bin and index.sa use Krinon reference v1 / packed SA index v4 formats.\n";
         return 0;

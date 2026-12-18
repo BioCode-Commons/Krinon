@@ -13,6 +13,12 @@ Failure pipelineError(std::string message,
                    std::move(message)};
 }
 
+struct PairSelection {
+    CandidateSet candidates;
+    SelectionResult selection;
+    FilterDecision decision;
+};
+
 class PairedPipelineWorkspace final : public StageWorkspace {
 public:
     PairedPipelineWorkspace(std::string semantic_id,
@@ -27,11 +33,16 @@ public:
         return identity_;
     }
     void reset() noexcept override {
+        previous.clear();
+        // A deferred overlap refinement reads best before mapping the pair.
+        saved.candidates.best.reset();
         mapper->reset();
         sam->reset();
         if (overlap) overlap->reset();
     }
     std::unique_ptr<StageWorkspace> mapper, sam, overlap;
+    std::vector<BaseCode> previous;
+    PairSelection saved{};
 private:
     WorkspaceIdentity identity_;
 };
@@ -39,10 +50,13 @@ private:
 class PairedReadPipeline final : public IPairedReadPipeline {
 public:
     PairedReadPipeline(ReferenceLease reference, PairedKernelBundle bundle,
-        PairedPipelineConfig config)
+        PairedPipelineConfig config, bool memoize)
         : reference_(std::move(reference)), bundle_(std::move(bundle)),
           config_(std::move(config)),
-          semantic_id_(reference_->view().semantic_id) {}
+          semantic_id_(reference_->view().semantic_id),
+          merge_first_(config_.overlap.peOverlapNbasesMin &&
+                       bundle_.overlap->canRefineBeforePairMapping()),
+          memoize_(memoize) {}
 
     std::string_view backendId() const noexcept override {
         return "star-2.7.11b-paired-pipeline-v1";
@@ -71,72 +85,113 @@ public:
 
     Result<FragmentEffects> computePair(PreparedReadPair&& read,
         StageWorkspace& workspace, LegacyRandomState& random) const override {
-        auto computation = tracePair(std::move(read), workspace, random);
-        if (const auto* failure = std::get_if<Failure>(&computation))
-            return *failure;
-        return std::move(std::get<PairedReadComputation>(computation).effects);
+        auto& stages = static_cast<PairedPipelineWorkspace&>(workspace);
+        OverlapState overlap{};
+        if (!memoize_) {
+            PairSelection result{};
+            return runPair(read, stages, random, false, overlap, result);
+        }
+        // The spacer distinguishes different splits of identical concatenated
+        // bases. FASTQ preparation always emits it, so an empty key is invalid.
+        const auto& sequence = read.mapping.view().encoded[0];
+        if (stages.previous == sequence) {
+            stages.sam->reset();
+            return finalizeEffects(read, stages.saved, *stages.sam);
+        }
+        // Fill the worker's only entry directly. Publish the key only after
+        // success and discard any diagnostics carrying the old fragment ID.
+        auto effects = runPair(read, stages, random, false, overlap, stages.saved);
+        if (!std::holds_alternative<Failure>(effects)) {
+            stages.saved.candidates.markers = {};
+            stages.previous = sequence;
+        }
+        return effects;
     }
 
     Result<PairedReadComputation> tracePair(PreparedReadPair&& read,
         StageWorkspace& workspace, LegacyRandomState& random) const override {
-        auto* stages = static_cast<PairedPipelineWorkspace*>(&workspace);
-        stages->reset();
-        const auto& mapping = read.mapping.view();
-        CandidateSet candidates{};
-        if (auto status = bundle_.mapper->mapPair(read.mapping,
-                *stages->mapper, candidates);
-            std::holds_alternative<Failure>(status))
-            return std::get<Failure>(std::move(status));
+        auto& stages = static_cast<PairedPipelineWorkspace&>(workspace);
         OverlapState overlap{};
+        PairSelection result{};
+        auto effects = runPair(read, stages, random, true, overlap, result);
+        if (const auto* failure = std::get_if<Failure>(&effects)) return *failure;
+        return PairedReadComputation{std::move(read), std::move(result.candidates),
+            overlap, std::move(result.selection), result.decision,
+            std::get<FragmentEffects>(std::move(effects))};
+    }
+
+private:
+    Result<FragmentEffects> runPair(const PreparedReadPair& read,
+        PairedPipelineWorkspace& stages, LegacyRandomState& random, bool trace,
+        OverlapState& overlap, PairSelection& result) const {
+        stages.reset();
+        const auto& mapping = read.mapping.view();
+        auto& [candidates, selection, decision] = result;
+        const auto map_pair = [&] {
+            return bundle_.mapper->mapPair(read.mapping, *stages.mapper, candidates);
+        };
+        // Only traces need the original PE score to reproduce STAR's peOv.yes.
+        // A successful SE mapping replaces PE unconditionally in normal output.
+        const bool defer_pair = merge_first_ && !trace;
+        if (!defer_pair) {
+            if (auto status = map_pair(); std::holds_alternative<Failure>(status))
+                return std::get<Failure>(std::move(status));
+        }
         if (config_.overlap.peOverlapNbasesMin != 0) {
             if (auto status = bundle_.overlap->refinePair(read.mapping,
                     reference_->view(), config_.overlap, config_.score,
-                    *bundle_.merged_single_mapper, *stages->overlap,
+                    *bundle_.merged_single_mapper, *stages.overlap,
                     candidates, overlap);
                 std::holds_alternative<Failure>(status))
                 return std::get<Failure>(std::move(status));
         }
-        SelectionResult selection{};
+        if (defer_pair && !overlap.replaced) {
+            if (auto status = map_pair(); std::holds_alternative<Failure>(status))
+                return std::get<Failure>(std::move(status));
+        }
         if (auto status = bundle_.selection->select(mapping, candidates,
                 config_.select, random, selection);
             std::holds_alternative<Failure>(status))
             return std::get<Failure>(std::move(status));
         auto filtered = filterRead(mapping, candidates, selection, config_.filter);
         if (const auto* failure = std::get_if<Failure>(&filtered)) return *failure;
-        const auto decision = std::get<FilterDecision>(std::move(filtered));
+        decision = std::get<FilterDecision>(std::move(filtered));
+        return finalizeEffects(read, result, *stages.sam);
+    }
+
+    Result<FragmentEffects> finalizeEffects(const PreparedReadPair& read,
+        const PairSelection& result, StageWorkspace& sam) const {
+        const auto& mapping = read.mapping.view();
+        const auto& [candidates, selection, decision] = result;
         auto junctions = collectJunctions(mapping, candidates, selection,
                                            decision, config_.sj);
         if (const auto* failure = std::get_if<Failure>(&junctions)) return *failure;
         auto output = bundle_.sam->projectPair(read, candidates, selection,
             decision, reference_->view(), config_.sam, config_.select,
-            config_.stitch, *stages->sam);
+            config_.stitch, sam);
         if (const auto* failure = std::get_if<Failure>(&output)) return *failure;
         auto statistics = deriveStatistics(mapping, candidates, selection,
             decision, std::get<ProjectedOutput>(output).disposition);
         if (const auto* failure = std::get_if<Failure>(&statistics)) return *failure;
         const std::array<std::string_view, 2> qualities{
             read.quality_for_output[0], read.quality_for_output[1]};
-        FragmentEffects effects{read.original.id,
+        return FragmentEffects{read.original.id,
             std::get<FragmentJunctions>(std::move(junctions)),
             std::get<ProjectedOutput>(std::move(output)),
             std::get<StatsDelta>(std::move(statistics)),
             deriveQualityHistogram(qualities)};
-        return PairedReadComputation{std::move(read), std::move(candidates),
-            overlap, std::move(selection), decision, std::move(effects)};
     }
 
-private:
     ReferenceLease reference_;
     PairedKernelBundle bundle_;
     PairedPipelineConfig config_;
     std::string semantic_id_;
+    bool merge_first_, memoize_;
 };
 
-} // namespace
-
-Result<std::shared_ptr<const IPairedReadPipeline>> composePairedPipeline(
+Result<std::shared_ptr<const IPairedReadPipeline>> compose(
     ReferenceLease reference, PairedKernelBundle bundle,
-    const PairedPipelineConfig& config) {
+    const PairedPipelineConfig& config, bool memoize) {
     if (!reference || !bundle.mapper || !bundle.selection || !bundle.sam)
         return pipelineError("paired pipeline needs reference, mapper, selection and SAM kernels");
     if (!reference->view().metadata || !reference->view().sequence)
@@ -146,7 +201,23 @@ Result<std::shared_ptr<const IPairedReadPipeline>> composePairedPipeline(
         return pipelineError("paired overlap needs refiner and merged-read mapper");
     return std::shared_ptr<const IPairedReadPipeline>(
         std::make_shared<PairedReadPipeline>(std::move(reference),
-                                             std::move(bundle), config));
+                                             std::move(bundle), config, memoize));
+}
+
+} // namespace
+
+Result<std::shared_ptr<const IPairedReadPipeline>> composePairedPipeline(
+    ReferenceLease reference, PairedKernelBundle bundle,
+    const PairedPipelineConfig& config) {
+    return compose(std::move(reference), std::move(bundle), config, false);
+}
+
+Result<std::shared_ptr<const IPairedReadPipeline>> composeMemoizedPairedFastqPipeline(
+    ReferenceLease reference, PairedKernelBundle bundle,
+    const PairedPipelineConfig& config) {
+    if (config.select.outMultimapperOrder != "Old_2.4")
+        return pipelineError("paired selection reuse requires deterministic multimapper order");
+    return compose(std::move(reference), std::move(bundle), config, true);
 }
 
 } // namespace krinon::star2711b

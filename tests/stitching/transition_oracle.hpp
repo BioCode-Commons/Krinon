@@ -76,8 +76,8 @@ inline void verifyTransitions(const krinon::star2711b::GenomeReferenceData& refe
                 from.read_end, from.genome_end, seed.read_start.value, seed.genome_start.value,
                 seed.length, static_cast<unsigned>(seed.mate), seed.sjdb.encoded(), parameters,
                 reinterpret_cast<const char*>(engine.sequence.data()), genome, &expected, read.budget.mismatch_limit);
-            if (!relation.covered && from.blocks < block_capacity && from.last.mate == static_cast<unsigned>(seed.mate) &&
-                relation.read_gap == relation.genome_gap) {
+            if (settings.join_collinear_seeds && !relation.covered && from.blocks < block_capacity &&
+                from.last.mate == static_cast<unsigned>(seed.mate) && relation.read_gap == relation.genome_gap) {
                 // Explicitly approved difference: STAR short-read's 999 motif
                 // rejects ungapped stitching. Verify the new non-splice case
                 // independently by scoring just the uncovered bases and gap.

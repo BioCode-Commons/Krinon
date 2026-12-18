@@ -58,9 +58,41 @@ with tempfile.TemporaryDirectory(prefix="krinon-defaults-") as directory:
     assert "index_mapping requested=anon_huge" not in log
     assert not full or "KRINON_SPLICE_SCAN requested=scalar actual=scalar" in log
     assert rows(root / "Aligned.out.sam") == expected
-    assert star in run(*command, "r1.fq")
+    assert krinon in run(*command, "r1.fq")
+    assert krinon in run(binary, "alignPairedSam", "index", "r0.fq", "r1.fq", "paired.sam")
+    assert star in run(*command, "r1.fq", "--stitch-backend", "star")
     assert star in run(*command, "--seed-backend", "star")
     assert "seed=star window=krinon stitch=star" in run(*command, "--window-backend", "krinon")
+    # Consecutive duplicate pairs differ in name and quality. Moving the
+    # spacer changes the pair even when the concatenated bases are identical.
+    def revcomp(bases):
+        return bases.translate(str.maketrans("ACGT", "TGCA"))[::-1]
+
+    a = (sequence[100:250], revcomp(sequence[250:400]))
+    b = (sequence[100:251], revcomp(sequence[251:400]))
+    c = (a[0], revcomp(sequence[180:330]))
+    n = ("N" * 150, "N" * 150)
+    pairs = (a, a, b, b, c, c, n, n, a)
+    for mate in (0, 1):
+        with (root / f"dup{mate}.fq").open("w") as stream:
+            for i, pair in enumerate(pairs):
+                bases = pair[mate]
+                quality = chr(40 + i + mate) * len(bases)
+                stream.write(f"@dup{i}/{mate+1}\n{bases}\n+\n{quality}\n")
+    for minimum in (0, 10):
+        results = []
+        for reuse in ("0", "1"):
+            run(binary, "--genomeDir", "index", "--readFilesIn", "dup0.fq", "dup1.fq",
+                "--peOverlapNbasesMin", str(minimum), "--outSAMunmapped", "Within",
+                settings={"KRINON_PE_MEMO": reuse})
+            sam = rows(root / "Aligned.out.sam")
+            assert len(sam) == 2 * len(pairs)
+            stats = [line for line in (root / "Log.final.out").read_text().splitlines()
+                     if "|" in line and not any(word in line.lower() for word in
+                                                ("time", "speed", "started", "finished"))]
+            results.append((sam, stats, (root / "SJ.out.tab").read_bytes()))
+        assert results[0] == results[1]
+
     (root / "index" / "krinon-search.ext").write_bytes(b"invalid")
     run(*command, success=False)
     assert star in run(binary, "alignSingleSam", "index", "r0.fq", "star.sam",

@@ -329,7 +329,7 @@ void KrinonSeedSearch::preparePrefixes(Match match, std::uint64_t length,
 }
 
 bool KrinonSeedSearch::store(SuffixSeedSearchResult& out, Match match,
-    std::uint64_t offset, unsigned direction, MateId mate_id) const {
+    std::uint64_t offset, unsigned direction, MateId mate_id, std::uint64_t piece_limit) const {
     auto& counters = out.counters;
     const auto count = match.suffixes.end - match.suffixes.begin;
     if (count > config_.seedMultimapNmax) {
@@ -352,7 +352,7 @@ bool KrinonSeedSearch::store(SuffixSeedSearchResult& out, Match match,
         }
         --position;
     }
-    if (out.pieces.size() == config_.seedPerReadNmax) return false;
+    if (out.pieces.size() == piece_limit) return false;
     out.pieces.insert(out.pieces.begin() + position,
         {offset, match.length, direction, count, match.suffixes.begin,
          match.suffixes.end - 1, static_cast<unsigned>(mate_id)});
@@ -369,13 +369,17 @@ Status KrinonSeedSearch::search(const MappingRead& read, SuffixSeedSearchResult&
 }
 
 Status KrinonSeedSearch::searchImpl(const MappingRead& read, SuffixSeedSearchResult& out,
-                                    bool for_single_windows) const {
+                                    bool for_single_windows, FirstMateCache* cache,
+                                    std::optional<unsigned> paired_bins) const {
+    const bool cached = cache && std::exchange(cache->valid, false);
     out.splits.clear();
-    out.pieces.clear();
     out.counters = {};
     out.map_marker = 0;
     const auto length = read.budget.legacy_Lread;
-    if (length == 0) return std::monostate{};
+    if (length == 0) {
+        out.pieces.clear();
+        return std::monostate{};
+    }
     auto& counters = out.counters;
     unsigned mate = 0;
     std::uint64_t position = 0;
@@ -392,9 +396,36 @@ Status KrinonSeedSearch::searchImpl(const MappingRead& read, SuffixSeedSearchRes
         if (position - start >= config_.seedSplitMin)
             out.splits.push_back({{ReadOffset{start}, ReadOffset{position}}, static_cast<MateId>(mate)});
     }
-    const auto splits = index_->suffixArray().empty() ? std::span<const SplitSegment>{} : std::span<const SplitSegment>(out.splits);
+    auto splits = index_->suffixArray().empty() ? std::span<const SplitSegment>{} : std::span<const SplitSegment>(out.splits);
     const auto spacing = std::min(config_.seedSearchStartLmax,
         static_cast<std::uint64_t>(config_.seedSearchStartLmaxOverLread * (length - 1)));
+    // With uncapped searches every R2 offset is after the spacer. store()
+    // sorts by offset, so later splits cannot change a complete R1 prefix.
+    const bool eligible = cache && read.mates.size() == 2 && !config_.seedSearchLmax &&
+        !splits.empty() && splits.front().read.begin.value == 0 &&
+        splits.front().read.end.value == read.mates[0].clipped_length;
+    auto piece_limit = config_.seedPerReadNmax;
+    const bool reuse_first = eligible && cached && cache->spacing == spacing &&
+        cache->paired_bins == paired_bins &&
+        cache->sequence.size() == read.mates[0].clipped_length &&
+        std::equal(cache->sequence.begin(), cache->sequence.end(), read.encoded[0].begin());
+    if (reuse_first) {
+        out.pieces.resize(cache->piece_count);
+        piece_limit -= cache->omitted;
+        const auto longest_split = counters.no_good_piece_length;
+        counters = cache->counters;
+        counters.no_good_piece_length = longest_split;
+        splits = splits.subspan(1);
+    } else {
+        out.pieces.clear();
+    }
+    // Each direction starts a new cache inside one canonical split. No
+    // cached suffix can include the spacer or be reused by the other mate.
+#ifdef KRINON_KEEP_PAIRED_SEARCH
+    const bool reuse_tails = reuseSeeds && read.mates.size() == 1;
+#else
+    constexpr bool reuse_tails = reuseSeeds;
+#endif
     for (const auto& split : splits) {
         const auto first = split.read.begin.value;
         const auto size = split.read.end.value - first;
@@ -403,43 +434,109 @@ Status KrinonSeedSearch::searchImpl(const MappingRead& read, SuffixSeedSearchRes
                            "seed start step is zero"};
         const auto starts = config_.seedSearchStartLmax && spacing < size ? size / spacing + 1 : 1;
         const auto stride = size / starts;
-        const bool remember = reuseSeeds && starts > 1 && size <= CompletedTails::maxLength &&
-                              read.mates.size() == 1 && !config_.seedSearchLmax;
+        const bool remember = reuse_tails && starts > 1 && size <= CompletedTails::maxLength &&
+                              !config_.seedSearchLmax;
         const auto k = extension_->config().kmer_bases;
         bool omit_reverse_first = false;
         Match initial_match[2]{};
         bool initial_ready[2]{}, prefixes_ready[2]{};
-        for (unsigned direction = 0; direction != 2; ++direction) {
+#if defined(KRINON_KEEP_PAIRED_MIRROR) || defined(KRINON_RECHECK_MIRROR)
+        constexpr bool paired_mirror = false;
+#else
+        const bool paired_mirror = reuse_tails && read.mates.size() == 2 &&
+            !config_.seedSearchLmax && size <= 255 && size >= k;
+#endif
+        const auto resolve_initial = [&](unsigned source) {
+            const auto source_origin = source ? length - first - size : first;
+            Occurrence known_hit{};
+#ifndef KRINON_RECHECK_MIRROR
+            // Each split is canonical. Reflect a whole hit within the ordinary
+            // strand pair, separated by 20 padding bases. This only proves the
+            // match length at one coordinate, never the reverse SA interval.
+            if (source == 1 && (paired_mirror || (for_single_windows && remember && size >= k)) &&
+                initial_ready[0] && initial_match[0].length == size) {
+                const auto p = index_->suffixArray()[initial_match[0].suffixes.begin];
+                const auto end = 2 * reference_->storage().forward.size() + 20;
+                if (p < end) known_hit = {end - p - size, size};
+            }
+#endif
+            initial_match[source] = longest(
+                std::span(read.encoded[source ? 2 : 0]).subspan(source_origin, size), known_hit);
+            initial_ready[source] = true;
+        };
+        const auto shortest = size - (starts - 1) * stride;
+        const auto& sa = index_->suffixArray();
+        const auto unique = [&](const Match& m) {
+            const auto [lo, hi] = m.suffixes;
+            return m.length == size && hi == lo + 1 &&
+                (!lo || lcp_[lo] < shortest) && (hi == sa.size() || lcp_[hi] < shortest);
+        };
+        // A whole ordinary hit guarantees a reverse complement. If no
+        // adjacent suffixes in the reverse bucket share even the shortest
+        // prefix, that occurrence is unique without locating its rank.
+        const auto unique_mate = [&] {
+            if (!paired_bins || *paired_bins >= 64 || read.mates.size() != 2 ||
+                !remember || size > 255 || !stride || shortest < k ||
+                shortest <= config_.seedMapMin || !config_.seedMultimapNmax ||
+                !unique(initial_match[0])) return false;
+            const auto interval = read.mates[static_cast<unsigned>(split.mate)].combined_forward_interval;
+            if (interval.begin.value != first || interval.end.value != first + size) return false;
+            const auto p = sa[initial_match[0].suffixes.begin];
+            const auto real = reference_->storage().forward.size();
+            if (p >= 2 * real + 20) return false;
+            const auto g = p < real ? p : 2 * real + 20 - p - size;
+            if ((g >> *paired_bins) != ((g + size - 1) >> *paired_bins)) return false;
+            const auto reverse = read.encoded[2].data() + (length - first - size);
+            std::uint64_t code = 0;
+            for (unsigned i = 0; i < k; ++i)
+                code = (code << 2) | static_cast<unsigned>(reverse[i]);
+            const auto bucket = extension_->entry(code);
+            if (bucket.count && bucket.count <= 64 &&
+                std::none_of(lcp_ + bucket.begin + 1, lcp_ + bucket.begin + bucket.count,
+                    [&](auto common) { return common >= shortest; })) return true;
+            resolve_initial(1);
+            return unique(initial_match[1]);
+        };
+        bool complete = false;
+        for (unsigned direction = 0; direction != 2 && !complete; ++direction) {
             const auto origin = direction ? length - first - size : first;
             const auto sequence = std::span(read.encoded[direction ? 2 : 0]);
             CompletedTails tails;
             std::uint64_t covered = 0;
-            for (std::uint64_t start = 0; start < starts; ++start) {
+            std::uint64_t start = 0;
+#ifndef KRINON_KEEP_PAIRED_REVERSE_WALK
+            // STAR's omit condition includes the split offset. For mate 2 a
+            // full hit still counts in reverse, even if store deduplicates it.
+            // Replay that one-step walk using the interval found for prefixes.
+            if (direction && paired_mirror && !omit_reverse_first &&
+                initial_ready[1] && initial_match[1].length == size) {
+                if (!store(out, initial_match[1], first, direction, split.mate, piece_limit))
+                    return Failure{ErrorKind::Capacity, Stage::Seed, read.fragment, 1,
+                                   "seedPerReadNmax exceeded"};
+                covered = size;
+                start = 1;
+            }
+#endif
+            for (; start < starts; ++start) {
                 const auto initial = start * stride;
                 auto consumed = initial;
                 if (!(direction && start == 0 && omit_reverse_first)) {
                     if (covered >= size - initial && config_.seedMapMin < size - initial) {
                         const auto source = direction ^ 1;
                         if (!prefixes_ready[source]) {
-                            if (!initial_ready[source]) {
-                                const auto source_origin = source ? length - first - size : first;
-                                Occurrence known_hit{};
-#ifndef KRINON_RECHECK_MIRROR
-                                // The reference stores both strands, separated by 20 padding
-                                // bases. A complete forward hit proves the entire reverse
-                                // complement at its reflected coordinate. The reverse SA
-                                // interval is still resolved independently for multiplicity.
-                                if (for_single_windows && remember && source == 1 && size >= k &&
-                                    initial_ready[0] && initial_match[0].length == size) {
-                                    const auto p = index_->suffixArray()[initial_match[0].suffixes.begin];
-                                    const auto end = 2 * reference_->storage().forward.size() + 20;
-                                    if (p < end) known_hit = {end - p - size, size};
-                                }
-#endif
-                                initial_match[source] = longest(
-                                    std::span(read.encoded[source ? 2 : 0]).subspan(source_origin, size), known_hit);
-                                initial_ready[source] = true;
+                            if (paired_bins && direction == 0 && start == 1 &&
+                                2 * (starts - 1) <= piece_limit - out.pieces.size() && unique_mate()) {
+                                // Both ends yield starts-1 distinct shorter pieces.
+                                // A reverse whole hit at nonzero offset is counted
+                                // before coordinate deduplication, but takes no slot.
+                                const auto omitted = 2 * (starts - 1);
+                                piece_limit -= omitted;
+                                counters.unique_alignments += omitted + (first != 0);
+                                counters.all_alignments += omitted + (first != 0);
+                                complete = true;
+                                break;
                             }
+                            if (!initial_ready[source]) resolve_initial(source);
                             // A whole ordinary match already contains every short hit
                             // if BOTH shortest end pieces are unique. Every longer end
                             // piece contains one of them. Adjacent LCP values certify
@@ -447,14 +544,6 @@ Status KrinonSeedSearch::searchImpl(const MappingRead& read, SuffixSeedSearchRes
                             if (for_single_windows && remember && direction == 0 && start == 1 &&
                                 size == length && size <= 255 && initial_match[0].length == size &&
                                 2 * starts <= config_.seedPerReadNmax && length >= config_.outFilterMatchNmin) {
-                                const auto shortest = size - (starts - 1) * stride;
-                                const auto& sa = index_->suffixArray();
-                                const auto unique = [&](const Match& m) {
-                                    const auto [lo, hi] = m.suffixes;
-                                    return m.length == size && hi == lo + 1 &&
-                                        (!lo || lcp_[lo] < shortest) &&
-                                        (hi == sa.size() || lcp_[hi] < shortest);
-                                };
                                 if (unique(initial_match[0]) && unique(initial_match[1]) &&
                                     sa[initial_match[0].suffixes.begin] < 2 * reference_->storage().forward.size() + 20)
                                     return std::monostate{};
@@ -468,7 +557,7 @@ Status KrinonSeedSearch::searchImpl(const MappingRead& read, SuffixSeedSearchRes
                         const auto& prefix = out.prefixes[source][start];
                         const auto offset = direction ? first : first + initial;
                         if (!store(out, {prefix.length, {prefix.begin, prefix.end}},
-                                   offset, source, split.mate))
+                                   offset, source, split.mate, piece_limit))
                             return Failure{ErrorKind::Capacity, Stage::Seed, read.fragment, 1,
                                            "seedPerReadNmax exceeded"};
                     } else {
@@ -479,10 +568,7 @@ Status KrinonSeedSearch::searchImpl(const MappingRead& read, SuffixSeedSearchRes
                             const auto remaining = size - consumed;
                             Match match;
                             if (consumed == 0) {
-                                if (!initial_ready[direction]) {
-                                    initial_match[direction] = longest(sequence.subspan(origin, size));
-                                    initial_ready[direction] = true;
-                                }
+                                if (!initial_ready[direction]) resolve_initial(direction);
                                 match = initial_match[direction];
                             } else {
                                 const auto& prefix = initial_match[direction];
@@ -497,7 +583,7 @@ Status KrinonSeedSearch::searchImpl(const MappingRead& read, SuffixSeedSearchRes
                                 return Failure{ErrorKind::Index, Stage::Seed, read.fragment, 1,
                                                "zero-length seed would not advance"};
                             const auto offset = direction ? first + size - consumed - match.length : first + consumed;
-                            if (!store(out, match, offset, direction, split.mate))
+                            if (!store(out, match, offset, direction, split.mate, piece_limit))
                                 return Failure{ErrorKind::Capacity, Stage::Seed, read.fragment, 1,
                                                "seedPerReadNmax exceeded"};
                             if (direction == 0 && start == 0 && consumed == 0 &&
@@ -516,12 +602,26 @@ Status KrinonSeedSearch::searchImpl(const MappingRead& read, SuffixSeedSearchRes
                     const auto requested = std::min(config_.seedSearchLmax, available);
                     const auto match = longest(sequence.subspan(origin + initial, requested));
                     const auto offset = direction ? first + size - initial - match.length : first + initial;
-                    if (!store(out, match, offset, direction, split.mate))
+                    if (!store(out, match, offset, direction, split.mate, piece_limit))
                         return Failure{ErrorKind::Capacity, Stage::Seed, read.fragment, 1,
                                        "seedPerReadNmax exceeded"};
                 }
             }
         }
+        if (eligible && first == 0) {
+            cache->piece_count = out.pieces.size();
+            cache->paired_bins = paired_bins;
+            cache->omitted = config_.seedPerReadNmax - piece_limit;
+            cache->counters = counters;
+        }
+    }
+    if (eligible) {
+        if (!reuse_first) {
+            const auto begin = read.encoded[0].begin();
+            cache->sequence.assign(begin, begin + read.mates[0].clipped_length);
+            cache->spacing = spacing;
+        }
+        cache->valid = true;
     }
     if (length < config_.outFilterMatchNmin) out.map_marker = 999910;
     else if (out.splits.empty()) out.map_marker = 999904;

@@ -95,7 +95,8 @@ add_library(krinon_single_pipeline STATIC pipeline/single_end/pipeline.cpp
     pipeline/single_end/resolved_codec.cpp)
 target_link_libraries(krinon_single_pipeline PUBLIC krinon_single_mapping
     krinon_selection krinon_sam krinon_sj krinon_stats)
-add_library(krinon_paired_pipeline STATIC pipeline/paired_end/pipeline.cpp)
+add_library(krinon_paired_pipeline STATIC pipeline/paired_end/pipeline.cpp
+    pipeline/paired_end/star_overlap.cpp)
 target_link_libraries(krinon_paired_pipeline PUBLIC krinon_paired_mapping krinon_single_mapping
     krinon_selection krinon_sam krinon_sj krinon_stats)
 

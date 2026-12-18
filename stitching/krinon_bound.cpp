@@ -49,6 +49,54 @@ std::int64_t extensionPeakBelow(std::span<const BaseCode> read, std::span<const 
 } // namespace
 
 
+void PairedPathBounds::build(const TransitionEngine& engine, const std::uint64_t* successors) {
+    const auto& seeds = engine.window.seeds;
+    const auto& read = engine.read;
+    const auto reverse = static_cast<unsigned>(engine.window.orientation) ^ read.revert_strand;
+    reward = std::max(0, engine.settings.score.sjdbScore);
+    range = engine.settings.common.outFilterMultimapScoreRange;
+    insertion_open = engine.settings.score.scoreInsOpen;
+    insertion_base = engine.settings.score.scoreInsBase;
+    mate_mask[0] = mate_mask[1] = 0;
+    maximum_arrival[0] = maximum_arrival[1] = 0;
+    for (auto i = seeds.size(); i-- > 0;) {
+        const auto& seed = seeds[i];
+        auto& point = points[i];
+        point.mate = static_cast<unsigned>(seed.mate);
+        const auto interval = read.mates[point.mate].combined_forward_interval;
+        const auto begin = reverse ? read.budget.legacy_Lread - interval.end.value : interval.begin.value;
+        const auto end = reverse ? read.budget.legacy_Lread - interval.begin.value : interval.end.value;
+        const auto r = seed.read_start.value, g = seed.genome_start.value;
+        const auto re = r + seed.length, ge = g + seed.length;
+        point.read_end = re;
+        point.genome_end = ge;
+        point.length = seed.length;
+        point.left = extensionPeak<-1>(engine.sequence, engine.genome, r - 1, g - 1, std::min(r - begin, g), 0);
+        point.right = extensionPeak<1>(engine.sequence, engine.genome, re, ge,
+            std::min(end - re, engine.genome.size() - ge), 0);
+        // Stopping here can still earn the full right flank. Otherwise
+        // use the best remaining gain, ignoring mismatches and anchors.
+        point.single = point.any = point.right;
+        auto bits = successors[i];
+        if constexpr (tight) bits &= mate_mask[point.mate];
+        for (; bits; bits &= bits - 1) {
+            const auto& next = points[std::countr_zero(bits)];
+            const auto delta = gain(point, next);
+            point.any = std::max(point.any, delta + next.any);
+            if (point.mate == next.mate)
+                point.single = std::max(point.single, delta + next.single);
+        }
+        if constexpr (tight) {
+            // All later seeds on the opposite mate are possible successors.
+            // Each contributes its left flank, seed and best remaining gain.
+            point.any = std::max(point.any, point.right + maximum_arrival[point.mate ^ 1]);
+            point.arrival = point.left + point.length + point.any;
+            maximum_arrival[point.mate] = std::max(maximum_arrival[point.mate], point.arrival);
+            mate_mask[point.mate] |= std::uint64_t{1} << i;
+        }
+    }
+}
+
 // For an alignment starting at i and ending at j, even a perfect interior
 // cannot earn more than end[j]-start[i] base points. Include the best
 // independent extensions on both ends and overestimate every junction.
@@ -123,7 +171,8 @@ bool scoreBoundApplicable(const ScoreConfig& score) {
 }
 
 WindowScoreBound windowScoreBound(const GenomeReferenceData& reference, const MappingRead& read,
-    const AlignmentWindow& window, Score positive_sj_bonus, std::int64_t stop_at) {
+    const AlignmentWindow& window, Score positive_sj_bonus, std::int64_t stop_at,
+    const std::array<Score, 2>* mate_scores) {
     const auto reverse = static_cast<unsigned>(window.orientation) ^ read.revert_strand;
     const auto& sequence = read.encoded[reverse ? 2 : 0];
     const auto genome = reference.starGenome();
@@ -133,15 +182,21 @@ WindowScoreBound windowScoreBound(const GenomeReferenceData& reference, const Ma
         begin[mate] = reverse ? read.budget.legacy_Lread - range.end.value : range.begin.value;
         end[mate] = reverse ? read.budget.legacy_Lread - range.begin.value : range.end.value;
     }
-    if (read.mates.size() == 1 && window.seeds.size() == 1 &&
-        static_cast<unsigned>(window.seeds.front().mate) == 0 &&
+    // A one-mate window can be skipped only when it is below the
+    // global threshold AND cannot improve this mate's best score.
+    const auto one_mate_limit = [&](unsigned mate) {
+        return mate_scores ? std::min(stop_at, std::int64_t((*mate_scores)[mate]) + 1) : stop_at;
+    };
+    if ((read.mates.size() == 1 || mate_scores) && window.seeds.size() == 1 &&
         stop_at != std::numeric_limits<std::int64_t>::max()) {
         const auto& seed = window.seeds.front();
+        const auto mate = static_cast<unsigned>(seed.mate);
+        stop_at = one_mate_limit(mate);
         const auto length = std::int64_t(seed.length);
         WindowScoreBound result;
         const auto complete = [&](std::int64_t upper) {
             result.maximum = upper;
-            result.mates[0] = upper;
+            result.mates[mate] = upper;
             return result;
         };
         // Preserve the generic eligible sentinel, including the equality case.
@@ -150,10 +205,11 @@ WindowScoreBound windowScoreBound(const GenomeReferenceData& reference, const Ma
             result.mates.fill(result.maximum);
             return result;
         }
+        if (std::int64_t(end[mate] - begin[mate]) < stop_at) return complete(end[mate] - begin[mate]);
         const auto start = seed.read_start.value, finish = start + seed.length;
         const auto genome_start = seed.genome_start.value, genome_end = genome_start + seed.length;
-        const auto left_length = std::min(start - begin[0], genome_start);
-        const auto right_length = std::min(end[0] - finish, genome.size() - genome_end);
+        const auto left_length = std::min(start - begin[mate], genome_start);
+        const auto right_length = std::min(end[mate] - finish, genome.size() - genome_end);
         const auto before = extensionPeakBelow<-1>(sequence, genome, start - 1, genome_start - 1,
             left_length, stop_at - length - std::int64_t(right_length));
         const auto left_upper = length + before + std::int64_t(right_length);
@@ -198,40 +254,48 @@ WindowScoreBound windowScoreBound(const GenomeReferenceData& reference, const Ma
         result.mates.fill(result.maximum);
         return true;
     };
+    const unsigned mate = counts[0] ? 0 : 1;
+    const bool one_mate = (read.mates.size() == 1 || mate_scores) && window.seeds.size() > 1 &&
+        counts[mate] == window.seeds.size() && stop_at != std::numeric_limits<std::int64_t>::max();
+    if (one_mate) stop_at = one_mate_limit(mate);
     // Zero-length extension is always available. If seed endpoints alone make
     // the bound too high to prune, no reference bases need to be read.
     if (update()) return result;
-    if (read.mates.size() == 1 && window.seeds.size() > 1 && counts[0] == window.seeds.size() &&
-        stop_at != std::numeric_limits<std::int64_t>::max()) {
-        const auto left_cutoff = stop_at - std::int64_t(end[0]) - bonus[0];
+    if (one_mate) {
+        const auto maximum = std::int64_t(end[mate] - begin[mate]) + bonus[mate];
+        if (maximum < stop_at) {
+            result.maximum = result.mates[mate] = maximum;
+            return result;
+        }
+        const auto left_cutoff = stop_at - std::int64_t(end[mate]) - bonus[mate];
         for (const auto& seed : window.seeds) {
-            if (left[0] == -std::int64_t(begin[0])) break;
+            if (left[mate] == -std::int64_t(begin[mate])) break;
             const auto start = seed.read_start.value, genome_start = seed.genome_start.value;
             const auto before = extensionPeakBelow<-1>(sequence, genome, start - 1, genome_start - 1,
-                std::min(start - begin[0], genome_start), std::max(left_cutoff, left[0]) + std::int64_t(start));
-            left[0] = std::max(left[0], before - std::int64_t(start));
+                std::min(start - begin[mate], genome_start), std::max(left_cutoff, left[mate]) + std::int64_t(start));
+            left[mate] = std::max(left[mate], before - std::int64_t(start));
             // Reaching the cutoff has an exact witness; a conservative helper
             // result stays below it and cannot displace an exact winner.
             if (update()) return result;
         }
         // Every left flank has been considered. The unvisited right maximum
         // is bounded by the mate end, not by the initial seed endpoints.
-        const auto upper = left[0] + std::int64_t(end[0]) + bonus[0];
+        const auto upper = left[mate] + std::int64_t(end[mate]) + bonus[mate];
         if (upper < stop_at) {
-            result.maximum = result.mates[0] = upper;
+            result.maximum = result.mates[mate] = upper;
             return result;
         }
         // The left maximum is exact here. Apply the same cutoff invariant to
         // the right endpoints; subtraction order avoids a large intermediate.
-        const auto right_cutoff = stop_at - bonus[0] - left[0];
+        const auto right_cutoff = stop_at - bonus[mate] - left[mate];
         for (const auto& seed : window.seeds) {
-            if (right[0] == std::int64_t(end[0])) break;
+            if (right[mate] == std::int64_t(end[mate])) break;
             const auto finish = seed.read_start.value + seed.length;
             const auto genome_end = seed.genome_start.value + seed.length;
             const auto after = extensionPeakBelow<1>(sequence, genome, finish, genome_end,
-                std::min(end[0] - finish, genome.size() - genome_end),
-                std::max(right_cutoff, right[0]) - std::int64_t(finish));
-            right[0] = std::max(right[0], std::int64_t(finish) + after);
+                std::min(end[mate] - finish, genome.size() - genome_end),
+                std::max(right_cutoff, right[mate]) - std::int64_t(finish));
+            right[mate] = std::max(right[mate], std::int64_t(finish) + after);
             if (update()) return result;
         }
         return result;

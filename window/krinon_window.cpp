@@ -299,9 +299,14 @@ public:
         out.markers = seeds.markers;
         if (seeds.markers.normal_early_stop) { scratch.shrink(out.windows, 0); return std::monostate{}; }
         std::size_t used = 0;
-        constexpr bool use_single_intervals = true; // false keeps the owner table for all windows
-        const bool single_end = use_single_intervals && read.mates.size() == 1;
-        const bool early = single_end && !scratch.sides.empty();
+        // Both mates use the same oriented genomic bins. Filtering projected
+        // starts leaves the original block order and mate IDs intact.
+#ifdef KRINON_KEEP_PAIRED_WINDOWS
+        const bool use_intervals = read.mates.size() == 1;
+#else
+        constexpr bool use_intervals = true;
+#endif
+        const bool early = use_intervals && !scratch.sides.empty();
         scratch.cached_blocks.clear();
         scratch.cached_ranges.clear();
         for (const auto& seed : seeds.seeds) {
@@ -311,7 +316,7 @@ public:
             auto status = seeds.occurrences->visitBlocks(seed.occurrences,
                 [&](const SeedHitBlock& block, Orientation strand) {
                     scratch.cached_blocks.push_back({block, strand});
-                    complete = single_end && used < 2
+                    complete = use_intervals && used < 2
                         ? scratch.firstWindowAnchor(block.genome_start.value, strand, out.windows, used, early)
                         : early ? scratch.nearby(block.genome_start.value, strand, out.windows, used)
                         : scratch.anchor(block.genome_start.value, strand, out.windows, used);
@@ -321,7 +326,7 @@ public:
             scratch.cached_ranges.push_back({first, scratch.cached_blocks.size(), complete});
         }
         scratch.shrink(out.windows, used);
-        const bool use_interval = single_end && used < 2;
+        const bool use_interval = use_intervals && used < 2;
         for (auto& window : out.windows) if (window.alive) {
             if (early) {
                 window.first_bin = BinId{scratch.sides[window.first_bin.value].first};
@@ -340,7 +345,7 @@ public:
         SeedBlockSelection selection{{std::span<const std::uint16_t>(scratch.owners[0]),
             std::span<const std::uint16_t>(scratch.owners[1])}, scratch.config.winBinNbits, vacant};
         std::optional<SeedBlockRegions> regions;
-        if (single_end && !use_interval && selection.bin_shift <= SeedBlockRegions::shift &&
+        if (use_intervals && !use_interval && selection.bin_shift <= SeedBlockRegions::shift &&
             scratch.cached_ranges.size() < seeds.seeds.size()) {
             regions.emplace();
             for (const auto& window : out.windows) if (window.alive)
