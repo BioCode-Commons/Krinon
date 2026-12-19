@@ -11,6 +11,7 @@
 #include "../../splice_junction/config.hpp"
 
 namespace krinon::star2711b {
+namespace chimeric { class Detector; }
 
 struct PairedKernelBundle {
     std::shared_ptr<const IPairedCandidateMapper> mapper;
@@ -29,6 +30,7 @@ struct PairedPipelineConfig {
     OverlapConfig overlap;
     ScoreConfig score;
     CompatibilityLimits limits;
+    chimeric::Detector* chim=nullptr;
 };
 
 class IPairedReadPipeline : public IStageKernel {

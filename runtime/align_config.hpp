@@ -1,6 +1,7 @@
 #pragma once
 
 #include "defaults.hpp"
+#include "../chimeric/config.hpp"
 #include "../reads/clip.hpp"
 #include "../splice_junction/star_junction.hpp"
 #include "../window/config.hpp"
@@ -14,6 +15,7 @@ namespace krinon::star2711b {
 // first mate's extension settings and the same scoring and retention rules.
 struct AlignConfig {
     std::uint32_t random_seed=777;
+    chimeric::Config chim;
     SeedConfig seeds=defaultStarSeedConfig();
     PairedStitchConfig stitch=defaultStarPairedStitchConfig();
     ScoreConfig score=defaultStarScoreConfig();

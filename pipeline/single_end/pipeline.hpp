@@ -9,6 +9,7 @@
 #include "../../splice_junction/config.hpp"
 
 namespace krinon::star2711b {
+namespace chimeric { class Detector; }
 
 struct SingleKernelBundle {
     std::shared_ptr<const ISingleCandidateMapper> mapper;
@@ -23,6 +24,7 @@ struct SinglePipelineConfig {
     SamConfig sam;
     SingleStitchConfig stitch;
     CompatibilityLimits limits;
+    chimeric::Detector* chim=nullptr;
 };
 
 class ISingleReadPipeline : public IStageKernel {

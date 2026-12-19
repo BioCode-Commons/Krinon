@@ -1,6 +1,9 @@
 #pragma once
 
 #include <array>
+#include <functional>
+#include <memory>
+#include <string_view>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -38,11 +41,15 @@ struct OutputDisposition {
     int legacy_unmap_type_after_output; // Includes one-mate-mapped PE state 4.
     bool count_as_unmapped_all;
 };
+// A junction record can require raw barcode fields that are only available
+// when this fragment reaches the single-cell processor.
+using BarcodeWriter = std::function<void(std::string_view,std::string_view)>;
 struct ProjectedOutput {
     std::vector<SamRecord> records;
     std::vector<UnmappedFastxRecord> unmapped;
     OutputDisposition disposition;
     std::uint32_t best_ordinal=0; // The best alignment need not be the first or the primary.
+    std::shared_ptr<BarcodeWriter> barcode_writer;
     bool projected_pair=false; // Quantification needs the origin of the selected records.
 };
 

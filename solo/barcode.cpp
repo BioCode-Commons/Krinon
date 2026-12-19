@@ -117,11 +117,17 @@ Match Barcodes::extract(const BarcodeRead& read,BarcodeParts* parts) {
         auto padded=read;
         padded.sequence.resize(end,'N');
         padded.quality.resize(end,'H');
-        return extract(padded);
+        return extract(padded,parts);
     }
     const std::string_view bases=read.sequence, quality=read.quality;
     const auto cb=bases.substr(opt_.cb_start-1,opt_.cb_len), umi=bases.substr(opt_.umi_start-1,opt_.umi_len);
     const auto cq=quality.substr(opt_.cb_start-1,opt_.cb_len), uq=quality.substr(opt_.umi_start-1,opt_.umi_len);
+    if (parts) {
+        parts->cb=cb;
+        parts->umi=umi;
+        parts->quality=cq;
+        parts->umi_quality=uq;
+    }
     const auto high=[](unsigned char q){return q>=63;};
     Match m;
     std::uint64_t packed;

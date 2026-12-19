@@ -23,6 +23,7 @@ struct StatsDelta {
     std::array<std::uint64_t, 7> splices_by_motif;
     std::uint64_t annotated_splices;
     std::uint64_t unmapped_other, unmapped_short, unmapped_mismatch, unmapped_multi, unmapped_all;
+    std::uint64_t chimeric=0;
 };
 struct WorkerStatistics {
     StatsDelta totals;

@@ -65,6 +65,7 @@ stitch_detail::Parameters parametersFor(const PairedStitchConfig& config,
     result.outSAMstrandField.type = common.outSAMstrandField == "intronMotif" ? 1 : 0;
     result.outFilterMismatchNoverLmax = common.outFilterMismatchNoverLmax;
     result.outFilterMultimapScoreRange = common.outFilterMultimapScoreRange;
+    result.pCh.segmentMin = common.chimeric;
     result.scoreGap = score.scoreGap;
     result.scoreGapNoncan = score.scoreGapNoncan;
     result.scoreGapGCAG = score.scoreGapGCAG;

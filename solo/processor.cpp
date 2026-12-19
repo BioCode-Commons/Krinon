@@ -151,13 +151,15 @@ struct Processor::Impl {
         }
         if (cell_stats) cell_stats->add(cell,flags);
     }
-    void add(const BarcodeRead& read,std::span<SamRecord> records,std::uint64_t ordinal,bool projected_pair) {
+    void add(const BarcodeRead& read,std::span<SamRecord> records,std::uint64_t ordinal,bool projected_pair,
+             const BarcodeWriter* write) {
         std::optional<BarcodeParts> parts;
         if (options.complex) {
             increment(quality.barcode_bases,read.quality.size());
-            if (!options.raw_tags.empty()) parts.emplace();
         }
+        if (write || (options.complex && !options.raw_tags.empty())) parts.emplace();
         auto m=barcodes.extract(read,parts ? &*parts : nullptr);
+        if (write) (*write)(parts->cb,parts->umi);
         increment(quality.barcode_q30,m.q30);
         if (barcodes.known()) increment(stats[m.status]);
         if (!options.raw_tags.empty()) appendBarcodeTags(options,barcodes,read,m,records,parts ? &*parts : nullptr);
@@ -355,8 +357,10 @@ Processor::Processor(const SoloOptions& opt,const std::filesystem::path& dir,con
 Processor::~Processor()=default;
 void Processor::add(const BarcodeBatch& batch,ProjectedOutput& output,FragmentId id) {
     const auto offset=id.ordinal-batch.first;
-    if (impl_->smart) impl_->addSmart(batch.smart.at(offset),output.records,id.file_group,output.projected_pair);
-    else impl_->add(batch.reads.at(offset),output.records,id.ordinal,output.projected_pair);
+    if (impl_->smart) {
+        if (output.barcode_writer) (*output.barcode_writer)({},{});
+        impl_->addSmart(batch.smart.at(offset),output.records,id.file_group,output.projected_pair);
+    } else impl_->add(batch.reads.at(offset),output.records,id.ordinal,output.projected_pair,output.barcode_writer.get());
 }
 void Processor::appendCorrected(std::uint64_t ordinal,std::string& bytes) const {
     impl_->tags.append(ordinal,impl_->barcodes,impl_->options.umi_len,bytes);

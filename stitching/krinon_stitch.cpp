@@ -345,10 +345,11 @@ public:
     // A merged pair will be split and rescored. STAR checks eligibility
     // once, against the head at arrival, and never expires older entries
     // just because a later arrival improves the best score.
-    void retainMerged(FinishedPath&& candidate, Score range, Score& mate_best) {
+    void retainMerged(FinishedPath&& candidate, const StitchCommonConfig& config, Score& mate_best) {
         mate_best = std::max(mate_best, candidate.score);
         const Score head = storage.empty() ? 0 : storage.front().score;
-        if (std::int64_t(candidate.score) + range < std::min(head, mate_best)) return;
+        if (!config.chimeric && std::int64_t(candidate.score) + config.outFilterMultimapScoreRange <
+            std::min(head, mate_best)) return;
         for (auto it = storage.begin(); it != storage.end();) {
             const auto shared = overlap(candidate, *it);
             if (shared == candidate.mapped && candidate.score < it->score) return;
@@ -649,7 +650,7 @@ public:
                 if (bounds && bounds->discard<true>(path, path.last_seed, best, mate_scores, selected_only)) return true;
             if (finish(path, engine, finished, shared ? cursor.second : 0)) {
                 if constexpr (merged_read) {
-                    results.retainMerged(std::move(finished), settings.common.outFilterMultimapScoreRange, mate_scores[0]);
+                    results.retainMerged(std::move(finished), settings.common, mate_scores[0]);
                     return true;
                 }
                 finished.witness = order++;
@@ -1279,7 +1280,7 @@ Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceV
     // Use the cheap batch proof first. Only final-selection callers can
     // discard extra paired windows after the tighter capacity proof.
     // The exhaustive oracle must not share any window pruning with production.
-    const bool may_prune = !merged && !exhaustive && scratch.bound_applicable;
+    const bool may_prune = !merged && !exhaustive && !config.chimeric && scratch.bound_applicable;
     bool prune_windows = may_prune && windows.windows.size() <= scratch.bound_window_limit;
     const bool single_bound = may_prune && read.mates.size() == 1;
     const bool selected_only = may_prune && scratch.settings.selected_alignments_only &&
@@ -1432,7 +1433,7 @@ Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceV
             // The complete mates supplied the only eligible result.
 #endif
         } else {
-            if constexpr (merged) scratch.solveMerged(engine);
+            if (merged || config.chimeric) scratch.solveMerged(engine);
             else if (exhaustive) scratch.solveExhaustive(engine);
 #ifndef KRINON_KEEP_UNSELECTED_PATHS
             else if (selected_only && prune_windows) scratch.solve(engine, links, static_cast<Score>(best));

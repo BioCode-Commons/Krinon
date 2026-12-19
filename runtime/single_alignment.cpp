@@ -1,5 +1,6 @@
 #include "defaults.hpp"
 #include "variant_mapping.hpp"
+#include "../chimeric/detector.hpp"
 #include "../reads/fastq_prepare.hpp"
 #include "../splice_junction/table_writer.hpp"
 #include "single_alignment.hpp"
@@ -70,6 +71,8 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
         const auto job_started = std::chrono::system_clock::now();
         const bool krinon = options.mapping_backends.allKrinon();
         const bool profile = options.profile_stages;
+        if (profile && options.align.chim.minimum)
+            throw std::invalid_argument("stage profiling does not support chimeric output");
         if (profile && !options.attributes.vcf.empty())
             throw std::invalid_argument("stage profiling does not support variant output");
         using Clock = std::chrono::steady_clock;
@@ -91,7 +94,8 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
         const SeedDeliveryContract delivery{SeedContract::Star2711bEquivalent,
             HitOrder::Star2711b, true, true, true, 1,
             std::string(star_seed_search_domain)};
-        const auto seed_config = options.align.seeds;
+        auto seed_config = options.align.seeds;
+        seed_config.ordered_multihits = options.align.chim.minimum!=0;
         auto seed_plan = std::make_shared<SeedSearchPlan>(
             SeedSearchPlan{delivery, {}, seed_config, {}});
         initialization_started = Clock::now();
@@ -101,9 +105,18 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
         auto builder = checked(bindWindowBackend(options.mapping_backends.window, reference));
         auto stitcher = checked(bindSingleStitchBackend(options.mapping_backends.stitch, reference));
         const auto& storage = reference->storage();
+        std::unique_ptr<chimeric::Detector> chim;
+        if (auto settings=options.align.chim;settings.minimum) {
+            settings.solo=options.quant.solo.enabled;
+            settings.intron_max=options.align.stitch.common.alignIntronMax;
+            settings.mate_gap_max=options.align.stitch.alignMatesGapMax;
+            chim=std::make_unique<chimeric::Detector>(settings,options.align.score,storage.forward,storage.metadata,
+                options.outFileNamePrefix.value_or(options.output_sam.string()+"."),options.attributes.group_ids);
+        }
         const auto window_config=options.align.window(storage.chromosome_bin_bits,
             storage.forward.size()+reference->synthetic().size());
         auto stitch_config = options.align.single();
+        stitch_config.common.chimeric=bool(chim);
         if (options.attributes.strand) stitch_config.common.outSAMstrandField="intronMotif";
         const auto score = options.align.score;
         const CompatibilityLimits limits{650, 1024, 20, 10000, 255};
@@ -136,14 +149,22 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
         sam.enabled = output_options.enabled() || options.quant.enabled() || options.attributes.fastx;
         auto projector = makeStarSingleSamProjector();
         const auto sj_config = options.align.sj;
-        const SinglePipelineConfig pipeline_config{selection, filter, sj_config,
+        SinglePipelineConfig pipeline_config{selection, filter, sj_config,
             sam, stitch_config, limits};
+        pipeline_config.chim=chim.get();
         const auto* reuse = std::getenv("KRINON_SE_MEMO");
         const bool memoize = !sj_config.novel && selection.outMultimapperOrder=="Old_2.4" && krinon && !profile && (!reuse || std::string_view(reuse) == "1");
         const auto compose = memoize ? composeMemoizedFastqPipeline : composeSinglePipeline;
         if (memoize) std::fprintf(stderr, "KRINON_SE_MEMO enabled=1 payload_mib=2048\n");
         auto pipeline = checked(compose(reference,
             SingleKernelBundle{mapper, selector, projector}, pipeline_config));
+        std::shared_ptr<const ISingleReadPipeline> remap;
+        if (chim && options.attributes.wasp) {
+            auto ordinary=pipeline_config;
+            ordinary.chim=nullptr;
+            remap=checked(composeSinglePipeline(reference,
+                SingleKernelBundle{mapper,selector,projector},ordinary));
+        }
         options.attributes.header(sam);
         sam.command_line_full = options.command_line;
         sam.command_line_user = sam.command_line_full;
@@ -176,19 +197,30 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
             // Release the index with the last worker, before the coordinate sorter starts.
             mapper.reset(); finder.reset(); index.reset();
             WorkspaceFactory workspace = [pipeline, budget] { return pipeline->createWorkspace(budget); };
-            auto compute=withVariants(options.attributes,*reference->view().metadata,workspace,
-                [pipeline=std::move(pipeline),preparation](RawFragment&& raw, StageWorkspace& workspace,
+            const auto build=[preparation](std::shared_ptr<const ISingleReadPipeline> pipeline) {
+                return [pipeline,preparation](RawFragment&& raw, StageWorkspace& workspace,
                            LegacyRandomState& rng) -> Result<FragmentEffects> {
                     // The local FASTQ source was opened with Layout::SE: it constructs
                     // exactly mate 0 with quality after validating each external record.
                     auto& mate = *raw.mates[0];
                     auto read = prepareSingleFastq(std::move(mate.header), std::move(mate.sequence),
                                         std::move(*mate.quality), raw.id.ordinal, preparation);
+                    read.original.id=raw.id;
                     return pipeline->computeSingle(std::move(read), workspace, rng);
-                });
+                };
+            };
+            WorkspaceFactory retry_workspace;
+            FragmentComputer retry;
+            if (remap) {
+                retry_workspace=[remap,budget]{return remap->createWorkspace(budget);};
+                retry=build(std::move(remap));
+            }
+            auto compute=withVariants(options.attributes,*reference->view().metadata,workspace,
+                build(std::move(pipeline)),std::move(retry_workspace),std::move(retry));
             auto aligned = checked(runParallelAlignment(*source, *sink, sam_header,
                 sj_config, *reference->view().metadata, options.threads, 1ULL<<20,
                 std::move(workspace),std::move(compute),options.align.random_seed));
+            if (chim) chim->finish(options.command_line);
             report.reads=aligned.fragments; report.records=aligned.sam_records;
             report.mapping_wall_seconds=elapsed(coarse_started);
             return report;

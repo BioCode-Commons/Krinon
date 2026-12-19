@@ -40,6 +40,7 @@ auto runTwoPass(Options pass, Run run) -> decltype(run(pass)) {
     first.attributes.fastx = false;
     first.attributes.vcf.clear();
     first.attributes.wasp=false;
+    first.align.chim.minimum=0;
     first.output.sam = false;
     first.outSAMorder = "Paired";
     first.outSAMunmappedWithin = false;

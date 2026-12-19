@@ -343,3 +343,8 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/quantification.py
         $<TARGET_FILE:krinon-refactored>)
 endif()
+if(BUILD_TESTING)
+    add_test(NAME chimeric COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/chimeric.py
+        $<TARGET_FILE:krinon-refactored>)
+endif()

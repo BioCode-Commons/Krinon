@@ -25,6 +25,7 @@ struct StitchCommonConfig {
     double outFilterMismatchNoverLmax;
     Score outFilterMultimapScoreRange; // Also used while retaining window candidates.
     std::shared_ptr<NovelJunctions> novel;
+    bool chimeric=false; // Keep all eligible segments until the per-window capacity is reached.
 };
 struct SingleStitchConfig {
     StitchCommonConfig common;

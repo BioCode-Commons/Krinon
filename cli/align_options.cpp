@@ -42,6 +42,23 @@ bool parseAlignOption(AlignConfig& cfg,std::string_view flag,int argc,char** arg
         j.novel=choice({"Normal","BySJout"})=="BySJout" ? std::make_shared<NovelJunctions>() : nullptr;
         s.novel=j.novel;
     }
+    else if (flag=="--chimSegmentMin") number(cfg.chim.minimum);
+    else if (flag=="--chimJunctionOverhangMin") number(cfg.chim.overhang);
+    else if (flag=="--chimScoreMin") number(cfg.chim.score_min);
+    else if (flag=="--chimScoreDropMax") number(cfg.chim.drop);
+    else if (flag=="--chimScoreSeparation") number(cfg.chim.separation);
+    else if (flag=="--chimScoreJunctionNonGTAG") number(cfg.chim.noncanonical);
+    else if (flag=="--chimSegmentReadGapMax") number(cfg.chim.read_gap);
+    else if (flag=="--chimMainSegmentMultNmax") number(cfg.chim.main_limit);
+    else if (flag=="--chimMultimapNmax") number(cfg.chim.multiple);
+    else if (flag=="--chimMultimapScoreRange") number(cfg.chim.range);
+    else if (flag=="--chimNonchimScoreDropMin") number(cfg.chim.nonchim_drop);
+    else if (flag=="--chimOutType") choice({"Junctions"});
+    else if (flag=="--chimFilter") cfg.chim.ban_n=choice({"banGenomicN","None"})=="banGenomicN";
+    else if (flag=="--chimOutJunctionFormat") {
+        cfg.chim.summary=false;
+        do { cfg.chim.summary|=choice({"0","1"})=="1"; } while (more());
+    }
     else if (flag=="--seedSearchStartLmax") number(cfg.seeds.seedSearchStartLmax,true);
     else if (flag=="--seedSearchStartLmaxOverLread") number(cfg.seeds.seedSearchStartLmaxOverLread,true);
     else if (flag=="--seedSearchLmax") number(cfg.seeds.seedSearchLmax);

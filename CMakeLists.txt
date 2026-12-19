@@ -73,6 +73,8 @@ add_library(krinon_stitching STATIC stitching/single_stitch.cpp stitching/paired
     stitching/stitch_segments.cpp stitching/stitch_window.cpp
     stitching/krinon_stitch.cpp stitching/krinon_transition.cpp stitching/krinon_bound.cpp)
 target_link_libraries(krinon_stitching PUBLIC krinon_reference)
+add_library(krinon_chimeric STATIC chimeric/junction.cpp chimeric/search.cpp chimeric/detector.cpp)
+target_link_libraries(krinon_chimeric PUBLIC krinon_contracts)
 add_library(krinon_selection STATIC selection/star_select.cpp)
 target_link_libraries(krinon_selection PUBLIC krinon_contracts)
 
@@ -100,11 +102,11 @@ target_link_libraries(krinon_paired_mapping PUBLIC krinon_seed krinon_window kri
 add_library(krinon_single_pipeline STATIC pipeline/single_end/pipeline.cpp
     pipeline/single_end/resolved_codec.cpp)
 target_link_libraries(krinon_single_pipeline PUBLIC krinon_single_mapping
-    krinon_selection krinon_sam krinon_sj krinon_stats)
+    krinon_selection krinon_sam krinon_sj krinon_stats krinon_chimeric)
 add_library(krinon_paired_pipeline STATIC pipeline/paired_end/pipeline.cpp
     pipeline/paired_end/star_overlap.cpp)
 target_link_libraries(krinon_paired_pipeline PUBLIC krinon_paired_mapping krinon_single_mapping
-    krinon_selection krinon_sam krinon_sj krinon_stats)
+    krinon_selection krinon_sam krinon_sj krinon_stats krinon_chimeric)
 
 add_library(krinon_quantification STATIC quantification/gene_counts.cpp quantification/transcript_index.cpp
     quantification/transcript_velocity.cpp)

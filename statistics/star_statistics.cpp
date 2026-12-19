@@ -76,6 +76,7 @@ void addStatistics(StatsDelta& total, const StatsDelta& delta) noexcept {
     total.unmapped_mismatch += delta.unmapped_mismatch;
     total.unmapped_multi += delta.unmapped_multi;
     total.unmapped_all += delta.unmapped_all;
+    total.chimeric += delta.chimeric;
 }
 
 QualityHistogramDelta deriveQualityHistogram(
@@ -176,8 +177,8 @@ std::string formatStarFinalStatistics(const StatsDelta& stats,
     percent("% of reads unmapped: other |\t",
             percentage(stats.unmapped_other, stats.reads));
     out << std::setw(50) << "CHIMERIC READS:\n";
-    value("Number of chimeric reads |\t", 0);
-    percent("% of chimeric reads |\t", 0);
+    value("Number of chimeric reads |\t", stats.chimeric);
+    percent("% of chimeric reads |\t", percentage(stats.chimeric,stats.reads));
     return out.str();
 }
 

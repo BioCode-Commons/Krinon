@@ -1,4 +1,5 @@
 #include "pipeline.hpp"
+#include "../../chimeric/detector.hpp"
 #include "selection_memo.hpp"
 #include <chrono>
 #include "../../statistics/interface.hpp"
@@ -61,6 +62,8 @@ Result<FragmentEffects> finalizeEffects(const PreparedSingleRead& read,
     auto statistics = deriveStatistics(mapping, candidates, selection,
         decision, std::get<ProjectedOutput>(output).disposition);
     if (const auto* failure = std::get_if<Failure>(&statistics)) return *failure;
+    if (config.chim) std::get<StatsDelta>(statistics).chimeric=config.chim->detect(
+        mapping,read.output_name,candidates,selection,decision,read.original.id,std::get<ProjectedOutput>(output));
     const std::array<std::string_view, 1> qualities{read.quality_for_output};
     return FragmentEffects{read.original.id,
         std::get<FragmentJunctions>(std::move(junctions)),
