@@ -38,9 +38,9 @@ with tempfile.TemporaryDirectory() as tmp:
     compressed = b"".join(block(raw[i:i+31]) for i in range(0, len(raw), 31)) + block(b"")
     (root / "test.bam").write_bytes(compressed)
 
-    def run(*args, src="test.bam", ok=True):
+    def run(*args, src="test.bam", ok=True, threads=4):
         p = subprocess.run([exe, "--runMode", "inputAlignmentsFromBAM", "--inputBAMfile", src,
-                            "--runThreadN", "4", *args], cwd=root, capture_output=True, timeout=30)
+                            "--runThreadN", str(threads), *args], cwd=root, capture_output=True, timeout=30)
         assert (p.returncode == 0) == ok, (args, p.stderr)
 
     def flags():
@@ -73,3 +73,31 @@ with tempfile.TemporaryDirectory() as tmp:
     (root / "bad.bam").write_bytes(compressed[:24] + bytes([compressed[24] ^ 1]) + compressed[25:])
     run("--outWigType", "bedGraph", src="bad.bam", ok=False)
     run("--outWigType", "bedGraph", src="missing.bam", ok=False)
+
+    # A group spanning multiple pages, with long names, ties, multi-mappers,
+    # and missing mates that shift pairing across the sort partitions.
+    from random import Random
+    ids = list(range(42001))
+    Random(501).shuffle(ids)
+    data = bytearray(header)
+    for second in [False, True]:
+        for i in ids:
+            missing = i in (124, 24677, 39096)
+            if missing and second:
+                continue
+            name = "region/" + ("lane-01.long-shared-substring." if i % 2 else "x") + str(i)
+            r = bytearray(record(name, second, 80+i%11, i%5==2, 2 if i%31==1 else 1))
+            if missing:
+                r[18] |= 8
+                r[28:32] = pack("<i", -1)
+            data += r
+    assert len(data) > 1 << 23
+    big = root/"group.bam"
+    big.write_bytes(b"".join(block(data[i:i+62000]) for i in range(0, len(data), 62000)) + block(b""))
+    for policy in ["UniqueIdentical", "UniqueIdenticalNotMulti"]:
+        args = ("--bamRemoveDuplicatesType", policy, "--bamRemoveDuplicatesMate2basesN", "1")
+        run(*args, src=big.name, threads=1)
+        expected = gzip.decompress((root/"Processed.out.bam").read_bytes())
+        assert len(expected) == len(data)
+        run(*args, src=big.name, threads=12)
+        assert gzip.decompress((root/"Processed.out.bam").read_bytes()) == expected
