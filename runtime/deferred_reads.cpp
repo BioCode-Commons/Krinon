@@ -62,6 +62,7 @@ void DeferredReads::save(const RawFragment& raw,const OutputBatch& batch) {
         const auto& tag=batch.barcodes.reads.at(raw.id.ordinal-batch.barcodes.first);
         put(f,tag.sequence);
         put(f,tag.quality);
+        write(f,tag.label);
     }
 }
 
@@ -111,7 +112,7 @@ std::optional<ReadBatch> DeferredReads::next() {
         }
         if (barcodes) {
             batch.barcodes.reads.resize(offset+1);
-            batch.barcodes.reads[offset]={get(f),get(f)};
+            batch.barcodes.reads[offset]={get(f),get(f),read<std::uint32_t>(f)};
         }
     }
     return batch;

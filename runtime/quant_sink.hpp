@@ -22,6 +22,9 @@ inline void addBarcodeInputs(InputSpec& input, const SoloOptions& solo, const Re
     }
     input.barcode.clipping=reads.clipping;
     input.barcode.smart=solo.smart;
+    input.barcode.quality_base=solo.quality_base;
+    input.barcode.string_labels=solo.string_labels;
+    input.barcode.umi_length=solo.umi_len;
     if (solo.smart || input.alignment.enabled) return;
     if (solo.barcode_mate) {
         input.barcode.mate=solo.barcode_mate;

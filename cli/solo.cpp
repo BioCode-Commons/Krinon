@@ -44,7 +44,12 @@ void parseSoloOption(SoloOptions& o,std::string_view flag,int argc,char** argv,i
     else if (flag=="--soloUMIlen") number(o.umi_len);
     else if (flag=="--soloBarcodeReadLength") number(o.read_length);
     else if (flag=="--soloBarcodeMate") number(o.barcode_mate);
-    else if (flag=="--soloCBtype") { if (next()!="Sequence") throw fail(); }
+    else if (flag=="--soloCBtype") {
+        const auto mode=next();
+        if (mode=="String") o.string_labels=std::make_shared<std::vector<std::string>>();
+        else if (mode=="Sequence") o.string_labels.reset();
+        else throw fail();
+    }
     else if (flag=="--soloStrand") {
         const auto s=next();
         if (s=="Forward") o.strand=1;
@@ -176,6 +181,8 @@ void prepareSolo(SoloOptions& o,std::vector<std::string>& files,bool alignment) 
         if (files.size()>2) throw std::invalid_argument("more than two RNA FASTQ files");
         return;
     }
+    if (o.string_labels && (!alignment || o.smart || o.complex || o.tag_only || o.whitelist!="None"))
+        throw std::invalid_argument("String barcodes require CB_UMI_Simple, SAM/BAM input and --soloCBwhitelist None");
     if (!o.distributions.empty() && (o.smart || o.tag_only))
         throw std::invalid_argument("SmartSeq and CB_samTagOut require --soloMultiMappers Unique");
     if (o.smart) {

@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -34,6 +35,10 @@ inline constexpr std::array featureNames{"Gene","GeneFull","GeneFull_ExonOverInt
 struct SoloOptions {
     bool enabled = false;
     bool smart=false, complex=false, read_stats=false;
+    unsigned quality_base=33;
+    // String barcodes are interned in input order. Labels are read only
+    // when materializing matrices and sorted BAM after the workers finish.
+    std::shared_ptr<std::vector<std::string>> string_labels;
     std::vector<std::string> mitochondrial{"chrM","M","MT"};
     std::vector<std::filesystem::path> whitelist_parts;
     std::vector<std::string> cb_positions;

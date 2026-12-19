@@ -140,7 +140,7 @@ Match ComplexBarcodes::Part::lookup(std::string_view bases,BarcodeMatch mode) co
 Match ComplexBarcodes::extract(const BarcodeRead& read,BarcodeParts* tags,bool count) {
     const std::string_view seq=read.sequence,qual=read.quality;
     Match m;
-    m.q30=std::count_if(qual.begin(),qual.end(),[](unsigned char q){return q>=63;});
+    m.q30=std::count_if(qual.begin(),qual.end(),[cut=opt_.quality_base+30](unsigned char q){return q>=cut;});
     const auto start=adapterStart(seq);
     if (!start) { m.status=NoAdapter; return m; }
     const auto range=umi_.range(seq.size(),*start,opt_.adapter.size());

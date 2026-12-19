@@ -24,6 +24,7 @@ static int dispatch(int argc, char** argv) {
                      "  --outWigType bedGraph|wiggle [read1_5p|read2] or --bamRemoveDuplicatesType UniqueIdentical|UniqueIdenticalNotMulti\n"
                      "  --outWigNorm RPM|None --outWigStrand Stranded|Unstranded --outWigReferencesPrefix PREFIX\n"
                      "Read clipping with --clip5pNbases, --clip3pNbases, --clip3pAdapterSeq and --clipAdapterType Hamming|CellRanger4\n"
+                     "With SAM/BAM input, --soloCBtype String --soloCBwhitelist None --soloInputSAMattrBarcodeSeq CB UB accepts cell names.\n"
                      "Use --soloBarcodeMate 1|2 with fixed clipping for barcodes within an RNA mate.\n"
                      "Cell filtering: --runMode soloCellFiltering RAW_DIR OUTPUT_PREFIX --soloCellFilter TopCells N|CellRanger2.2|EmptyDrops_CR.\n"
                      "Quantification: --quantMode GeneCounts TranscriptomeSAM, --soloType SmartSeq, CB_UMI_Complex or CB_UMI_Simple --soloCBwhitelist FILE [--soloFeatures Gene GeneFull GeneFull_ExonOverIntron GeneFull_Ex50pAS SJ Velocyto].\n"

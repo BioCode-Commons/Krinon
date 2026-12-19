@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <charconv>
+#include <unordered_map>
 
 namespace krinon::star2711b {
 namespace {
@@ -72,8 +73,10 @@ struct InputMate {
     }
 };
 
-BarcodeRead extract(std::string_view tags,const AlignmentInput& opt) {
-    const auto collect=[&](const std::vector<std::string>& names) {
+BarcodeRead extract(std::string_view tags,const AlignmentInput& opt,const BarcodeInput& barcode,
+                    std::unordered_map<std::string,std::uint32_t>& labels) {
+    std::size_t split=0;
+    const auto collect=[&](const std::vector<std::string>& names,std::size_t* first_length=nullptr) {
         std::string result;
         for (const auto& name : names) {
             auto rest=tags;
@@ -82,6 +85,7 @@ BarcodeRead extract(std::string_view tags,const AlignmentInput& opt) {
                 const auto tag=rest.substr(0,pos);
                 if (tag.size()>=5 && tag.substr(0,2)==name && tag.substr(2,3)==":Z:") {
                     result+=tag.substr(5);
+                    if (first_length) { *first_length=result.size(); first_length=nullptr; }
                     break;
                 }
                 if (pos==rest.npos) throw std::runtime_error("missing SAM barcode tag "+name);
@@ -91,7 +95,16 @@ BarcodeRead extract(std::string_view tags,const AlignmentInput& opt) {
         return result;
     };
     BarcodeRead read;
-    read.sequence=collect(opt.sequence);
+    read.sequence=collect(opt.sequence,&split);
+    if (auto* names=barcode.string_labels.get()) {
+        if (!split || read.sequence.size()-split!=barcode.umi_length)
+            throw std::runtime_error("empty String barcode or UMI length differs from --soloUMIlen");
+        // Alignment input is serialized by the scheduler. No shared hash
+        // table or per-read mutex is needed on the counting side.
+        auto [it,added]=labels.try_emplace(read.sequence.substr(0,split),labels.size());
+        if (added) names->push_back(it->first);
+        read.label=it->second;
+    }
     if (opt.quality.empty()) read.quality.assign(read.sequence.size(),'H');
     else read.quality=collect(opt.quality);
     if (read.sequence.size()!=read.quality.size()) throw std::runtime_error("SAM barcode quality length mismatch");
@@ -106,6 +119,7 @@ class Source final : public IReadSource {
     std::unique_ptr<Lines> text_;
     std::unique_ptr<bam::Reader> binary_;
     std::string line_;
+    std::unordered_map<std::string,std::uint32_t> labels_;
 
     bool load(InputMate& mate) {
         if (binary_) {
@@ -140,7 +154,7 @@ class Source final : public IReadSource {
         f.mates[0]=std::move(one.raw);
         if (spec_.layout==Layout::PE) f.mates[1]=std::move(two.raw);
         const bool barcode=!spec_.alignment.sequence.empty();
-        if (barcode) batch.barcodes.reads.push_back(extract(f.mates[0]->header_extra,spec_.alignment));
+        if (barcode) batch.barcodes.reads.push_back(extract(f.mates[0]->header_extra,spec_.alignment,spec_.barcode,labels_));
         if (spec_.capture_originals) batch.originals.reads.emplace_back();
         prepareRecord(batch,f,spec_.separators,spec_.capture_originals,barcode,spec_.quality_shift,spec_.barcode);
         if (spec_.alignment.capture_tags) {

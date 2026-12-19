@@ -55,7 +55,7 @@ inline void prepareRecord(ReadBatch& batch,RawFragment& fragment,std::string_vie
             batch.barcodes.rna_bases+=bases;
             batch.barcodes.rna_q30+=fragment.format==FastxFormat::Fasta ? bases :
                 std::count_if(quality.begin()+clip.total_5p,quality.end()-clip.total_3p,
-                              [](unsigned char q){return q>=63;});
+                              [cut=input.quality_base+30](unsigned char q){return q>=cut;});
         }
     }
 }

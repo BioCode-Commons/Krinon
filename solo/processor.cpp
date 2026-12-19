@@ -157,7 +157,7 @@ struct Processor::Impl {
         if (options.complex) {
             increment(quality.barcode_bases,read.quality.size());
         }
-        if (write || (options.complex && !options.raw_tags.empty())) parts.emplace();
+        if (write || ((options.complex || options.string_labels) && !options.raw_tags.empty())) parts.emplace();
         auto m=barcodes.extract(read,parts ? &*parts : nullptr);
         if (write) (*write)(parts->cb,parts->umi);
         increment(quality.barcode_q30,m.q30);

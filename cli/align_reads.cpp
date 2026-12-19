@@ -60,6 +60,12 @@ int runAlignReads(int argc, char** argv) {
                 else if (mode=="BAM_SortedByCoordinate") output.stdout_mode=O::Sorted;
                 else if (mode=="BAM_Quant") output.stdout_mode=O::Quant;
                 else throw std::invalid_argument("invalid --outStd");
+            } else if (flag=="--readQualityScoreBase") {
+                const auto text=value();
+                auto& base=quant.solo.quality_base;
+                const auto [end,error]=std::from_chars(text.data(),text.data()+text.size(),base);
+                if (error!=std::errc{} || end!=text.data()+text.size() || base>255)
+                    throw std::invalid_argument("invalid --readQualityScoreBase");
             } else if (flag=="--varVCFfile") {
                 attributes.vcf=value();
                 if (attributes.vcf=="-") attributes.vcf.clear();
@@ -277,6 +283,8 @@ int runAlignReads(int argc, char** argv) {
                 throw std::invalid_argument("use SAM input for commands that convert BAM to SAM");
             if (quant.solo.enabled && (source.sequence.empty() || quant.solo.barcode_mate))
                 throw std::invalid_argument("SAM barcodes require --soloInputSAMattrBarcodeSeq");
+            if (quant.solo.string_labels && source.sequence.size()!=2)
+                throw std::invalid_argument("String barcodes require two SAM tags for the cell label and UMI");
             if (source.paired) readFilesIn.push_back(readFilesIn.front());
             attributes.input_alignment=true;
             source.capture_tags=output.enabled() || attributes.fastx || quant.transcripts.write();

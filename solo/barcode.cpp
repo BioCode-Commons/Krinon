@@ -63,6 +63,7 @@ Barcodes::Barcodes(const SoloOptions& opt) : opt_(opt),
 std::string Barcodes::label(std::uint64_t cell) const {
     if (complex_) return complex_->label(cell);
     if (opt_.smart) return opt_.group_names.at(cell);
+    if (opt_.string_labels) return opt_.string_labels->at(cell);
     auto code=known() ? list_.at(cell) : cell;
     std::string label(opt_.cb_len,'A');
     for (auto i=opt_.cb_len;i--;) {
@@ -110,6 +111,22 @@ Match Barcodes::match(std::string_view cb,std::string_view quality,bool final) c
 
 Match Barcodes::extract(const BarcodeRead& read,BarcodeParts* parts,bool count) {
     if (complex_) return complex_->extract(read,parts,count);
+    if (opt_.string_labels) {
+        const auto split=read.sequence.size()-opt_.umi_len;
+        std::string_view bases=read.sequence;
+        const auto umi=bases.substr(split);
+        if (parts) {
+            parts->cb=bases.substr(0,split);
+            parts->umi=umi;
+            parts->quality=read.quality.substr(0,split);
+            parts->umi_quality=read.quality.substr(split);
+        }
+        std::uint64_t code;
+        if (packBarcode(umi,code)!=-1) return {.status=Numi};
+        if (((code^(code>>2)) & ((std::uint64_t{1}<<(2*(opt_.umi_len-1)))-1))==0)
+            return {.status=Homopolymer};
+        return {read.label,std::uint32_t(code),Exact};
+    }
     if (opt_.read_length && read.sequence.size()!=opt_.read_length)
         throw std::runtime_error("barcode FASTQ length differs from --soloBarcodeReadLength");
     const auto end=std::max(opt_.cb_start+opt_.cb_len,opt_.umi_start+opt_.umi_len)-1;
@@ -128,7 +145,7 @@ Match Barcodes::extract(const BarcodeRead& read,BarcodeParts* parts,bool count) 
         parts->quality=cq;
         parts->umi_quality=uq;
     }
-    const auto high=[](unsigned char q){return q>=63;};
+    const auto high=[cut=opt_.quality_base+30](unsigned char q){return q>=cut;};
     Match m;
     std::uint64_t packed;
     if (!count) return {};

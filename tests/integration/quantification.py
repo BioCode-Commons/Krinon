@@ -167,6 +167,24 @@ with tempfile.TemporaryDirectory() as tmp:
     assert matrix("Gene/raw") == ["1 3 2", "1 1 3", "1 3 2"]
     run(*sam_args, "--soloInputSAMattrBarcodeQual", "CY", ok=False)
     run(*sam_args, "--soloInputSAMattrBarcodeQual", "CY", "XX", ok=False)
+    # Variable-length cell identifiers are independent of UMI length. The
+    # first label occurs twice and has one distinct UMI.
+    labels = ["lane.B-2", "batch:1", "lane.B-2"]
+    (root / "labels.sam").write_text("".join(
+        sam_row(i, "ACGT" + "TCAG").replace("CR:Z:ACGT", "CR:Z:" + label)
+        for i, label in enumerate(labels)))
+    tagged = ["--readFilesIn", "labels.sam", "--readFilesType", "SAM", "SE",
+              "--soloInputSAMattrBarcodeSeq", "CR", "UR", "--soloType", "CB_UMI_Simple",
+              "--soloCBtype", "String", "--soloUMIlen", 4, "--soloCellFilter", "None",
+              "--outSAMtype", "None", "--runThreadN", 3]
+    run(*tagged, "--soloCBwhitelist", "None")
+    assert (root / "Solo.out/Gene/raw/barcodes.tsv").read_text().splitlines() == labels[:2]
+    assert matrix("Gene/raw") == ["1 2 2", "1 1 1", "1 2 1"]
+    run(*tagged, "--soloCBwhitelist", "whitelist", ok=False)
+    run(*args, "--readQualityScoreBase", 64)
+    summary = (root / "Solo.out/Gene/Summary.csv").read_text().splitlines()
+    assert "Q30 Bases in CB+UMI,0" in summary and "Q30 Bases in RNA read,0" in summary
+
     # A barcode in the same FASTQ is read in original coordinates even for
     # a clipped read. The clipped region must be excluded from RNA Q30.
     embedded = ["--readFilesIn", "combined.fq", *args[3:], "--soloBarcodeMate", 1]
