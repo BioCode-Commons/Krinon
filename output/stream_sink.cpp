@@ -34,7 +34,9 @@ public:
         if (!options_.sam) return std::monostate{};
         if (options_.no_quality)
             for (auto& r : projected.records) r.quality = "*";
+        const auto offset=batch.data.size();
         appendSamRecords(batch.data, projected);
+        options_.checkRecord(batch.data.size()-offset);
         return std::monostate{};
     }
 
@@ -100,7 +102,7 @@ Result<std::unique_ptr<IOutputSink>> openAlignmentSink(
         try { return makeBamSink(std::move(files), options, reference, threads); }
         catch (const std::exception& e) { return error(std::string("cannot open BAM output: ") + e.what()); }
     }
-    if (options.sam && !options.keep_input_order && !options.no_quality && options.stdout_mode!=OutputOptions::Sam)
+    if (options.sam && !options.max_record && !options.keep_input_order && !options.no_quality && options.stdout_mode!=OutputOptions::Sam)
         return bufferedSamSinkBackend().open(files);
     return std::unique_ptr<IOutputSink>(std::make_unique<StreamSink>(std::move(files), options, threads));
 }

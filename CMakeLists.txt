@@ -81,7 +81,7 @@ target_link_libraries(krinon_selection PUBLIC krinon_contracts)
 
 add_library(krinon_bam_input STATIC bam/reader.cpp)
 target_link_libraries(krinon_bam_input PUBLIC krinon_contracts PRIVATE ZLIB::ZLIB Threads::Threads)
-add_library(krinon_input STATIC reads/alignment_input.cpp reads/dispatch.cpp reads/fastq.cpp reads/fastq_prepare.cpp reads/clip.cpp reads/stream.cpp)
+add_library(krinon_input STATIC reads/batch_limits.cpp reads/alignment_input.cpp reads/dispatch.cpp reads/fastq.cpp reads/fastq_prepare.cpp reads/clip.cpp reads/stream.cpp)
 target_link_libraries(krinon_input PUBLIC krinon_contracts)
 add_library(krinon_sam STATIC sam/attributes.cpp sam/variants.cpp sam/encode.cpp sam/star_single.cpp sam/star_paired.cpp)
 target_link_libraries(krinon_sam PUBLIC krinon_contracts)
@@ -139,7 +139,7 @@ target_link_libraries(krinon_bam PUBLIC krinon_output PRIVATE krinon_bam_input T
 
 add_executable(krinon-refactored cli/main.cpp cli/genome_generate.cpp cli/bam_options.cpp
     cli/parameters.cpp cli/lift_over.cpp
-    cli/align_single.cpp cli/align_paired.cpp cli/align_reads.cpp cli/solo.cpp cli/sam_options.cpp cli/input_options.cpp cli/align_options.cpp cli/clip_options.cpp)
+    cli/align_single.cpp cli/align_paired.cpp cli/align_reads.cpp cli/genome_load.cpp cli/solo.cpp cli/sam_options.cpp cli/input_options.cpp cli/align_options.cpp cli/clip_options.cpp)
 target_link_libraries(krinon-refactored PRIVATE krinon_runtime krinon_sa_index krinon_bam)
 
 include(tools/CMakeLists.txt)

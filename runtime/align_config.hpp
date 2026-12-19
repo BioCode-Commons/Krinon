@@ -15,6 +15,7 @@ namespace krinon::star2711b {
 // first mate's extension settings and the same scoring and retention rules.
 struct AlignConfig {
     std::uint32_t random_seed=777;
+    bool share_index=false;
     chimeric::Config chim;
     SeedConfig seeds=defaultStarSeedConfig();
     PairedStitchConfig stitch=defaultStarPairedStitchConfig();

@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <stdexcept>
 
 namespace krinon::star2711b {
 
@@ -19,6 +20,11 @@ struct OutputOptions {
     enum Stdout { Log, Sam, Unsorted, Sorted, Quant };
     Stdout stdout_mode=Log;
     bool outer_template=false,keep_temp=false;
+    std::uint64_t max_record=0;
+    void checkRecord(std::uint64_t bytes) const {
+        if (max_record && bytes>max_record)
+            throw std::length_error("one fragment exceeds --limitOutSAMoneReadBytes");
+    }
     bool enabled() const { return sam || bam_sorted || bam_unsorted; }
 };
 

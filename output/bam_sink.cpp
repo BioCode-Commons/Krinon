@@ -31,6 +31,7 @@ public:
         return std::monostate{};
     }
     Status append(OutputBatch& batch, FragmentId id, ProjectedOutput& output) override {
+        const auto start=batch.data.size();
         std::uint32_t sub = 0;
         for (const auto& record : output.records) {
             const auto offset = batch.data.size();
@@ -40,6 +41,7 @@ public:
                 batch.locations.push_back({key,id.ordinal,sub++,std::uint32_t(offset)});
             }
         }
+        options_.checkRecord(batch.data.size()-start);
         return std::monostate{};
     }
     Status submit(OutputBatch&& batch) override {

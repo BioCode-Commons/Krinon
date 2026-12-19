@@ -29,6 +29,16 @@ with tempfile.TemporaryDirectory() as tmp:
     assert b"\nr\t0\tchr1\t124\t255\t100M\t" in result
     assert not (root / "Aligned.out.sam").exists()
     assert (root / "Log.final.out").is_file()
+    files=[root/"GenomeDir"/f for f in ("reference.bin","index.sa")]
+    before=[p.read_bytes() for p in files]
+    run("--genomeLoad","LoadAndExit")
+    for mode in ("LoadAndKeep","LoadAndRemove","NoSharedMemory"):
+        out=run(*args,"--genomeLoad",mode,"--genomeType","Full")
+        assert out.splitlines()[-1]==result.splitlines()[-1]
+    run("--genomeLoad","Remove")
+    assert before==[p.read_bytes() for p in files]
+    run("--genomeLoad","Bad",ok=False)
+    run("--genomeLoad","LoadAndExit","--genomeDir","missing",ok=False)
     import os
     import stat
     old = os.umask(0o027)

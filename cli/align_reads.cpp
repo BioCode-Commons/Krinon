@@ -1,5 +1,6 @@
 #include "../common/directories.hpp"
 #include "align_reads.hpp"
+#include "genome_load.hpp"
 #include "bam_options.hpp"
 #include "align_options.hpp"
 #include "clip_options.hpp"
@@ -27,6 +28,7 @@ int runAlignReads(int argc, char** argv) {
         krinon::star2711b::OverlapConfig overlap{};
         krinon::star2711b::OutputOptions output;
         std::optional<std::uint64_t> limit;
+        std::uint64_t output_buffer=0;
         krinon::star2711b::JunctionOptions junctions;
         krinon::star2711b::QuantOptions quant;
         krinon::star2711b::SamAttributes attributes;
@@ -34,6 +36,8 @@ int runAlignReads(int argc, char** argv) {
         krinon::star2711b::ClipOptions clip;
         krinon::star2711b::BamProcessing bam_jobs;
         krinon::star2711b::AlignConfig align;
+        using krinon::star2711b::GenomeLoad;
+        auto load=GenomeLoad::NoSharedMemory;
         auto& annotation=junctions.annotation;
         bool disable_output = false;
         bool explicit_backends = false;
@@ -61,6 +65,23 @@ int runAlignReads(int argc, char** argv) {
                 else if (mode=="BAM_SortedByCoordinate") output.stdout_mode=O::Sorted;
                 else if (mode=="BAM_Quant") output.stdout_mode=O::Quant;
                 else throw std::invalid_argument("invalid --outStd");
+            } else if (flag=="--readMatesLengthsIn") {
+                const auto mode=value();
+                if (mode!="Equal" && mode!="NotEqual") throw std::invalid_argument("invalid --readMatesLengthsIn");
+                input.reads.limits.equal_mates=mode=="Equal";
+            } else if (flag=="--limitIObufferSize" || flag=="--limitOutSAMoneReadBytes") {
+                const auto bytes=[&]() {
+                    std::uint64_t n=0;
+                    const auto token=value();
+                    const auto [end,ec]=std::from_chars(token.data(),token.data()+token.size(),n);
+                    if (ec!=std::errc{} || end!=token.end() || !n)
+                        throw std::invalid_argument("invalid byte count for "+std::string(flag));
+                    return n;
+                };
+                if (flag=="--limitIObufferSize") {
+                    input.reads.limits.input_bytes=bytes();
+                    output_buffer=bytes();
+                } else output.max_record=bytes();
             } else if (flag=="--readQualityScoreBase") {
                 const auto text=value();
                 auto& base=quant.solo.quality_base;
@@ -84,6 +105,9 @@ int runAlignReads(int argc, char** argv) {
                 const auto [p,e]=std::from_chars(token.data(),token.data()+token.size(),seed);
                 if (e!=std::errc{} || p!=token.end()) throw std::invalid_argument("invalid --runRNGseed");
                 align.random_seed=quant.transcripts.random_seed=std::uint32_t(seed);
+            } else if (flag=="--genomeLoad") load=krinon::star2711b::parseGenomeLoad(value());
+            else if (flag=="--genomeType") {
+                if (value()!="Full") throw std::invalid_argument("alignReads requires --genomeType Full");
             } else if (flag == "--genomeDir") genomeDir = value();
             else if (flag == "--readFilesIn") {
                 readFilesIn.clear();
@@ -281,6 +305,14 @@ int runAlignReads(int argc, char** argv) {
             bam_jobs.process(outFileNamePrefix,runThreadN);
             return 0;
         }
+        if (!explicit_backends)
+            mapping_backends=krinon::star2711b::MappingBackendOptions::singleEndDefaults(genomeDir);
+        if (load==GenomeLoad::Remove || load==GenomeLoad::LoadAndExit) {
+            krinon::star2711b::manageGenomeCache(genomeDir,load==GenomeLoad::LoadAndExit,
+                                                mapping_backends.seed=="krinon");
+            return 0;
+        }
+        align.share_index=load!=GenomeLoad::NoSharedMemory;
         if (!bam_jobs.source.empty() || bam_jobs.duplicates.enabled)
             throw std::invalid_argument("BAM postprocessing requires --runMode inputAlignmentsFromBAM");
         if (bam_jobs.signal.format && (disable_output || !output.bam_sorted))
@@ -327,6 +359,14 @@ int runAlignReads(int argc, char** argv) {
         if (junctions.pass1_limit && !junctions.two_pass)
             throw std::invalid_argument("--twopass1readsN requires --twopassMode Basic");
         if (disable_output) output.sam = output.bam_sorted = output.bam_unsorted = false;
+        if (output_buffer && output.enabled()) {
+            // Reserve enough space for every fragment even if all of them
+            // reach the user-specified single-read upper bound.
+            if (!output.max_record) output.max_record=std::min<std::uint64_t>(100000,output_buffer);
+            if (output.max_record>output_buffer)
+                throw std::invalid_argument("output buffer smaller than --limitOutSAMoneReadBytes");
+            input.reads.limits.max_fragments=output_buffer/output.max_record;
+        }
         using O=krinon::star2711b::OutputOptions;
         quant.transcripts.stdout_bam=output.stdout_mode==O::Quant;
         if ((output.stdout_mode==O::Sam && !output.sam) ||
@@ -383,8 +423,6 @@ int runAlignReads(int argc, char** argv) {
         const std::filesystem::path sam(outFileNamePrefix + "Aligned.out.sam");
         if (!sam.parent_path().empty()) krinon::star2711b::createRunDirectories(sam.parent_path());
         using namespace krinon::star2711b;
-        if (!explicit_backends)
-            mapping_backends = MappingBackendOptions::singleEndDefaults(genomeDir);
         int result;
         if (readFilesIn.size() == 1) {
             result=runAlignSingleSam(SingleSamOptions{genomeDir, first[0], sam,
@@ -393,6 +431,8 @@ int runAlignReads(int argc, char** argv) {
         } else result=runAlignPairedSam(PairedSamOptions{genomeDir, first[0], first[1],
             sam, std::move(command), runThreadN, backend, outFileNamePrefix, within,
             outSAMorder, mapping_backends, overlap, output, limit, std::move(groups), junctions, quant, attributes, input.reads, align}, runtime_profile);
+        if (!result && load==GenomeLoad::LoadAndRemove)
+            manageGenomeCache(genomeDir,false,mapping_backends.seed=="krinon");
         if (!result && bam_jobs.signal.format) {
             bam_jobs.source=outFileNamePrefix+"Aligned.sortedByCoord.out.bam";
             bam_jobs.process(outFileNamePrefix,runThreadN);

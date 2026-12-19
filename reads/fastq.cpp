@@ -476,9 +476,12 @@ namespace {
 class FastqBackend final : public IReadSourceBackend {
 public:
     Result<std::unique_ptr<IReadSource>> open(const InputSpec& spec) const override {
-        if (spec.alignment.enabled) return openAlignmentInput(spec);
-        if (requiresStream(spec)) return openStream(spec);
-        return openIndexedFastqSource(spec, 1ULL << 20, UINT64_MAX);
+        auto source=spec.alignment.enabled ? openAlignmentInput(spec) :
+            requiresStream(spec) ? openStream(spec) : openIndexedFastqSource(spec,1ULL<<20,UINT64_MAX);
+        if (spec.limits.enabled())
+            if (auto* reader=std::get_if<std::unique_ptr<IReadSource>>(&source))
+                *reader=limitBatches(std::move(*reader),spec.limits);
+        return source;
     }
 };
 } // namespace

@@ -46,6 +46,7 @@ public:
 };
 // Backends own only byte transport and FASTQ framing. A different IO strategy
 // can be installed without changing the read preparation or mapper.
+std::unique_ptr<IReadSource> limitBatches(std::unique_ptr<IReadSource>,BatchLimits);
 class IReadSourceBackend {
 public:
     virtual ~IReadSourceBackend() = default;

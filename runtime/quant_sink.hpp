@@ -14,6 +14,7 @@ std::unique_ptr<IOutputSink> attachQuantification(std::unique_ptr<IOutputSink>,
     const std::string& prefix, unsigned threads);
 
 inline void addBarcodeInputs(InputSpec& input, const SoloOptions& solo, const ReadOptions& reads) {
+    input.limits=reads.limits;
     input.alignment=reads.alignment;
     if (!solo.enabled) {
         input.alignment.sequence.clear();

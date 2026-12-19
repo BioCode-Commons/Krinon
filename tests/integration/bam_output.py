@@ -66,6 +66,16 @@ with tempfile.TemporaryDirectory() as tmp:
            if not row.startswith("@")]
     assert [r[0] for r in sam] == [f"r{i%count}" for i in range(count+3)]
     assert all(r[10] == "*" for r in sam)
+    # Keep one complete fragment in the output buffer and cross file boundaries.
+    limits=["--limitIObufferSize","2048","1024","--limitOutSAMoneReadBytes","1024"]
+    run("bounded.","--outSAMorder","PairedKeepInputOrder","--outSAMmode","NoQS",*limits)
+    assert sam==[line.split("\t") for line in (root/"bounded.Aligned.out.sam").read_text().splitlines()
+                 if not line.startswith("@")]
+    run("bad.","--limitIObufferSize","128","1024",ok=False)
+    run("bad.","--limitIObufferSize","8192",ok=False)
+    run("bad.","--limitOutSAMoneReadBytes","32",ok=False)
+    run("bad.","--outSAMtype","BAM","Unsorted","--limitOutSAMoneReadBytes","32",ok=False)
+    run("bad.","--readMatesLengthsIn","unknown",ok=False)
     run("off.", "--outSAMtype", "None")
     assert not list(root.glob("off.Aligned*"))
     assert (root / "off.SJ.out.tab").read_bytes() == (root / "ordered.SJ.out.tab").read_bytes()
