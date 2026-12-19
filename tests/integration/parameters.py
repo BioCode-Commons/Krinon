@@ -1,0 +1,53 @@
+"""Check parameter precedence, stdout streams and chain boundaries."""
+import gzip
+from pathlib import Path
+import random
+import subprocess
+import sys
+import tempfile
+
+exe = Path(sys.argv[1]).resolve()
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+
+    def run(*args, ok=True):
+        p = subprocess.run([exe, *args], cwd=root, capture_output=True, timeout=45)
+        assert (p.returncode == 0) == ok, (args, p.stderr)
+        return p.stdout
+
+    genome = "".join(random.Random(37).choices("GCTA", k=9000))
+    (root / "genome.fa").write_text(">chr1\n" + genome + "\n")
+    run("--runMode=genomeGenerate", "--genomeFastaFiles", "genome.fa",
+        "--genomeSAindexNbases", "4", "--genomeChrBinNbits", "9")
+    (root / "one read.fq").write_text("@r\n" + genome[123:223] + "\n+\n" + "I"*100 + "\n")
+    (root / "first").write_text('# comment\n// another\nreadFilesIn "one read.fq"\n'
+                                'runThreadN 0\noutSAMtype None\nrunRNGseed 123\n')
+    (root / "second").write_text("outSAMtype SAM\noutSAMorder PairedKeepInputOrder\n")
+    args = ["--runThreadN=3", "--parametersFiles", "first", "second", "--outStd=SAM"]
+    result = run(*args)
+    assert b"\nr\t0\tchr1\t124\t255\t100M\t" in result
+    assert not (root / "Aligned.out.sam").exists()
+    assert (root / "Log.final.out").is_file()
+    for mode in ["Unsorted", "SortedByCoordinate"]:
+        dest = "out" if mode == "Unsorted" else "sortedByCoord.out"
+        data = run("--parametersFiles=first", "--outStd=BAM_"+mode,
+                   "--runThreadN", "2", "--outSAMtype", "BAM", mode)
+        assert gzip.decompress(data).startswith(b"BAM\1")
+        assert not (root / f"Aligned.{dest}.bam").exists()
+    run("--parametersFiles", "missing", ok=False)
+    for contents in ["runThreadN 2\nrunThreadN 3", 'readFilesIn "unclosed', "parametersFiles first",
+                     "outFileNamePrefix another", "--runThreadN 3", "runThreadN"]:
+        (root / "bad").write_text(contents+"\n")
+        run("--parametersFiles", "bad", ok=False)
+    run("--readFilesIn", "one read.fq", "--outStd", "BAM_Unsorted", ok=False)
+
+    (root / "test.chain").write_text("chain 100 old 200 + 10 60 new 400 + 100 155 1\n"
+                                     "20 10 15\n20\n")
+    attrs = '\t.\t-\t.\tgene_id "gene X";\n'
+    rows = [f"old\tsrc\texon\t{x}\t{y}" + attrs for x, y in [(1, 28), (25, 37), (30, 39), (34, 70)]]
+    (root / "in.gtf").write_text("# header\n" + "".join(rows))
+    run("--runMode=liftOver", "--sjdbGTFfile", "in.gtf", "--genomeChainFiles", "test.chain")
+    expected = [f"new\tsrc\texon\t{x}\t{y}" + attrs for x, y in [(100, 118), (115, 119), (135, 154)]]
+    assert (root / "GTFliftOver_1.gtf").read_text() == "".join(expected)
+    assert (root / "GTFliftOver_1.gtf.unlifted").read_text() == rows[2]

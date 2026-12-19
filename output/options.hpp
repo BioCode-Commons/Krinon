@@ -16,6 +16,9 @@ struct OutputOptions {
     unsigned bins = 50;
     std::uint64_t sort_memory = 0;
     std::filesystem::path temp_dir;
+    enum Stdout { Log, Sam, Unsorted, Sorted, Quant };
+    Stdout stdout_mode=Log;
+    bool outer_template=false;
     bool enabled() const { return sam || bam_sorted || bam_unsorted; }
 };
 

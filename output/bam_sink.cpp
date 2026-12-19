@@ -1,3 +1,4 @@
+#include "target.hpp"
 #include "bam_sink.hpp"
 #include "bam_codec.hpp"
 #include "bgzf.hpp"
@@ -15,8 +16,7 @@ public:
     BamSink(OutputFiles files, OutputOptions options, const ReferenceMetadata& metadata, unsigned threads)
         : files_(std::move(files)), options_(std::move(options)), codec_(metadata) {
         if (options_.bam_unsorted) {
-            plain_.exceptions(std::ios::badbit | std::ios::failbit);
-            plain_.open(prefix()+"Aligned.out.bam", std::ios::binary);
+            plain_.open(prefix()+"Aligned.out.bam",options_.stdout_mode==OutputOptions::Unsorted);
         }
         if (options_.bam_sorted)
             sorted_ = std::make_unique<BamSort>(prefix()+"Aligned.sortedByCoord.out.bam",options_,metadata,threads);
@@ -56,8 +56,7 @@ public:
         return writeRunSummary(files_,junctions,stats);
     }
     void cancel() noexcept override {
-        plain_.exceptions(std::ios::goodbit);
-        plain_.close();
+        plain_.cancel();
     }
 
 private:
@@ -76,7 +75,7 @@ private:
     BamCodec codec_;
     SortedTags tags_;
     std::mutex mutex_;
-    std::ofstream plain_;
+    AlignmentTarget plain_;
     std::unique_ptr<BamSort> sorted_;
 };
 

@@ -42,6 +42,6 @@ using FragmentComputer = std::function<Result<FragmentEffects>(
 Result<ParallelAlignReport> runParallelAlignment(
     IReadSource&, IOutputSink&, std::span<const std::byte> sam_header,
     const SjOutputConfig&, const ReferenceMetadata&, std::uint32_t threads,
-    std::uint64_t target_batch_bytes, WorkspaceFactory, FragmentComputer);
+    std::uint64_t target_batch_bytes, WorkspaceFactory, FragmentComputer, std::uint32_t random_seed=777);
 
 } // namespace krinon::star2711b

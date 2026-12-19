@@ -48,7 +48,7 @@ target_link_libraries(krinon_timing PUBLIC krinon_contracts)
 
 add_library(krinon_reference STATIC reference/genome.cpp reference/synthetic_junction.cpp)
 target_link_libraries(krinon_reference PUBLIC krinon_utils Threads::Threads)
-add_library(krinon_annotation STATIC annotation/gtf_loader.cpp annotation/junction_file.cpp
+add_library(krinon_annotation STATIC annotation/chain.cpp annotation/gtf_loader.cpp annotation/junction_file.cpp
     annotation/table_writer.cpp annotation/junction_database.cpp)
 target_link_libraries(krinon_annotation PUBLIC krinon_contracts)
 add_library(krinon_reference_service STATIC runtime/reference_service.cpp)
@@ -132,6 +132,7 @@ add_library(krinon_bam STATIC bam/reader.cpp bam/signal.cpp bam/duplicates.cpp)
 target_link_libraries(krinon_bam PUBLIC krinon_output PRIVATE Threads::Threads ZLIB::ZLIB)
 
 add_executable(krinon-refactored cli/main.cpp cli/genome_generate.cpp cli/bam_options.cpp
+    cli/parameters.cpp cli/lift_over.cpp
     cli/align_single.cpp cli/align_paired.cpp cli/align_reads.cpp cli/solo.cpp cli/sam_options.cpp cli/input_options.cpp cli/align_options.cpp cli/clip_options.cpp)
 target_link_libraries(krinon-refactored PRIVATE krinon_runtime krinon_sa_index krinon_bam)
 

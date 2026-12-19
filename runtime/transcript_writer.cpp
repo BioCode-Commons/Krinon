@@ -64,10 +64,9 @@ TranscriptWriter::TranscriptWriter(const std::filesystem::path& dir,ReferenceVie
                                    const TranscriptOptions& options,const std::string& prefix,unsigned threads)
     : index_(dir,*ref.metadata,genes),options_(options),sequence_(ref.sequence),
       targets_(makeTargets(index_)),codec_(targets_) {
-    for (unsigned i=0;i<threads;++i) rng_.emplace_back(777*(i+1));
+    for (unsigned i=0;i<threads;++i) rng_.emplace_back(options.random_seed*(i+1));
     for (const auto& c : ref.metadata->chromosomes) chromosomes_.emplace(c.name,&c);
-    file_.exceptions(std::ios::badbit|std::ios::failbit);
-    file_.open(prefix+"Aligned.toTranscriptome.out.bam",std::ios::binary);
+    file_.open(prefix+"Aligned.toTranscriptome.out.bam",options.stdout_bam);
     std::string text;
     for (const auto& c : targets_.chromosomes)
         text+="@SQ\tSN:"+c.name+"\tLN:"+std::to_string(c.length)+"\n";
@@ -163,6 +162,10 @@ void TranscriptWriter::append(std::string& out,std::span<const SamRecord> record
                 a.mate_position_1based=b.position_1based;
                 b.mate_position_1based=a.position_1based;
                 a.template_length=std::int64_t(match.end[1])-match.begin[0];
+                if (options_.outer_template) {
+                    a.template_length=std::max(match.end[0],match.end[1])-std::min(match.begin[0],match.begin[1]);
+                    if (a.position_1based>b.position_1based) a.template_length=-a.template_length;
+                }
                 b.template_length=-a.template_length;
             }
         }

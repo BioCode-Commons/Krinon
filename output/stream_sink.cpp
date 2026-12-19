@@ -1,3 +1,4 @@
+#include "target.hpp"
 #include "sink.hpp"
 #include "bam_sink.hpp"
 
@@ -23,7 +24,7 @@ public:
 
     Status begin(std::span<const std::byte> header) override {
         if (!options_.sam) return std::monostate{};
-        sam_.open(files_.sam, std::ios::binary);
+        sam_.open(files_.sam, options_.stdout_mode==OutputOptions::Sam);
         if (!sam_.write(reinterpret_cast<const char*>(header.data()), header.size()))
             return error("failed to write SAM header to " + files_.sam.string());
         return std::monostate{};
@@ -75,7 +76,7 @@ public:
         { std::lock_guard lock(mutex_); stopped_ = true; }
         ready_.notify_all();
     }
-    void cancel() noexcept override { stopWaiting(); sam_.close(); }
+    void cancel() noexcept override { stopWaiting(); sam_.cancel(); }
 
 private:
     Status write(const std::string& data) {
@@ -84,7 +85,7 @@ private:
     }
     OutputFiles files_;
     OutputOptions options_;
-    std::ofstream sam_;
+    AlignmentTarget sam_;
     std::mutex mutex_;
     std::condition_variable ready_;
     std::uint64_t next_{}, window_;
@@ -99,7 +100,7 @@ Result<std::unique_ptr<IOutputSink>> openAlignmentSink(
         try { return makeBamSink(std::move(files), options, reference, threads); }
         catch (const std::exception& e) { return error(std::string("cannot open BAM output: ") + e.what()); }
     }
-    if (options.sam && !options.keep_input_order && !options.no_quality)
+    if (options.sam && !options.keep_input_order && !options.no_quality && options.stdout_mode!=OutputOptions::Sam)
         return bufferedSamSinkBackend().open(files);
     return std::unique_ptr<IOutputSink>(std::make_unique<StreamSink>(std::move(files), options, threads));
 }

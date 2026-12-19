@@ -148,8 +148,16 @@ public:
                         read.mapping.view().budget.legacy_Lread-
                         right_end.read_start.value);
             }
-            const auto span = c.blocks.back().genome_start.value+
-                c.blocks.back().length-c.blocks.front().genome_start.value;
+            const auto left=c.blocks.front().genome_start.value;
+            const auto end_pos=c.blocks.back().genome_start.value+c.blocks.back().length;
+            auto span=end_pos-left;
+            unsigned positive=0;
+            if (both && config.bam && config.outer_template) {
+                const auto right=c.blocks[first_last+1].genome_start.value;
+                const auto& last=c.blocks[first_last];
+                positive=right<left;
+                span=std::max(end_pos,last.genome_start.value+last.length)-std::min(left,right);
+            }
             const std::size_t groups = both ? 2 : 1;
             for (std::size_t group = 0; group < groups; ++group) {
                 const auto begin = group == 0 ? 0 : first_last+1;
@@ -203,7 +211,7 @@ public:
                     record.rnext = "=";
                     record.mate_position_1based = c.blocks[group == 0 ?
                         first_last+1 : 0].genome_start.value+1-c.chromosome_start;
-                    record.template_length = group == 0 ? span : -std::int64_t(span);
+                    record.template_length = group == positive ? span : -std::int64_t(span);
                     record.negative_zero_tlen = group != 0 && span == 0;
                 } else record.rnext = "*";
                 const auto& raw = read.original.mates[mate_index];

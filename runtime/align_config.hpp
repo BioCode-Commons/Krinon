@@ -13,6 +13,7 @@ namespace krinon::star2711b {
 // Resolve parameters once, before a worker starts. The merged read uses the
 // first mate's extension settings and the same scoring and retention rules.
 struct AlignConfig {
+    std::uint32_t random_seed=777;
     SeedConfig seeds=defaultStarSeedConfig();
     PairedStitchConfig stitch=defaultStarPairedStitchConfig();
     ScoreConfig score=defaultStarScoreConfig();

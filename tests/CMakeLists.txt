@@ -1,6 +1,8 @@
 # Included from the project root; paths and binary names remain root-relative.
 if(BUILD_TESTING)
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    add_test(NAME star_parameters COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/parameters.py $<TARGET_FILE:krinon-refactored>)
     add_test(NAME bam_processing COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/bam_processing.py $<TARGET_FILE:krinon-refactored>)
     add_test(NAME star_cli COMMAND ${Python3_EXECUTABLE}

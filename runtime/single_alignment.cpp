@@ -184,7 +184,7 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
                     auto read = prepareSingleFastq(std::move(mate.header), std::move(mate.sequence),
                                         std::move(*mate.quality), raw.id.ordinal, preparation);
                     return pipeline->computeSingle(std::move(read), workspace, rng);
-                }));
+                },options.align.random_seed));
             report.reads=aligned.fragments; report.records=aligned.sam_records;
             report.mapping_wall_seconds=elapsed(coarse_started);
             return report;
@@ -245,7 +245,7 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
                         auto sam_workspace =
                             checked(projector->createWorkspace(sam, limits, budget));
                         LegacyRandomState random{};
-                        random.engine.seed(777*(worker+1));
+                        random.engine.seed(options.align.random_seed*(worker+1));
                         auto& timing = timings[worker].values;
                         SeedBatch seeds{};
                         WindowBatch windows{};

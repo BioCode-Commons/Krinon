@@ -1,3 +1,4 @@
+#include "target.hpp"
 #include "bam_sort.hpp"
 #include "bgzf.hpp"
 
@@ -239,7 +240,7 @@ void sortBin(Bin& bin, std::uint64_t budget, PartWriter& writer) {
 
 struct BamSort::Impl {
     Scratch tmp;
-    std::ofstream output;
+    AlignmentTarget output;
     unsigned threads;
     int compression;
     std::uint64_t budget, width;
@@ -264,7 +265,7 @@ struct BamSort::Impl {
         width = total/count+1;
         bins.resize(count+1);
         for (std::size_t i=0; i<bins.size(); ++i) bins[i].file=tmp.path/std::to_string(i);
-        open(output,target);
+        output.open(target,o.stdout_mode==OutputOptions::Sorted);
     }
     void write(std::string_view data) { output.write(data.data(),data.size()); }
     unsigned bucket(const RecordLocation& rec) const {

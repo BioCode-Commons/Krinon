@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../output/bam_codec.hpp"
+#include "../output/target.hpp"
 #include "../quantification/transcript_index.hpp"
 #include "../quantification/transcript_options.hpp"
 
@@ -25,7 +26,7 @@ private:
     std::unordered_map<std::string_view,const Chromosome*> chromosomes_;
     ReferenceMetadata targets_;
     BamCodec codec_;
-    std::ofstream file_;
+    AlignmentTarget file_;
     std::mutex mutex_;
     std::vector<std::mt19937> rng_;
 };

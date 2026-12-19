@@ -91,7 +91,7 @@ Result<ParallelAlignReport> runParallelAlignment(
     IReadSource& source, IOutputSink& sink, std::span<const std::byte> header,
     const SjOutputConfig& config, const ReferenceMetadata& metadata,
     std::uint32_t threads, std::uint64_t target_bytes,
-    WorkspaceFactory workspace_factory, FragmentComputer compute) {
+    WorkspaceFactory workspace_factory, FragmentComputer compute,std::uint32_t random_seed) {
     if (!threads || threads > 256)
         return runtimeFailure("invalid worker count");
     const bool parallel_output = sink.concurrentWrites();
@@ -109,7 +109,7 @@ Result<ParallelAlignReport> runParallelAlignment(
     std::vector<WorkerAlignmentReduction> reductions(threads);
     std::vector<DeferredReads> delayed(config.novel ? threads : 0);
     std::vector<LegacyRandomState> random_states(threads);
-    for (unsigned id=0;id<threads;++id) random_states[id].engine.seed(777*(id+1));
+    for (unsigned id=0;id<threads;++id) random_states[id].engine.seed(random_seed*(id+1));
     std::vector<std::jthread> workers;
     try {
         // Prepare the source; workers perform block reads and framing on demand.

@@ -51,6 +51,25 @@ int runAlignReads(int argc, char** argv) {
             } else if (flag.starts_with("--outWig") || flag.starts_with("--bamRemoveDuplicates") ||
                        flag=="--inputBAMfile") {
                 bam_jobs.parse(flag,argc,argv,i);
+            } else if (flag=="--outStd") {
+                using O=krinon::star2711b::OutputOptions;
+                const auto mode=value();
+                if (mode=="Log") output.stdout_mode=O::Log;
+                else if (mode=="SAM") output.stdout_mode=O::Sam;
+                else if (mode=="BAM_Unsorted") output.stdout_mode=O::Unsorted;
+                else if (mode=="BAM_SortedByCoordinate") output.stdout_mode=O::Sorted;
+                else if (mode=="BAM_Quant") output.stdout_mode=O::Quant;
+                else throw std::invalid_argument("invalid --outStd");
+            } else if (flag=="--outSAMtlen") {
+                const auto mode=value();
+                output.outer_template=quant.transcripts.outer_template=mode=="2";
+                if (!output.outer_template && mode!="1") throw std::invalid_argument("invalid --outSAMtlen");
+            } else if (flag=="--runRNGseed") {
+                const auto token=value();
+                std::int32_t seed=0;
+                const auto [p,e]=std::from_chars(token.data(),token.data()+token.size(),seed);
+                if (e!=std::errc{} || p!=token.end()) throw std::invalid_argument("invalid --runRNGseed");
+                align.random_seed=quant.transcripts.random_seed=std::uint32_t(seed);
             } else if (flag == "--genomeDir") genomeDir = value();
             else if (flag == "--readFilesIn") {
                 readFilesIn.clear();
@@ -245,6 +264,15 @@ int runAlignReads(int argc, char** argv) {
         if (junctions.pass1_limit && !junctions.two_pass)
             throw std::invalid_argument("--twopass1readsN requires --twopassMode Basic");
         if (disable_output) output.sam = output.bam_sorted = output.bam_unsorted = false;
+        using O=krinon::star2711b::OutputOptions;
+        quant.transcripts.stdout_bam=output.stdout_mode==O::Quant;
+        if ((output.stdout_mode==O::Sam && !output.sam) ||
+            (output.stdout_mode==O::Unsorted && !output.bam_unsorted) ||
+            (output.stdout_mode==O::Sorted && !output.bam_sorted) ||
+            (quant.transcripts.stdout_bam && !quant.transcripts.write()))
+            throw std::invalid_argument("--outStd requires the selected output to be enabled");
+        if (output.stdout_mode==O::Sorted && bam_jobs.signal.format)
+            throw std::invalid_argument("signal generation needs a sorted BAM on disk");
         if (!output.sam && outSAMorder == "PairedKeepInputOrder")
             throw std::invalid_argument("PairedKeepInputOrder requires SAM output");
         std::vector<std::array<std::filesystem::path, 2>> groups;

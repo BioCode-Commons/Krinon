@@ -3,17 +3,22 @@
 #include "align_paired.hpp"
 #include "align_reads.hpp"
 #include "solo.hpp"
+#include "parameters.hpp"
+#include "lift_over.hpp"
 #include <iostream>
 #include <string_view>
 
-int main(int argc, char** argv) {
+static int dispatch(int argc, char** argv) {
     if (argc == 2 && std::string_view(argv[1]) == "--help") {
         std::cout << "KrinonRefactored\n"
                      "Usage: krinon-refactored --runMode genomeGenerate --genomeFastaFiles FILE... --genomeDir DIR [--sjdbGTFfile FILE --sjdbOverhang N] [--genomeChrBinNbits N] [--genomeSAindexNbases N] [--runThreadN N] [--profileGenomeGenerate]\n"
+                     "Convert annotation coordinates with --runMode liftOver --genomeChainFiles FILE --sjdbGTFfile FILE\n"
+                     "Load settings with --parametersFiles FILE... and override them on the command line.\n"
                      "Upgrade an existing index without rebuilding SA: upgradeIndex SOURCE_DIR NEW_DIR.\n"
                      "Also accepts: genomeGenerate, build-index.\n"
                      "Align reads: [--runMode alignReads] --genomeDir DIR --readFilesIn MATE1.fastq [MATE2.fastq] --runThreadN N --outFileNamePrefix PREFIX\n"
                      "Output: --outSAMtype SAM|None|BAM [Unsorted] [SortedByCoordinate]; --outBAMcompression -1..9; --outSAMmode Full|NoQS|None; --outSAMunmapped None|Within; --outSAMorder Paired|PairedKeepInputOrder.\n"
+                     "Redirect alignments with --outStd SAM|BAM_Unsorted|BAM_SortedByCoordinate|BAM_Quant\n"
                      "Tags: --outSAMattributes Standard|None|All|TAG... --outSAMattrRGline ID:NAME [SM:SAMPLE] --outSAMstrandField intronMotif --outReadsUnmapped Fastx.\n"
                      "BAM processing with --runMode inputAlignmentsFromBAM --inputBAMfile FILE\n"
                      "  --outWigType bedGraph|wiggle [read1_5p|read2] or --bamRemoveDuplicatesType UniqueIdentical|UniqueIdenticalNotMulti\n"
@@ -48,6 +53,8 @@ int main(int argc, char** argv) {
     if (argc >= 2 && std::string_view(argv[1]) == "alignPairedSam")
         return runAlignPairedSam(argc, argv);
     for (int i = 1; i + 1 < argc; ++i) {
+        if (std::string_view(argv[i])=="--runMode" && std::string_view(argv[i+1])=="liftOver")
+            return krinon::star2711b::runLiftOver(argc,argv);
         if (std::string_view(argv[i])=="--runMode" && std::string_view(argv[i+1])=="soloCellFiltering")
             return krinon::star2711b::runSoloFiltering(argc,argv);
         if (std::string_view(argv[i]) == "--runMode" &&
@@ -58,4 +65,15 @@ int main(int argc, char** argv) {
         return runAlignReads(argc, argv);
     std::cerr << "KrinonRefactored: unsupported command; see --help.\n";
     return 2;
+}
+
+int main(int argc,char** argv) {
+    try {
+        if (argc<2 || !std::string_view(argv[1]).starts_with("--")) return dispatch(argc,argv);
+        krinon::star2711b::Parameters parameters(argc,argv);
+        return dispatch(parameters.count(),parameters.data());
+    } catch (const std::exception& error) {
+        std::cerr<<"KrinonRefactored: "<<error.what()<<'\n';
+        return 2;
+    }
 }

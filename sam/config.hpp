@@ -28,6 +28,7 @@ struct PairedSamConfig {
     SamConfig common;
     bool keep_pairs;
     bool bam=false;
+    bool outer_template=false;
 };
 
 } // namespace krinon::star2711b

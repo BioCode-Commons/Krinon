@@ -130,7 +130,8 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& request_options) {
         sam.unmapped_within = options.outSAMunmappedWithin;
         sam.outSAMorder = options.outSAMorder;
         sam.enabled = output_options.enabled() || options.quant.enabled() || options.attributes.fastx;
-        PairedSamConfig paired_sam{sam, false, output_options.bam_sorted || output_options.bam_unsorted};
+        PairedSamConfig paired_sam{sam, false, output_options.bam_sorted || output_options.bam_unsorted,
+                                  output_options.outer_template};
         auto projector = makeStarPairedSamProjector();
         const auto sj_config = options.align.sj;
         const PairedPipelineConfig pipeline_config{selection, filter, sj_config,
@@ -186,7 +187,7 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& request_options) {
                     std::move(*first.quality), std::move(second.header), std::move(second.sequence),
                     std::move(*second.quality), raw.id.ordinal, preparation);
                 return pipeline->computePair(std::move(read), workspace, rng);
-            }));
+            },options.align.random_seed));
         return PairedSamReport{report.fragments,report.sam_records,
             std::chrono::duration<double>(coarse_started-initialization_started).count(),
             std::chrono::duration<double>(std::chrono::steady_clock::now()-coarse_started).count()};
