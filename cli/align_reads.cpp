@@ -224,7 +224,7 @@ int runAlignReads(int argc, char** argv) {
             }
             if (index != groups.size()) throw std::invalid_argument("unequal mate file lists");
         }
-        krinon::star2711b::finishSamOptions(attributes,output.bam_unsorted || output.bam_sorted,groups.size());
+        krinon::star2711b::finishSamOptions(attributes,output,groups.size(),quant.solo);
         const auto first = groups.front();
         groups.erase(groups.begin());
         std::string command;

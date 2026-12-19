@@ -18,6 +18,7 @@ public:
             files_[m].open(prefix+"Unmapped.out.mate"+std::to_string(m+1));
         }
     }
+    void setSortedTags(SortedTags tags) override { sink_->setSortedTags(std::move(tags)); }
     bool concurrentWrites() const noexcept override { return sink_->concurrentWrites(); }
     Status begin(std::span<const std::byte> header) override { return sink_->begin(header); }
     Status append(OutputBatch& batch,FragmentId id,ProjectedOutput& projected) override {

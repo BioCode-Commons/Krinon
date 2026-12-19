@@ -19,8 +19,9 @@ public:
               const std::filesystem::path& annotation, std::string prefix,
               const QuantOptions& config, unsigned threads)
         : sink_(std::move(sink)),
-          genes_(annotation,*view.metadata,config.gene_counts ? GeneIndex::Mode::Exons :
-                 config.solo.full ? GeneIndex::Mode::GeneSpans : GeneIndex::Mode::Names),
+          genes_(config.solo.tag_only && !config.gene_counts && !config.transcripts.write() ? GeneIndex{} :
+                 GeneIndex(annotation,*view.metadata,config.gene_counts ? GeneIndex::Mode::Exons :
+                 config.solo.full ? GeneIndex::Mode::GeneSpans : GeneIndex::Mode::Names)), corrected_(config.solo.corrected),
           prefix_(std::move(prefix)) {
         if (config.gene_counts) counts_.emplace(genes_);
         if (config.transcripts.write())
@@ -36,7 +37,7 @@ public:
     Status append(OutputBatch& batch, FragmentId id, ProjectedOutput& projected) override {
         if (counts_) counts_->add(projected.records);
         if (transcripts_) transcripts_->append(batch.transcript_data,projected.records,batch.worker);
-        if (solo_) solo_->add(batch.barcodes.reads.at(id.ordinal-batch.barcodes.first),projected.records);
+        if (solo_) solo_->add(batch.barcodes.reads.at(id.ordinal-batch.barcodes.first),projected.records,id.ordinal);
         return sink_->append(batch,id,projected);
     }
     Status submit(OutputBatch&& batch) override {
@@ -52,7 +53,10 @@ public:
         if (counts_) counts_->write(prefix_+"ReadsPerGene.out.tab",stats.totals);
         if (solo_) {
             solo_->write(prefix_,stats.totals);
-            solo_.reset();
+            if (corrected_) sink_->setSortedTags([this](std::uint64_t ordinal,std::string& bytes) {
+                solo_->appendCorrected(ordinal,bytes);
+            });
+            else solo_.reset();
         }
         return sink_->finish(junctions,stats);
     }
@@ -61,6 +65,7 @@ public:
 private:
     std::unique_ptr<IOutputSink> sink_;
     GeneIndex genes_;
+    bool corrected_;
     std::optional<GeneCounts> counts_;
     std::optional<GeneIndex> full_;
     std::optional<solo::Processor> solo_;

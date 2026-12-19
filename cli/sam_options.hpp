@@ -5,6 +5,6 @@
 namespace krinon::star2711b {
 
 void parseSamOption(SamAttributes&,std::string_view flag,int argc,char** argv,int& i);
-void finishSamOptions(SamAttributes&,bool bam,std::size_t files);
+void finishSamOptions(SamAttributes&,const OutputOptions&,std::size_t files,SoloOptions&);
 
 } // namespace krinon::star2711b

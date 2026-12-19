@@ -21,6 +21,7 @@ public:
         if (options_.bam_sorted)
             sorted_ = std::make_unique<BamSort>(prefix()+"Aligned.sortedByCoord.out.bam",options_,metadata,threads);
     }
+    void setSortedTags(SortedTags tags) override { tags_=std::move(tags); }
     bool concurrentWrites() const noexcept override { return true; }
 
     Status begin(std::span<const std::byte> header) override {
@@ -51,7 +52,7 @@ public:
             plain_ << BgzfEncoder::eof();
             plain_.close();
         }
-        if (sorted_) sorted_->finish();
+        if (sorted_) sorted_->finish(tags_);
         return writeRunSummary(files_,junctions,stats);
     }
     void cancel() noexcept override {
@@ -73,6 +74,7 @@ private:
     OutputFiles files_;
     OutputOptions options_;
     BamCodec codec_;
+    SortedTags tags_;
     std::mutex mutex_;
     std::ofstream plain_;
     std::unique_ptr<BamSort> sorted_;

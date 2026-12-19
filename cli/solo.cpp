@@ -21,7 +21,8 @@ void parseSoloOption(SoloOptions& o,std::string_view flag,int argc,char** argv,i
     };
     if (flag=="--soloType") {
         const auto type=next();
-        o.enabled=type=="CB_UMI_Simple" || type=="Droplet";
+        o.tag_only=type=="CB_samTagOut";
+        o.enabled=o.tag_only || type=="CB_UMI_Simple" || type=="Droplet";
         if (!o.enabled && type!="None") throw fail();
     } else if (flag=="--soloCBwhitelist") o.whitelist=next();
     else if (flag=="--soloCBstart") number(o.cb_start);
@@ -39,6 +40,8 @@ void parseSoloOption(SoloOptions& o,std::string_view flag,int argc,char** argv,i
         else throw fail();
     } else if (flag=="--soloFeatures") {
         o.gene=o.full=false;
+        if (!more()) throw fail();
+        o.full_first=std::string_view(argv[i])=="GeneFull";
         do {
             const auto f=next();
             if (f=="Gene") o.gene=true;
@@ -134,6 +137,11 @@ void prepareSolo(SoloOptions& o,std::vector<std::string>& files) {
     if (!o.enabled) {
         if (files.size()>2) throw std::invalid_argument("more than two RNA FASTQ files");
         return;
+    }
+    if (o.tag_only) {
+        if (o.match!=BarcodeMatch::Exact && o.match!=BarcodeMatch::Single)
+            throw std::invalid_argument("CB_samTagOut requires --soloCBmatchWLtype Exact or 1MM");
+        o.gene=o.full=false;
     }
     if (files.size()<2 || o.whitelist.empty() || o.whitelist=="-")
         throw std::invalid_argument("provide a barcode FASTQ and --soloCBwhitelist FILE or None");

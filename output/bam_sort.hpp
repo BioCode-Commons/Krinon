@@ -11,7 +11,7 @@ public:
     ~BamSort();
     void begin(std::string_view header);
     void add(const OutputBatch&);
-    void finish();
+    void finish(const SortedTags& tags={});
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

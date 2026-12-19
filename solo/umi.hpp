@@ -2,6 +2,7 @@
 
 #include "config.hpp"
 #include <span>
+#include <unordered_map>
 
 namespace krinon::star2711b::solo {
 
@@ -17,6 +18,10 @@ struct Column {
     std::vector<Entry> entries;
 };
 
-Column countMolecules(std::uint64_t cell,std::vector<Molecule>& molecules,const SoloOptions&);
+// The key concatenates gene ID and uncorrected UMI.
+using UmiCorrections=std::unordered_map<std::uint64_t,std::uint32_t>;
+
+Column countMolecules(std::uint64_t cell,std::vector<Molecule>& molecules,const SoloOptions&,
+                      UmiCorrections* changes=nullptr);
 
 } // namespace krinon::star2711b::solo

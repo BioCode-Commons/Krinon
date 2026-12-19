@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <memory>
+#include <functional>
 #include <span>
 #include <vector>
 #include "options.hpp"
@@ -35,9 +36,13 @@ struct OutputBatch {
     unsigned worker=0;
     std::uint32_t file_group=0;
 };
+// Called only when the final coordinate-ordered BAM records are emitted.
+// The callback may append binary auxiliary fields, but never owns the buffer.
+using SortedTags=std::function<void(std::uint64_t,std::string&)>;
 class IOutputSink {
 public:
     virtual ~IOutputSink() = default;
+    virtual void setSortedTags(SortedTags) { throw std::logic_error("sorted BAM required"); }
     virtual Status begin(std::span<const std::byte> sam_header) = 0;
     // Encode into a worker-owned batch while projected fields are still live.
     virtual Status append(OutputBatch& batch, FragmentId id, ProjectedOutput& output) {

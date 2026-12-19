@@ -138,7 +138,9 @@ public:
                 const auto& left_end = c.blocks[first_last];
                 const auto& right = c.blocks[first_last+1];
                 const auto& right_end = c.blocks.back();
-                proper = stitch_config.protrusion_concordant_pair ||
+                // STAR alignBAM sets 0x2 for every two-mate alignment.
+                // Only the text projector tests for protruding ends.
+                proper = config.bam || stitch_config.protrusion_concordant_pair ||
                     (left.genome_start.value <= right.genome_start.value+
                         left.read_start.value &&
                      left_end.genome_start.value+left_end.length <=

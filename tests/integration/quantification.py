@@ -54,6 +54,19 @@ with tempfile.TemporaryDirectory() as tmp:
     run(*args, "--twopassMode", "Basic")
     assert matrix("Gene/raw") == ["1 3 2", "1 1 2", "1 3 2"]
     assert not (root / "_STARpass1" / "Solo.out").exists()
+    # Preserve original barcodes in unsorted output. The corrected tags
+    # depend on all reads, including the later exact match to TCAG.
+    bam_args = args[:-2] + ["--outSAMtype", "BAM", "Unsorted", "SortedByCoordinate",
+                            "--outSAMattributes", "CR", "UR", "CB", "UB", "GX", "GN"]
+    run(*bam_args)
+    with gzip.open(root / "Aligned.out.bam", "rb") as plain:
+        data = plain.read()
+        assert b"CRZTCAT\0" in data and b"CBZTCAG\0" not in data
+    with gzip.open(root / "Aligned.sortedByCoord.out.bam", "rb") as ordered:
+        data = ordered.read()
+        assert data.count(b"CBZTCAG\0") == 2 and data.count(b"CBZ-\0UBZ-\0") == 2
+        assert data.count(b"UBZAGTC\0") == 3 and data.count(b"GXZg\0") == 8
+    run(*args[:-2], "--outSAMtype", "BAM", "Unsorted", "--outSAMattributes", "UB", ok=False)
     run(*args, "--soloBarcodeReadLength", 10, ok=False)
     write("barcode.fq", cb[:-1])
     run(*args, ok=False)

@@ -130,7 +130,14 @@ void AttributeWriter::apply(FragmentId id,std::vector<SamRecord>& records) const
         if (first.flag&4) {
             if (s.bam) first.flag=(first.flag&s.flag_and)|s.flag_or;
             if (s.number) first.qname=number;
-            if (rg) tag(first,"RG",'Z',*rg);
+            // Unmapped BAM records have fixed tag order, independent of the mapped list.
+            if (rg) {
+                auto after=std::find_if(first.tags.begin(),first.tags.end(),[](const auto& field){
+                    return field.tag[0]=='u' && field.tag[1]=='T';
+                });
+                if (after!=first.tags.end()) ++after;
+                first.tags.insert(after,SamAuxField{{'R','G'},'Z',*rg});
+            }
             for (const auto& k : s.tags) if (k=="cN") tag(first,k,'B',"i,0,0");
             ++i;
             continue;

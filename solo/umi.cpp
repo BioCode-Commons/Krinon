@@ -46,7 +46,7 @@ void neighbors(std::span<const Molecule> a,unsigned length,Visit visit) {
     }
 }
 
-void correct(std::span<Molecule> a,const SoloOptions& opt) {
+void correct(std::span<Molecule> a,const SoloOptions& opt,UmiCorrections* changes) {
     if (a.size()<2) return;
     std::vector<unsigned> parent(a.size());
     std::iota(parent.begin(),parent.end(),0);
@@ -56,6 +56,13 @@ void correct(std::span<Molecule> a,const SoloOptions& opt) {
     };
     const auto better=[&](unsigned i,unsigned j) {
         if (a[i].reads!=a[j].reads) return a[i].reads>a[j].reads;
+        // STAR breaks ties in the second sort order (swapped halves).
+        if (changes && opt.dedup==UmiDedup::All) {
+            const auto swap=[&](std::uint32_t u) {
+                return ((u&((1u<<opt.umi_len)-1))<<opt.umi_len)|(u>>opt.umi_len);
+            };
+            return swap(a[i].umi)<swap(a[j].umi);
+        }
         return opt.dedup==UmiDedup::CellRanger ? a[i].umi>a[j].umi : a[i].umi<a[j].umi;
     };
     neighbors(a,opt.umi_len,[&](unsigned i,unsigned j) {
@@ -75,7 +82,11 @@ void correct(std::span<Molecule> a,const SoloOptions& opt) {
     if (opt.dedup!=UmiDedup::CellRanger)
         for (unsigned i=0;i<a.size();++i) parent[i]=root(i);
     for (auto& p : parent) p=a[p].umi;
-    for (unsigned i=0;i<a.size();++i) a[i].umi=parent[i];
+    for (unsigned i=0;i<a.size();++i) {
+        if (changes && a[i].umi!=parent[i])
+            changes->emplace((std::uint64_t(a[i].gene)<<32)|a[i].umi,parent[i]);
+        a[i].umi=parent[i];
+    }
 }
 
 struct Evidence {
@@ -90,7 +101,7 @@ struct Evidence {
 
 } // namespace
 
-Column countMolecules(std::uint64_t cell,std::vector<Molecule>& a,const SoloOptions& opt) {
+Column countMolecules(std::uint64_t cell,std::vector<Molecule>& a,const SoloOptions& opt,UmiCorrections* changes) {
     Column result{cell};
     for (auto m : a) result.reads+=m.reads;
     compact(a);
@@ -114,7 +125,7 @@ Column countMolecules(std::uint64_t cell,std::vector<Molecule>& a,const SoloOpti
     if (opt.dedup!=UmiDedup::Exact && opt.dedup!=UmiDedup::None) {
         for (std::size_t i=0,j=0;i<a.size();i=j) {
             while (j<a.size() && a[j].gene==a[i].gene) ++j;
-            correct(std::span(a).subspan(i,j-i),opt);
+            correct(std::span(a).subspan(i,j-i),opt,changes);
         }
         compact(a);
     }

@@ -27,6 +27,7 @@ struct GeneAssignment {
 class GeneIndex {
 public:
     enum class Mode { Exons, GeneSpans, Names };
+    GeneIndex()=default;
     GeneIndex(const std::filesystem::path& directory, const ReferenceMetadata&, Mode mode=Mode::Exons);
     const std::vector<GeneInfo>& genes() const { return genes_; }
     GeneAssignment assign(std::span<const SamRecord> records) const;

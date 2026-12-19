@@ -25,6 +25,9 @@ struct CellFilter {
 
 struct SoloOptions {
     bool enabled = false;
+    bool tag_only=false, corrected=false, full_first=false;
+    bool gene_tags=false, match_tag=false;
+    std::vector<std::string> raw_tags;
     std::vector<std::filesystem::path> files;
     std::filesystem::path whitelist;
     unsigned cb_start=1, cb_len=16, umi_start=17, umi_len=10, read_length=1;

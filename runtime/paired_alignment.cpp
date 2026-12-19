@@ -124,7 +124,7 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& request_options) {
         sam.unmapped_within = options.outSAMunmappedWithin;
         sam.outSAMorder = options.outSAMorder;
         sam.enabled = output_options.enabled() || options.quant.enabled() || options.attributes.fastx;
-        PairedSamConfig paired_sam{sam, false};
+        PairedSamConfig paired_sam{sam, false, output_options.bam_sorted || output_options.bam_unsorted};
         auto projector = makeStarPairedSamProjector();
         const auto sj_config = defaultStarSjOutputConfig();
         const PairedPipelineConfig pipeline_config{selection, filter, sj_config,

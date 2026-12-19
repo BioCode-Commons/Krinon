@@ -1,5 +1,6 @@
 #include "processor.hpp"
 #include "matrix.hpp"
+#include "read_tags.hpp"
 #include "../quantification/transcript_index.hpp"
 
 #include <algorithm>
@@ -16,6 +17,7 @@ struct Hit {
     std::uint64_t cell;
     std::uint32_t umi;
     std::array<int,2> gene;
+    std::uint32_t ordinal;
 };
 struct Pending {
     Hit hit;
@@ -76,6 +78,7 @@ void increment(std::uint64_t& x,std::uint64_t delta=1) {
 struct Processor::Impl {
     const SoloOptions options;
     Barcodes barcodes;
+    ReadTags tags;
     const GeneIndex& genes;
     std::unique_ptr<TranscriptIndex> transcripts;
     unsigned threads;
@@ -99,30 +102,48 @@ struct Processor::Impl {
     void rejected(const Hit& h,FeatureStatus status) {
         for (int i=0;i<2;++i) if (h.gene[i]>=0) increment(feature[i][status]);
     }
-    void add(const BarcodeRead& read,std::span<const SamRecord> records) {
+    GeneAssignment assignment(bool full,std::span<const SamRecord> records) const {
+        return full ? genes.assign(records) : transcripts->assign(records);
+    }
+    void geneTags(std::span<SamRecord> records,int gene,bool multi) const {
+        for (std::size_t i=0,j=0;i<records.size();i=j) {
+            while (j<records.size() && records[j].alignment_ordinal==records[i].alignment_ordinal) ++j;
+            auto hit=records.subspan(i,j-i);
+            const bool unique=gene>=0 && (!multi || assignment(options.full_first,hit).gene[options.strand]==gene);
+            for (auto& r : hit) if (!(r.flag&4)) {
+                r.tags.push_back({{'G','X'},'Z',unique ? genes.genes()[gene].id : "-"});
+                r.tags.push_back({{'G','N'},'Z',unique ? genes.genes()[gene].name : "-"});
+            }
+        }
+    }
+    void add(const BarcodeRead& read,std::span<SamRecord> records,std::uint64_t ordinal) {
         auto m=barcodes.extract(read);
         increment(quality.barcode_q30,m.q30);
         if (barcodes.known()) increment(stats[m.status]);
-        if (m.status<Exact) return;
+        if (!options.raw_tags.empty()) appendBarcodeTags(options,barcodes,read,m,records);
+        if (options.tag_only || (m.status<Exact && !options.gene_tags)) return;
+        if (options.corrected && ordinal>UINT32_MAX)
+            throw std::length_error("corrected BAM tags support up to 2^32 fragments");
         bool mapped=false,multi=false;
         for (const auto& r : records) if (!(r.flag&4)) {
             mapped=true;
             multi|=r.alignment_ordinal!=0;
         }
-        Hit h{m.cell,m.umi,{-1,-1}};
+        Hit h{m.cell,m.umi,{-1,-1},std::uint32_t(ordinal)};
         for (int i=0;i<2;++i) {
             if (!(i ? options.full : options.gene)) continue;
             auto& counts=feature[i];
-            if (!mapped) { increment(counts[Unmapped]); continue; }
-            const auto assignment=i ? genes.assign(records) : transcripts->assign(records);
-            const auto g=h.gene[i]=assignment.gene[options.strand];
+            if (!mapped) { if (m.status>=Exact) increment(counts[Unmapped]); continue; }
+            const auto g=h.gene[i]=assignment(i,records).gene[options.strand];
+            if (i==options.full_first && options.gene_tags) geneTags(records,g,multi);
+            if (m.status<Exact) continue;
             if (g==GeneAssignment::missing) increment(counts[Missing]);
             else if (g==GeneAssignment::ambiguous) {
                 increment(counts[Ambiguous]);
                 if (multi) increment(counts[AmbiguousMulti]);
             } else if (m.status==Exact) increment(counts[ExactMatch]);
         }
-        if (h.gene[0]<0 && h.gene[1]<0) return;
+        if (m.status<Exact || (!options.corrected && h.gene[0]<0 && h.gene[1]<0)) return;
         if (m.status==Multiple) {
             Pending p{h};
             const auto len=std::min<std::size_t>(options.cb_len,
@@ -149,6 +170,7 @@ struct Processor::Impl {
         });
         std::sort(hits.begin(),hits.end(),[](const auto& a,const auto& b){return a.cell<b.cell;});
         std::vector<Molecule> molecules;
+        UmiCorrections changes;
         for (std::size_t begin=0,end=0;begin<hits.size();begin=end) {
             const auto cell=hits[begin].cell;
             while (end<hits.size() && hits[end].cell==cell) ++end;
@@ -159,7 +181,28 @@ struct Processor::Impl {
                     const auto g=hits[j].gene[i];
                     if (g>=0) molecules.push_back({std::uint32_t(g),hits[j].umi,1});
                 }
-                if (!molecules.empty()) columns[i].push_back(countMolecules(cell,molecules,options));
+                const bool record=options.corrected && i==options.full_first;
+                if (record) changes.clear();
+                if (!molecules.empty())
+                    columns[i].push_back(countMolecules(cell,molecules,options,record ? &changes : nullptr));
+                if (!record) continue;
+                for (auto j=begin;j<end;++j) {
+                    const auto& h=hits[j];
+                    const auto g=h.gene[i];
+                    auto umi=h.umi;
+                    if (g>=0) {
+                        const auto key=(std::uint64_t(g)<<32)|umi;
+                        if (auto it=changes.find(key);it!=changes.end()) umi=it->second;
+                        if (options.filtering==UmiFilter::CellRanger) {
+                            const auto wanted=std::pair{std::uint32_t(g),umi};
+                            auto it=std::lower_bound(molecules.begin(),molecules.end(),wanted,[](auto m,auto p) {
+                                return std::pair{m.gene,m.umi}<p;
+                            });
+                            if (it==molecules.end() || it->gene!=wanted.first || it->umi!=umi) umi=UINT32_MAX;
+                        }
+                    }
+                    tags.set(h.ordinal,cell,umi);
+                }
             }
         }
     }
@@ -167,6 +210,8 @@ struct Processor::Impl {
         const std::filesystem::path dir(prefix+options.names[0]);
         std::filesystem::create_directories(dir);
         writeBarcodeStats(dir/"Barcodes.stats",stats);
+        if (options.tag_only) return;
+        if (options.corrected) tags.resize(totals.reads);
         unresolved.drain([&](auto& part) {
             for (auto& p : part) {
                 p.hit.cell=barcodes.resolve({p.cb.data(),options.cb_len},{p.quality.data(),options.cb_len});
@@ -207,7 +252,12 @@ Processor::Processor(const SoloOptions& opt,const std::filesystem::path& dir,con
                      const GeneIndex& genes,unsigned threads)
     : impl_(std::make_unique<Impl>(opt,dir,ref,genes,threads)) {}
 Processor::~Processor()=default;
-void Processor::add(const BarcodeRead& read,std::span<const SamRecord> records) { impl_->add(read,records); }
+void Processor::add(const BarcodeRead& read,std::span<SamRecord> records,std::uint64_t ordinal) {
+    impl_->add(read,records,ordinal);
+}
+void Processor::appendCorrected(std::uint64_t ordinal,std::string& bytes) const {
+    impl_->tags.append(ordinal,impl_->barcodes,impl_->options.umi_len,bytes);
+}
 void Processor::addQuality(const BarcodeBatch& batch) {
     increment(impl_->quality.rna_q30,batch.rna_q30);
     increment(impl_->quality.rna_total,batch.rna_bases);

@@ -15,7 +15,7 @@ struct Match {
     std::uint64_t cell=0;
     std::uint32_t umi=0;
     BarcodeStatus status=NoMatch;
-    std::uint32_t q30=0;
+    std::uint32_t q30=0,matches=0;
 };
 
 class Barcodes {

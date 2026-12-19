@@ -80,7 +80,7 @@ Match Barcodes::match(std::string_view cb,std::string_view quality,bool final) c
             if (++n>1 && (opt_.match==BarcodeMatch::Single ||
                 (unknown>=0 && opt_.match!=BarcodeMatch::PseudocountN))) return {.status=TooManyMatches};
             if (!final) {
-                if (n>1) return {.status=Multiple};
+                if (n>1 && !opt_.match_tag) return {.status=Multiple};
                 index=it->second;
             } else {
                 const int q=std::min(33,int(quality[pos])-33);
@@ -92,7 +92,7 @@ Match Barcodes::match(std::string_view cb,std::string_view quality,bool final) c
     }
     if (!n) return {.status=NoMatch};
     if (final && (sum==0 || best<0.975*sum)) return {.status=TooManyMatches};
-    return {index,0,n>1 ? Multiple : Single};
+    return {index,0,n>1 ? Multiple : Single,0,n};
 }
 
 Match Barcodes::extract(const BarcodeRead& read) {
@@ -111,6 +111,7 @@ Match Barcodes::extract(const BarcodeRead& read) {
     const auto high=[](unsigned char q){return q>=63;};
     Match m;
     std::uint64_t packed;
+    if (opt_.tag_only) return match(cb,cq,false);
     if (pack(umi,packed)!=-1) m.status=Numi;
     else if (((packed^(packed>>2)) & ((std::uint64_t{1}<<(2*(opt_.umi_len-1)))-1))==0) m.status=Homopolymer;
     else {

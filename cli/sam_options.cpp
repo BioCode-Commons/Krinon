@@ -89,7 +89,8 @@ void parseSamOption(SamAttributes& a,std::string_view flag,int argc,char** argv,
     } else throw fail();
 }
 
-void finishSamOptions(SamAttributes& a,bool bam,std::size_t files) {
+void finishSamOptions(SamAttributes& a,const OutputOptions& output,std::size_t files,SoloOptions& solo) {
+    const bool bam=output.bam_unsorted || output.bam_sorted;
     a.bam=bam;
     if (!a.custom) return;
     if (a.groups.size()>1 && a.groups.size()!=files)
@@ -97,6 +98,21 @@ void finishSamOptions(SamAttributes& a,bool bam,std::size_t files) {
     for (auto& s : a.tags) {
         if (s=="XS") a.strand=true;
         else if (s=="RG" && a.groups.empty()) throw std::invalid_argument("RG requires --outSAMattrRGline");
+        else if (s=="CR" || s=="CY" || s=="UR" || s=="UY" || s=="CB" || s=="UB" ||
+                 s=="GX" || s=="GN" || s=="sS" || s=="sQ" || s=="sM") {
+            if (!bam || !solo.enabled) throw std::invalid_argument("solo BAM output required for "+s);
+            if (s=="UB" || (s=="CB" && !solo.tag_only)) {
+                if (solo.tag_only || !output.bam_sorted)
+                    throw std::invalid_argument("corrected CB/UB require quantification and sorted BAM");
+                solo.corrected=true;
+            } else if (s=="GX" || s=="GN") {
+                if (solo.tag_only) throw std::invalid_argument("GX/GN require gene quantification");
+                solo.gene_tags=true;
+            } else {
+                solo.raw_tags.push_back(s);
+                solo.match_tag|=s=="sM";
+            }
+        }
         else if (s=="ch" || s=="rB" || s=="cN") {
             if (!bam) throw std::invalid_argument("BAM output required for "+s);
         } else if (s!="NH" && s!="HI" && s!="AS" && s!="nM" && s!="NM" && s!="MD" &&

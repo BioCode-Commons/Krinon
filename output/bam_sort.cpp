@@ -79,12 +79,20 @@ class PartWriter {
     BgzfEncoder encoder_;
     std::ofstream output_;
     std::string raw_, compressed_;
+    const SortedTags& tags_;
 public:
-    PartWriter(const fs::path& path, int compression) : encoder_(compression) {
+    PartWriter(const fs::path& path, int compression,const SortedTags& tags) : encoder_(compression),tags_(tags) {
         open(output_, path);
     }
-    void emit(const char* p) {
+    void emit(const char* p,std::uint64_t ordinal) {
+        const auto start=raw_.size();
         raw_.append(p, sizeOf(p));
+        if (tags_) {
+            tags_(ordinal,raw_);
+            const auto size=raw_.size()-start-4;
+            if (size>INT32_MAX) throw std::length_error("BAM record too large after adding tags");
+            for (unsigned i=0;i<4;++i) raw_[start+i]=char(size>>(8*i));
+        }
         if (raw_.size() >= 65280*4) flush(false);
     }
     void flush(bool finish) {
@@ -133,7 +141,7 @@ void sortBin(Bin& bin, std::uint64_t budget, PartWriter& writer) {
             i += token + sizeOf(rows.data()+i+token);
         }
         std::sort(order.begin(),order.end(),[](const auto& a,const auto& b) { return key(a) < key(b); });
-        for (const auto& item : order) writer.emit(rows.data()+item.offset);
+        for (const auto& item : order) writer.emit(rows.data()+item.offset,item.ordinal);
         return;
     }
     if (bin.count == 1) throw std::runtime_error("limitBAMsortRAM cannot hold one BAM record");
@@ -239,7 +247,7 @@ void BamSort::add(const OutputBatch& batch) {
     }
 }
 
-void BamSort::finish() {
+void BamSort::finish(const SortedTags& tags) {
     auto& s=*impl_;
     std::vector<std::size_t> jobs;
     for (std::size_t i=0; i<s.bins.size(); ++i) {
@@ -259,7 +267,7 @@ void BamSort::finish() {
                     const auto k=next.fetch_add(1);
                     if (k>=jobs.size()) return;
                     const auto id=jobs[k];
-                    PartWriter writer(s.partFile(id),s.compression);
+                    PartWriter writer(s.partFile(id),s.compression,tags);
                     sortBin(s.bins[id],s.budget,writer);
                     writer.flush(true);
                 }
