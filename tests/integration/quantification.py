@@ -51,6 +51,24 @@ with tempfile.TemporaryDirectory() as tmp:
     assert matrix("Gene/filtered") == ["1 1 1", "1 1 3"]
     assert matrix("GeneFull/raw") == ["1 3 2", "1 1 4", "1 3 2"]
     assert not (root / "Aligned.out.sam").exists()
+    # A fully intronic read counts in both priority modes. A read which
+    # merely overlaps the beginning of the gene only counts in GeneFull.
+    priority = ["GeneFull_Ex50pAS", "GeneFull_ExonOverIntron", "Gene", "GeneFull"]
+    pos = args.index("--soloFeatures")
+    combined_args = [*args[:pos+1], *priority, *args[pos+3:], "--soloUMIdedup", "Exact"]
+    write("reads.fq", [genome[1300:1400]] * 7 + [genome[950:1050], genome[4000:4100]])
+    write("barcode.fq", [*cb[:7], "ACGTTAGA", cb[8]])
+    run(*combined_args)
+    for name in priority[:2]:
+        assert matrix(name+"/raw") == ["1 3 2", "1 1 4", "1 3 2"]
+    assert matrix("GeneFull/raw") == ["1 3 2", "1 1 5", "1 3 2"]
+    assert matrix("Gene/raw") == ["1 3 2", "1 1 3", "1 3 2"]
+    run(*combined_args, "--soloStrand", "Reverse")
+    for name in priority:
+        assert matrix(name+"/raw") == ["1 3 0"]
+    write("reads.fq", [genome[1300:1400]] * 8 + [genome[4000:4100]])
+    write("barcode.fq", cb)
+    run(*args, "--soloUMIdedup", "Exact")
     # Barcode tags are read before filtering the tags to copy to output.
     def sam_row(i, bc):
         pos = 4000 if i == 8 else 1300

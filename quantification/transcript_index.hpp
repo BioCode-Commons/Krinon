@@ -21,6 +21,7 @@ class TranscriptIndex {
 public:
     TranscriptIndex(const std::filesystem::path&,const ReferenceMetadata&,std::size_t gene_count);
     GeneAssignment assign(std::span<const SamRecord>) const;
+    int exonPriority(std::span<const SamRecord>,unsigned strand) const;
     GeneAssignment scan(std::span<const SamRecord>,std::vector<TranscriptMatch>* matches) const;
     const std::vector<TranscriptInfo>& entries() const { return transcripts_; }
 private:

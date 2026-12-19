@@ -39,14 +39,13 @@ void parseSoloOption(SoloOptions& o,std::string_view flag,int argc,char** argv,i
         else if (s=="Unstranded") o.strand=0;
         else throw fail();
     } else if (flag=="--soloFeatures") {
-        o.gene=o.full=false;
+        o.features.clear();
         if (!more()) throw fail();
-        o.full_first=std::string_view(argv[i])=="GeneFull";
         do {
-            const auto f=next();
-            if (f=="Gene") o.gene=true;
-            else if (f=="GeneFull") o.full=true;
-            else throw fail();
+            const auto it=std::find(featureNames.begin(),featureNames.end(),next());
+            if (it==featureNames.end()) throw fail();
+            const auto feature=static_cast<GeneFeature>(it-featureNames.begin());
+            if (!o.has(feature)) o.features.push_back(feature);
         } while (more());
     } else if (flag=="--soloCBmatchWLtype") {
         const auto m=next();
@@ -141,7 +140,7 @@ void prepareSolo(SoloOptions& o,std::vector<std::string>& files,bool alignment) 
     if (o.tag_only) {
         if (o.match!=BarcodeMatch::Exact && o.match!=BarcodeMatch::Single)
             throw std::invalid_argument("CB_samTagOut requires --soloCBmatchWLtype Exact or 1MM");
-        o.gene=o.full=false;
+        o.features.clear();
     }
     if (o.barcode_mate) {
         if (o.tag_only || files.size()>2 || o.barcode_mate>files.size())

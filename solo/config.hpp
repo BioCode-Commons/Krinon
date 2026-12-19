@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -23,9 +24,12 @@ struct CellFilter {
     unsigned simulations=10000;
 };
 
+enum class GeneFeature { Gene, Full, ExonFirst, Ex50pAS };
+inline constexpr std::array featureNames{"Gene","GeneFull","GeneFull_ExonOverIntron","GeneFull_Ex50pAS"};
+
 struct SoloOptions {
     bool enabled = false;
-    bool tag_only=false, corrected=false, full_first=false;
+    bool tag_only=false, corrected=false;
     bool gene_tags=false, match_tag=false;
     std::vector<std::string> raw_tags;
     std::vector<std::filesystem::path> files;
@@ -33,7 +37,9 @@ struct SoloOptions {
     unsigned barcode_mate=0;
     unsigned cb_start=1, cb_len=16, umi_start=17, umi_len=10, read_length=1;
     unsigned strand=1; // unstranded, forward, reverse
-    bool gene=true, full=false;
+    std::vector<GeneFeature> features{GeneFeature::Gene};
+    bool has(GeneFeature f) const { return std::find(features.begin(),features.end(),f)!=features.end(); }
+    bool needsSpans() const { return has(GeneFeature::Full) || has(GeneFeature::ExonFirst); }
     BarcodeMatch match=BarcodeMatch::Multi;
     UmiDedup dedup=UmiDedup::All;
     UmiFilter filtering=UmiFilter::None;

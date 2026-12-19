@@ -21,13 +21,13 @@ public:
         : sink_(std::move(sink)),
           genes_(config.solo.tag_only && !config.gene_counts && !config.transcripts.write() ? GeneIndex{} :
                  GeneIndex(annotation,*view.metadata,config.gene_counts ? GeneIndex::Mode::Exons :
-                 config.solo.full ? GeneIndex::Mode::GeneSpans : GeneIndex::Mode::Names)), corrected_(config.solo.corrected),
+                 config.solo.needsSpans() ? GeneIndex::Mode::GeneSpans : GeneIndex::Mode::Names)), corrected_(config.solo.corrected),
           prefix_(std::move(prefix)) {
         if (config.gene_counts) counts_.emplace(genes_);
         if (config.transcripts.write())
             transcripts_.emplace(annotation,view,genes_.genes().size(),config.transcripts,prefix_,threads);
         if (config.solo.enabled) {
-            if (config.solo.full && config.gene_counts) full_.emplace(annotation,*view.metadata,GeneIndex::Mode::GeneSpans);
+            if (config.solo.needsSpans() && config.gene_counts) full_.emplace(annotation,*view.metadata,GeneIndex::Mode::GeneSpans);
             solo_.emplace(config.solo,annotation,*view.metadata,full_ ? *full_ : genes_,threads);
         }
     }

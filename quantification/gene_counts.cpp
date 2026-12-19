@@ -121,6 +121,39 @@ GeneAssignment GeneIndex::assign(std::span<const SamRecord> records) const {
     return result;
 }
 
+// ExonOverIntron falls back to complete containment of each paired hit.
+// The outer boundaries follow the alignment block order, even for mates
+// that extend beyond one another.
+GeneAssignment GeneIndex::containing(std::span<const SamRecord> records) const {
+    GeneAssignment result;
+    while (!records.empty()) {
+        const auto ordinal=records.front().alignment_ordinal;
+        const SamRecord *first=nullptr, *last=nullptr;
+        do {
+            const auto& r=records.front();
+            records=records.subspan(1);
+            if (r.flag&4) continue;
+            if (!first) first=&r;
+            last=&r;
+        } while (!records.empty() && records.front().alignment_ordinal==ordinal);
+        if (!first) continue;
+        const auto base=chromosomes_.at(first->rname);
+        const auto start=base+first->position_1based-1;
+        auto end=base+last->position_1based-1;
+        for (const auto op : last->cigar)
+            if (op.operation!='I' && op.operation!='S' && op.operation!='H') end+=op.length;
+        const bool reverse=bool(first->flag&16)!=(first->mate==MateId::Second);
+        const auto bin=start>>bin_bits;
+        auto it=std::upper_bound(intervals_.begin()+bins_.at(bin),intervals_.begin()+bins_.at(bin+1),
+            start,[](auto p,const Interval& x) { return p<x.start; });
+        while (it!=intervals_.begin() && (it-1)->max_end>=end) {
+            const auto& x=*--it;
+            if (x.end>=end) result.add(x.gene,x.strand,reverse);
+        }
+    }
+    return result;
+}
+
 GeneCounts::GeneCounts(const GeneIndex& index) : index_(index), counts_(index.genes().size()) {}
 
 void GeneCounts::add(std::span<const SamRecord> records) {

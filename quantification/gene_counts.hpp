@@ -31,6 +31,7 @@ public:
     GeneIndex(const std::filesystem::path& directory, const ReferenceMetadata&, Mode mode=Mode::Exons);
     const std::vector<GeneInfo>& genes() const { return genes_; }
     GeneAssignment assign(std::span<const SamRecord> records) const;
+    GeneAssignment containing(std::span<const SamRecord> records) const;
 private:
     struct Interval {
         std::uint64_t start, end, max_end;

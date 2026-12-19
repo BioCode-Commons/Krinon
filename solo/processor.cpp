@@ -7,18 +7,21 @@
 #include <atomic>
 #include <cstdio>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 
 namespace krinon::star2711b::solo {
 namespace {
 
-struct Hit {
+template<std::size_t N>
+struct StoredHit {
     std::uint64_t cell;
     std::uint32_t umi;
-    std::array<int,2> gene;
+    std::array<int,N> gene;
     std::uint32_t ordinal;
 };
+using Hit=StoredHit<featureNames.size()>;
 struct Pending {
     Hit hit;
     std::array<char,31> cb,quality;
@@ -84,32 +87,44 @@ struct Processor::Impl {
     unsigned threads;
     BarcodeStats stats{};
     QualityStats quality{};
-    std::array<FeatureStats,2> feature{};
-    std::array<Partition<Hit>,128> partitions;
+    std::array<FeatureStats,featureNames.size()> feature{};
+    // Preserve the smaller on-disk record for one or two requested features.
+    std::array<Partition<StoredHit<2>>,128> compact;
+    std::array<Partition<Hit>,128> extended;
+    bool small() const { return options.features.size()<=2; }
     Partition<Pending> unresolved;
-    using Result=std::array<std::vector<Column>,2>;
+    using Result=std::array<std::vector<Column>,featureNames.size()>;
 
     Impl(const SoloOptions& opt,const std::filesystem::path& dir,const ReferenceMetadata& ref,
          const GeneIndex& index,unsigned n) :
         options(opt),barcodes(options),genes(index),threads(std::clamp(n,1u,8u)) {
-        if (opt.gene) transcripts=std::make_unique<TranscriptIndex>(dir,ref,index.genes().size());
+        if (opt.has(GeneFeature::Gene) || opt.has(GeneFeature::ExonFirst) || opt.has(GeneFeature::Ex50pAS))
+            transcripts=std::make_unique<TranscriptIndex>(dir,ref,index.genes().size());
     }
 
     void store(const Hit& h) {
         const auto key=(h.cell&~requires_exact)*11400714819323198485ull;
-        partitions[key>>57].push(h);
+        if (small()) compact[key>>57].push({h.cell,h.umi,{h.gene[0],h.gene[1]},h.ordinal});
+        else extended[key>>57].push(h);
     }
-    void rejected(const Hit& h,FeatureStatus status) {
-        for (int i=0;i<2;++i) if (h.gene[i]>=0) increment(feature[i][status]);
+    void rejected(const auto& h,FeatureStatus status) {
+        for (std::size_t i=0;i<options.features.size();++i)
+            if (h.gene[i]>=0) increment(feature[i][status]);
     }
-    GeneAssignment assignment(bool full,std::span<const SamRecord> records) const {
-        return full ? genes.assign(records) : transcripts->assign(records);
+    int assignment(GeneFeature mode,std::span<const SamRecord> records,std::optional<int>& exonic) const {
+        if (mode==GeneFeature::Full) return genes.assign(records).gene[options.strand];
+        if (mode==GeneFeature::Ex50pAS) return transcripts->exonPriority(records,options.strand);
+        if (!exonic) exonic=transcripts->assign(records).gene[options.strand];
+        if (mode==GeneFeature::ExonFirst && *exonic==GeneAssignment::missing)
+            return genes.containing(records).gene[options.strand];
+        return *exonic;
     }
     void geneTags(std::span<SamRecord> records,int gene,bool multi) const {
         for (std::size_t i=0,j=0;i<records.size();i=j) {
             while (j<records.size() && records[j].alignment_ordinal==records[i].alignment_ordinal) ++j;
             auto hit=records.subspan(i,j-i);
-            const bool unique=gene>=0 && (!multi || assignment(options.full_first,hit).gene[options.strand]==gene);
+            std::optional<int> exonic;
+            const bool unique=gene>=0 && (!multi || assignment(options.features.front(),hit,exonic)==gene);
             for (auto& r : hit) if (!(r.flag&4)) {
                 r.tags.push_back({{'G','X'},'Z',unique ? genes.genes()[gene].id : "-"});
                 r.tags.push_back({{'G','N'},'Z',unique ? genes.genes()[gene].name : "-"});
@@ -129,13 +144,16 @@ struct Processor::Impl {
             mapped=true;
             multi|=r.alignment_ordinal!=0;
         }
-        Hit h{m.cell,m.umi,{-1,-1},std::uint32_t(ordinal)};
-        for (int i=0;i<2;++i) {
-            if (!(i ? options.full : options.gene)) continue;
+        Hit h{m.cell,m.umi,{},std::uint32_t(ordinal)};
+        h.gene.fill(GeneAssignment::missing);
+        std::optional<int> exonic;
+        bool assigned=false;
+        for (std::size_t i=0;i<options.features.size();++i) {
             auto& counts=feature[i];
             if (!mapped) { if (m.status>=Exact) increment(counts[Unmapped]); continue; }
-            const auto g=h.gene[i]=assignment(i,records).gene[options.strand];
-            if (i==options.full_first && options.gene_tags) geneTags(records,g,multi);
+            const auto g=h.gene[i]=assignment(options.features[i],records,exonic);
+            assigned|=g>=0;
+            if (i==0 && options.gene_tags) geneTags(records,g,multi);
             if (m.status<Exact) continue;
             if (g==GeneAssignment::missing) increment(counts[Missing]);
             else if (g==GeneAssignment::ambiguous) {
@@ -143,7 +161,7 @@ struct Processor::Impl {
                 if (multi) increment(counts[AmbiguousMulti]);
             } else if (m.status==Exact) increment(counts[ExactMatch]);
         }
-        if (m.status<Exact || (!options.corrected && h.gene[0]<0 && h.gene[1]<0)) return;
+        if (m.status<Exact || (!options.corrected && !assigned)) return;
         if (m.status==Multiple) {
             Pending p{h};
             const auto len=std::min<std::size_t>(options.cb_len,
@@ -159,9 +177,9 @@ struct Processor::Impl {
             store(h);
         }
     }
-    void process(Partition<Hit>& partition,Result& columns) {
+    void process(auto& partition,Result& columns) {
         auto hits=partition.take();
-        std::erase_if(hits,[&](Hit& h) {
+        std::erase_if(hits,[&](auto& h) {
             if (!(h.cell&requires_exact)) return false;
             h.cell&=~requires_exact;
             if (barcodes.accept(h.cell)) return false;
@@ -174,14 +192,13 @@ struct Processor::Impl {
         for (std::size_t begin=0,end=0;begin<hits.size();begin=end) {
             const auto cell=hits[begin].cell;
             while (end<hits.size() && hits[end].cell==cell) ++end;
-            for (int i=0;i<2;++i) {
-                if (!(i ? options.full : options.gene)) continue;
+            for (std::size_t i=0;i<options.features.size();++i) {
                 molecules.clear();
                 for (auto j=begin;j<end;++j) {
                     const auto g=hits[j].gene[i];
                     if (g>=0) molecules.push_back({std::uint32_t(g),hits[j].umi,1});
                 }
-                const bool record=options.corrected && i==options.full_first;
+                const bool record=options.corrected && i==0;
                 if (record) changes.clear();
                 if (!molecules.empty())
                     columns[i].push_back(countMolecules(cell,molecules,options,record ? &changes : nullptr));
@@ -227,19 +244,19 @@ struct Processor::Impl {
             try {
                 for (;;) {
                     const auto k=next.fetch_add(1);
-                    if (k>=partitions.size()) break;
-                    process(partitions[k],local[t]);
+                    if (k>=compact.size()) break;
+                    if (small()) process(compact[k],local[t]);
+                    else process(extended[k],local[t]);
                 }
             } catch (...) {
                 failures[t]=std::current_exception();
-                next.store(partitions.size());
+                next.store(compact.size());
             }
         });
         pool.clear();
         for (auto& e : failures) if (e) std::rethrow_exception(e);
-        for (int i=0;i<2;++i) {
-            if (!(i ? options.full : options.gene)) continue;
-            const auto name=i ? "GeneFull" : "Gene";
+        for (std::size_t i=0;i<options.features.size();++i) {
+            const auto name=featureNames[static_cast<unsigned>(options.features[i])];
             auto& columns=local[0][i];
             for (unsigned t=1;t<threads;++t)
                 for (auto& col : local[t][i]) columns.push_back(std::move(col));
