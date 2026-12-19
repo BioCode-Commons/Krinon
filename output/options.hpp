@@ -18,7 +18,7 @@ struct OutputOptions {
     std::filesystem::path temp_dir;
     enum Stdout { Log, Sam, Unsorted, Sorted, Quant };
     Stdout stdout_mode=Log;
-    bool outer_template=false;
+    bool outer_template=false,keep_temp=false;
     bool enabled() const { return sam || bam_sorted || bam_unsorted; }
 };
 

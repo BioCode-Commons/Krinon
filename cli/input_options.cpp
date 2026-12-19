@@ -11,7 +11,8 @@ void InputOptions::parse(std::string_view flag,int argc,char** argv,int& i) {
     const auto more=[&]() { return i<argc && !std::string_view(argv[i]).starts_with("--"); };
     if (!more()) throw std::invalid_argument("missing value for "+std::string(flag));
     const std::string_view value=argv[i++];
-    if (flag=="--readFilesType") {
+    if (flag=="--sysShell") shell=value=="-" ? "" : value;
+    else if (flag=="--readFilesType") {
         if (value=="Fastx") return;
         if ((value!="SAM" && value!="BAM") || !more())
             throw std::invalid_argument("--readFilesType expects Fastx, SAM SE/PE or BAM SE/PE");
@@ -35,7 +36,12 @@ void InputOptions::parse(std::string_view flag,int argc,char** argv,int& i) {
         throw std::invalid_argument("unsupported "+std::string(flag));
 }
 
-void InputOptions::prepare(std::vector<std::string>& files,SamAttributes& attrs,bool two_pass) const {
+void InputOptions::prepare(std::vector<std::string>& files,SamAttributes& attrs,bool two_pass) {
+    if (!shell.empty() && !reads.command.empty()) {
+        // Keep every argument and input path separate, including whitespace
+        // and shell metacharacters. Never interpolate paths into a script.
+        reads.command.insert(reads.command.begin(),{shell,"-c","exec \"$@\"","readFilesCommand"});
+    }
     if (!manifest.empty()) {
         if (!files.empty() || !attrs.groups.empty())
             throw std::invalid_argument("manifest already supplies paths and read groups");

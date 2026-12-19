@@ -111,3 +111,11 @@ with tempfile.TemporaryDirectory() as tmp:
     for args in (["--outBAMcompression", "10"], ["--outBAMsortingBinsN", "0"],
                  ["--outSAMorder", "PairedKeepInputOrder"], ["--limitBAMsortRAM", "-5"]):
         run("bad.", "--outSAMtype", "BAM", "Unsorted", *args, ok=False)
+
+    run("save.", "--outSAMtype", "BAM", "SortedByCoordinate", "--outTmpDir", "scratch",
+        "--limitBAMsortRAM", "8192", "--outTmpKeep", "All")
+    private, = scratch.glob("krinon-sort-*")
+    assert any(private.glob("*.bgzf")) and sentinel.is_file()
+    assert decode(root / "save.Aligned.sortedByCoord.out.bam")[1] == decode(
+        root / "both.Aligned.sortedByCoord.out.bam")[1]
+    run("bad.", "--outTmpKeep", "invalid", ok=False)

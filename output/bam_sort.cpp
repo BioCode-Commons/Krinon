@@ -1,3 +1,4 @@
+#include "../common/directories.hpp"
 #include "target.hpp"
 #include "bam_sort.hpp"
 #include "bgzf.hpp"
@@ -21,13 +22,18 @@ constexpr std::uint64_t mib = 1ull << 20;
 
 struct Scratch {
     fs::path path;
-    explicit Scratch(const fs::path& parent) {
-        if (!parent.empty()) fs::create_directories(parent);
+    bool keep;
+    Scratch(const fs::path& parent,bool preserve) : keep(preserve) {
+        if (!parent.empty()) krinon::star2711b::createRunDirectories(parent);
         auto name = (parent / "krinon-sort-XXXXXX").string();
         if (!::mkdtemp(name.data())) throw std::runtime_error("cannot create private BAM sort directory");
         path = name;
     }
-    ~Scratch() { std::error_code ignored; fs::remove_all(path, ignored); }
+    ~Scratch() {
+        if (keep) return;
+        std::error_code ignored;
+        fs::remove_all(path, ignored);
+    }
 };
 
 void open(std::ofstream& out, const fs::path& file) {
@@ -194,7 +200,7 @@ struct Partition {
     unsigned operator()(const RecordLocation& v) const { return (value(v)-base)/step; }
 };
 
-void sortBin(Bin& bin, std::uint64_t budget, PartWriter& writer) {
+void sortBin(Bin& bin, std::uint64_t budget, PartWriter& writer, bool keep) {
     if (!bin.count) return;
     std::ifstream in;
     in.exceptions(std::ios::badbit | std::ios::failbit);
@@ -204,7 +210,7 @@ void sortBin(Bin& bin, std::uint64_t budget, PartWriter& writer) {
         in.read(storage.get(),bin.bytes);
         std::string_view rows(storage.get(),bin.bytes);
         in.close();
-        fs::remove(bin.file);
+        if (!keep) fs::remove(bin.file);
         std::vector<RecordLocation> order;
         order.reserve(bin.count);
         for (std::size_t i=0; i<rows.size();) {
@@ -232,9 +238,9 @@ void sortBin(Bin& bin, std::uint64_t budget, PartWriter& writer) {
         target.append(row);
     }
     in.close();
-    fs::remove(bin.file);
+    if (!keep) fs::remove(bin.file);
     for (auto& part : parts) part.close();
-    for (auto& part : parts) sortBin(part,budget,writer);
+    for (auto& part : parts) sortBin(part,budget,writer,keep);
 }
 } // namespace
 
@@ -251,7 +257,7 @@ struct BamSort::Impl {
     std::array<std::mutex,64> locks;
 
     Impl(const fs::path& target, const OutputOptions& o, const ReferenceMetadata& metadata, unsigned n)
-        : tmp(o.temp_dir.empty() ? target.parent_path() : o.temp_dir),
+        : tmp(o.temp_dir.empty() ? target.parent_path() : o.temp_dir,o.keep_temp),
           threads(o.sort_threads ? o.sort_threads : std::min(6u,n)), compression(o.compression) {
         const auto memory = o.sort_memory ? o.sort_memory : 16384*mib;
         threads = std::min<std::uint64_t>(threads,std::max<std::uint64_t>(1,memory/mib));
@@ -344,7 +350,7 @@ void BamSort::finish(const SortedTags& tags) {
                     const auto id=jobs[k];
                     PartWriter writer(s.partFile(id),s.compression,tags);
                     if (s.unplaced.handles(id)) s.unplaced.emit(id,writer);
-                    else sortBin(s.bins[id],s.budget,writer);
+                    else sortBin(s.bins[id],s.budget,writer,s.tmp.keep);
                     writer.flush(true);
                 }
             } catch (...) {
@@ -365,7 +371,7 @@ void BamSort::finish(const SortedTags& tags) {
         while (in.read(buffer.get(),mib) || in.gcount())
             s.output.write(buffer.get(),in.gcount());
         in.close();
-        fs::remove(s.partFile(i));
+        if (!s.tmp.keep) fs::remove(s.partFile(i));
     }
     s.write(BgzfEncoder::eof());
     s.output.close();

@@ -1,3 +1,4 @@
+#include "../common/directories.hpp"
 #include "matrix.hpp"
 #include "cells.hpp"
 #include "multimappers.hpp"
@@ -31,7 +32,7 @@ template<class C>
 void writeMatrix(const Path& dir,const SoloOptions& o,const Barcodes& cb,
                  FeatureRows rows,const C& columns,
                  const Selection* selected=nullptr) {
-    std::filesystem::create_directories(dir);
+    krinon::star2711b::createRunDirectories(dir);
     auto features=openFile(dir/o.names[1]);
     features << rows.junction_table;
     for (const auto& g : rows.genes) {

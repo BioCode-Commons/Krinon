@@ -1,3 +1,4 @@
+#include "../common/directories.hpp"
 #include "table_writer.hpp"
 #include <algorithm>
 #include <fstream>
@@ -20,7 +21,7 @@ Status GtfTableWriter::writeLegacyTables(const AnnotationCatalog& catalog,
     std::span<const JunctionProposal> proposals, const ReferenceMetadata& metadata,
     const std::filesystem::path& directory) {
     std::error_code error;
-    std::filesystem::create_directories(directory, error);
+    krinon::star2711b::createRunDirectories(directory, error);
     if (error) return gtfError(ErrorKind::Io, "cannot create annotation directory");
     std::ofstream genes(directory / "geneInfo.tab");
     std::ofstream exons_by_gene(directory / "exonGeTrInfo.tab");

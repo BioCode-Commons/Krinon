@@ -1,3 +1,4 @@
+#include "../common/directories.hpp"
 #include "processor.hpp"
 #include "junctions.hpp"
 #include "partition.hpp"
@@ -279,7 +280,7 @@ struct Processor::Impl {
     }
     void write(const std::string& prefix,const StatsDelta& totals,std::span<const std::byte> table) {
         const std::filesystem::path dir(prefix+options.names[0]);
-        std::filesystem::create_directories(dir);
+        krinon::star2711b::createRunDirectories(dir);
         writeBarcodeStats(dir/"Barcodes.stats",stats);
         if (options.tag_only) return;
         options.umi_len=barcodes.umiLength();

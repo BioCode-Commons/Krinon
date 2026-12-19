@@ -1,3 +1,4 @@
+#include "../common/directories.hpp"
 #include "cells.hpp"
 
 #include <algorithm>
@@ -47,7 +48,7 @@ void filterMatrix(const std::filesystem::path& input,const std::string& output,c
     const auto destination=[&](unsigned i){return std::filesystem::path(output+o.names[i]);};
     for (unsigned i=1;i<4;++i) {
         const auto path=destination(i);
-        if (!path.parent_path().empty()) std::filesystem::create_directories(path.parent_path());
+        if (!path.parent_path().empty()) krinon::star2711b::createRunDirectories(path.parent_path());
         for (unsigned j=1;j<4;++j) {
             if (std::filesystem::exists(path) && std::filesystem::equivalent(path,input/o.names[j]))
                 throw std::runtime_error("filtered output would overwrite the raw matrix");

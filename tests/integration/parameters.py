@@ -29,6 +29,24 @@ with tempfile.TemporaryDirectory() as tmp:
     assert b"\nr\t0\tchr1\t124\t255\t100M\t" in result
     assert not (root / "Aligned.out.sam").exists()
     assert (root / "Log.final.out").is_file()
+    import os
+    import stat
+    old = os.umask(0o027)
+    try:
+        for mode, expected in [("User_RWX", 0o700), ("All_RWX", 0o750)]:
+            direct = run(*args, "--runDirPerm", mode, "--outFileNamePrefix", f"{mode}/output/",
+                         "--readFilesCommand", "cat", "--sysShell", "/bin/sh")
+            assert b"\nr\t0\tchr1\t124\t255\t100M\t" in direct
+            assert stat.S_IMODE((root / mode / "output").stat().st_mode) == expected
+    finally:
+        os.umask(old)
+    run(*args, "--runDirPerm", "invalid", ok=False)
+    run(*args, "--readFilesCommand", "cat", "--sysShell", "missing-shell", ok=False)
+    unusual = "literal $(touch BAD).fq"
+    (root / unusual).write_bytes((root / "one read.fq").read_bytes())
+    run("--readFilesIn", unusual, "--sysShell", "/bin/sh", "--readFilesCommand", "cat",
+        "--outSAMtype", "None")
+    assert not (root / "BAD").exists()
     for mode in ["Unsorted", "SortedByCoordinate"]:
         dest = "out" if mode == "Unsorted" else "sortedByCoord.out"
         data = run("--parametersFiles=first", "--outStd=BAM_"+mode,

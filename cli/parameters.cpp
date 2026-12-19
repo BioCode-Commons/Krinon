@@ -1,3 +1,4 @@
+#include "../common/directories.hpp"
 #include "parameters.hpp"
 
 #include <fstream>
@@ -81,6 +82,16 @@ Parameters::Parameters(int argc,char** argv) {
         for (auto& s : defaults.options.at(flag)) values_.push_back(std::move(s));
     }
     for (auto& s : command) values_.push_back(std::move(s));
+    // This process-wide setting is shared by all run modes.
+    for (std::size_t i=1;i<values_.size();) {
+        if (values_[i]!="--runDirPerm") { ++i; continue; }
+        if (i+1==values_.size()) throw std::invalid_argument("missing --runDirPerm value");
+        const auto& value=values_[i+1];
+        if (value=="All_RWX") runDirectoryMode=0777;
+        else if (value=="User_RWX") runDirectoryMode=0700;
+        else throw std::invalid_argument("--runDirPerm expects User_RWX or All_RWX");
+        values_.erase(values_.begin()+i,values_.begin()+i+2);
+    }
     pointers_.reserve(values_.size()+1);
     for (auto& s : values_) pointers_.push_back(s.data());
     pointers_.push_back(nullptr);

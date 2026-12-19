@@ -1,3 +1,4 @@
+#include "../common/directories.hpp"
 #include "lift_over.hpp"
 #include "../annotation/chain.hpp"
 
@@ -24,7 +25,7 @@ int runLiftOver(int argc,char** argv) {
     }
     if (gtf.empty() || chain.empty()) throw std::invalid_argument("liftOver needs --genomeChainFiles and --sjdbGTFfile");
     const std::filesystem::path output=prefix+"GTFliftOver_1.gtf";
-    if (!output.parent_path().empty()) std::filesystem::create_directories(output.parent_path());
+    if (!output.parent_path().empty()) krinon::star2711b::createRunDirectories(output.parent_path());
     liftOverGtf(chain,gtf,output);
     return 0;
 }

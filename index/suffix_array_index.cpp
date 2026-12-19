@@ -1,3 +1,4 @@
+#include "../common/directories.hpp"
 #include "suffix_array_index.hpp"
 #include "junction_insert.hpp"
 #include "mapped_index_file.hpp"
@@ -249,7 +250,7 @@ Result<SearchIndexLease> SuffixArrayIndexBackend::build(const SearchIndexRequest
         IndexGeneration{next_index_generation.fetch_add(1)}};
     std::error_code ec;
     if (!request.artifact.parent_path().empty())
-        std::filesystem::create_directories(request.artifact.parent_path(), ec);
+        krinon::star2711b::createRunDirectories(request.artifact.parent_path(), ec);
     if (ec) return indexError(ErrorKind::Io, "cannot create index directory: " + ec.message());
     auto index = std::make_shared<SuffixArrayIndex>(identity, reference, request.artifact,
         std::string(builderId()), options.prefix_bases, star_suffix_length_max,

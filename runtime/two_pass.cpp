@@ -1,3 +1,4 @@
+#include "../common/directories.hpp"
 #include "two_pass.hpp"
 #include "../annotation/gtf_loader.hpp"
 #include "../annotation/junction_file.hpp"
@@ -26,7 +27,7 @@ void insertRuntimeJunctions(const JunctionOptions& options, const std::filesyste
         throw std::invalid_argument("--sjdbOverhang conflicts with the saved junction index");
     if (!config.sjdbOverhang) config.sjdbOverhang=old.empty() ? 100 : reference->sjdbOverhang();
     const auto& metadata=reference->storage().metadata;
-    std::filesystem::create_directories(out);
+    krinon::star2711b::createRunDirectories(out);
     std::vector<JunctionProposal> proposals;
     proposals.reserve(old.size());
     std::size_t c=0;

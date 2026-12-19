@@ -30,7 +30,7 @@ DEPENDENCIES = {
                  "splice_junction", "statistics", "stitching", "window"},
     "profiling": set(),
     "bam": {"output"},
-    "cli": {"runtime", "reference", "index", "bam", "annotation"},
+    "cli": {"common", "runtime", "reference", "index", "bam", "annotation"},
 }
 DEPENDENCIES["runtime"] = set(DEPENDENCIES) - {"cli"}
 

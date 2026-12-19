@@ -1,3 +1,4 @@
+#include "../common/directories.hpp"
 #include "bam_options.hpp"
 
 #include <charconv>
@@ -44,7 +45,7 @@ void BamProcessing::parse(std::string_view option,int argc,char** argv,int& i) {
 void BamProcessing::process(const std::string& prefix,unsigned threads) const {
     if (source.empty() || source=="-") throw std::invalid_argument("--inputBAMfile required");
     const auto parent=std::filesystem::path(prefix+"Signal").parent_path();
-    if (!parent.empty()) std::filesystem::create_directories(parent);
+    if (!parent.empty()) krinon::star2711b::createRunDirectories(parent);
     if (signal.format!=bam::SignalOptions::Disabled) bam::writeSignal(source,prefix,signal,threads);
     else if (duplicates.enabled) bam::markDuplicates(source,prefix,duplicates,threads);
     else throw std::invalid_argument("select --outWigType or --bamRemoveDuplicatesType");

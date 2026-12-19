@@ -1,3 +1,4 @@
+#include "../common/directories.hpp"
 #include "genome.hpp"
 #include "../common/binary.hpp"
 #include "../common/file_identity.hpp"
@@ -200,7 +201,7 @@ Result<std::shared_ptr<const GenomeStorage>> readGenomeFasta(
 Result<FileIdentity> saveGenomeReference(const GenomeReferenceData& reference,
     const std::filesystem::path& directory) {
     std::error_code error;
-    std::filesystem::create_directories(directory, error);
+    krinon::star2711b::createRunDirectories(directory, error);
     if (error) return referenceError(ErrorKind::Io, "cannot create genome directory: " + error.message());
     const auto path = directory / "reference.bin";
     std::ofstream out(path, std::ios::binary | std::ios::trunc);

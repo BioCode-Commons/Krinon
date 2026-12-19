@@ -1,3 +1,4 @@
+#include "../common/directories.hpp"
 #include "../runtime/reference_service.hpp"
 #include "genome_generate.hpp"
 #include "../reference/genome.hpp"
@@ -199,7 +200,7 @@ int runUpgradeIndex(int argc, char** argv) {
         auto reference=take(loadGenomeReference(source));
         SuffixArrayIndexBackend backend;
         auto index=take(backend.load({"krinon-sa",source/"index.sa",{}},reference));
-        std::filesystem::create_directories(target);
+        krinon::star2711b::createRunDirectories(target);
         for (const auto& entry : std::filesystem::directory_iterator(source)) {
             const auto name=entry.path().filename();
             if (!entry.is_regular_file() || name=="index.sa" || name=="index.sa.sha256") continue;

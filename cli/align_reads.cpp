@@ -1,3 +1,4 @@
+#include "../common/directories.hpp"
 #include "align_reads.hpp"
 #include "bam_options.hpp"
 #include "align_options.hpp"
@@ -103,7 +104,7 @@ int runAlignReads(int argc, char** argv) {
                         throw std::invalid_argument("expected two-character SAM tags");
                     tags.emplace_back(tag);
                 } while (i<argc && !std::string_view(argv[i]).starts_with("--"));
-            } else if (flag.starts_with("--readFiles") || flag=="--outQSconversionAdd") {
+            } else if (flag.starts_with("--readFiles") || flag=="--sysShell" || flag=="--outQSconversionAdd") {
                 input.parse(flag,argc,argv,i);
             } else if (flag.starts_with("--clip")) {
                 clip.parse(flag,argc,argv,i);
@@ -200,6 +201,10 @@ int runAlignReads(int argc, char** argv) {
                         throw std::invalid_argument("BAM requires an ordering");
                 } else if (!output.sam && type != "None")
                     throw std::invalid_argument("invalid --outSAMtype");
+            } else if (flag=="--outTmpKeep") {
+                const auto mode=value();
+                if (mode!="All" && mode!="None") throw std::invalid_argument("--outTmpKeep expects All or None");
+                output.keep_temp=mode=="All";
             } else if (flag == "--outTmpDir") {
                 const auto path = value();
                 if (path != "-") output.temp_dir = path;
@@ -359,7 +364,7 @@ int runAlignReads(int argc, char** argv) {
             command += argv[i];
         }
         const std::filesystem::path sam(outFileNamePrefix + "Aligned.out.sam");
-        if (!sam.parent_path().empty()) std::filesystem::create_directories(sam.parent_path());
+        if (!sam.parent_path().empty()) krinon::star2711b::createRunDirectories(sam.parent_path());
         using namespace krinon::star2711b;
         if (!explicit_backends)
             mapping_backends = MappingBackendOptions::singleEndDefaults(genomeDir);

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../common/directories.hpp"
+
 #include "../annotation/config.hpp"
 #include "../index/backend.hpp"
 #include "../reference/genome.hpp"
@@ -29,7 +31,7 @@ void insertRuntimeJunctions(const JunctionOptions&, const std::filesystem::path&
 template<class Options, class Run>
 auto runTwoPass(Options pass, Run run) -> decltype(run(pass)) {
     const auto dir = pass.outFileNamePrefix.value_or(pass.output_sam.string()+".") + "_STARpass1/";
-    std::filesystem::create_directories(dir);
+    krinon::star2711b::createRunDirectories(dir);
     pass.junctions.two_pass = false;
     auto first = pass;
     first.output = {};
