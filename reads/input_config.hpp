@@ -12,6 +12,7 @@ namespace krinon::star2711b {
 
 struct InputGroup {
     std::array<std::filesystem::path, 2> mate_paths; // Only [0] is used for SE.
+    std::filesystem::path barcode;
 };
 struct InputSpec {
     Layout layout;

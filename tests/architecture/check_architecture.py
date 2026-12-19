@@ -22,6 +22,8 @@ DEPENDENCIES = {
     "sam": {"common", "reads", "reference", "selection", "stitching"},
     "splice_junction": {"common", "reads", "reference", "selection", "stitching"},
     "statistics": {"common", "reads", "sam", "selection", "stitching"},
+    "solo": {"common", "quantification", "sam", "statistics", "reference"},
+    "quantification": {"common", "reference", "sam", "statistics"},
     "output": {"common", "reference", "sam", "statistics"},
     "pipeline": {"common", "reads", "reference", "sam", "seed_search", "selection",
                  "splice_junction", "statistics", "stitching", "window"},

@@ -33,6 +33,7 @@ auto runTwoPass(Options pass, Run run) -> decltype(run(pass)) {
     pass.junctions.two_pass = false;
     auto first = pass;
     first.output = {};
+    first.quant = {};
     first.output.sam = false;
     first.outSAMorder = "Paired";
     first.outSAMunmappedWithin = false;

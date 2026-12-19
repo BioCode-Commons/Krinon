@@ -1,4 +1,5 @@
 #include "align_reads.hpp"
+#include "solo.hpp"
 #include "align_single.hpp"
 #include "align_paired.hpp"
 #include "../runtime/single_alignment.hpp"
@@ -21,6 +22,7 @@ int runAlignReads(int argc, char** argv) {
         krinon::star2711b::OutputOptions output;
         std::optional<std::uint64_t> limit;
         krinon::star2711b::JunctionOptions junctions;
+        krinon::star2711b::QuantOptions quant;
         auto& annotation=junctions.annotation;
         bool disable_output = false;
         bool explicit_backends = false;
@@ -39,8 +41,17 @@ int runAlignReads(int argc, char** argv) {
                 readFilesIn.clear();
                 while (i < argc && !std::string_view(argv[i]).starts_with("--"))
                     readFilesIn.emplace_back(argv[i++]);
-                if (readFilesIn.empty() || readFilesIn.size() > 2)
-                    throw std::invalid_argument("--readFilesIn requires one or two FASTQ paths");
+                if (readFilesIn.empty() || readFilesIn.size() > 3)
+                    throw std::invalid_argument("--readFilesIn requires one or two RNA FASTQ paths and an optional barcode FASTQ");
+            } else if (flag.starts_with("--solo")) {
+                krinon::star2711b::parseSoloOption(quant.solo,flag,argc,argv,i);
+            } else if (flag == "--quantMode") {
+                quant.gene_counts = false;
+                do {
+                    const auto mode=value();
+                    if (mode=="GeneCounts") quant.gene_counts=true;
+                    else if (mode!="-") throw std::invalid_argument("unsupported --quantMode");
+                } while (i<argc && !std::string_view(argv[i]).starts_with("--"));
             } else if (flag == "--twopassMode") {
                 const auto mode=value();
                 if (mode!="None" && mode!="Basic") throw std::invalid_argument("invalid --twopassMode");
@@ -165,6 +176,7 @@ int runAlignReads(int argc, char** argv) {
             else throw std::invalid_argument("unsupported alignment option: " + std::string(flag));
         }
         if (readFilesIn.empty()) throw std::invalid_argument("--readFilesIn is required");
+        krinon::star2711b::prepareSolo(quant.solo,readFilesIn);
         if (profile && readFilesIn.size() == 2)
             throw std::invalid_argument("--profile-stages currently supports single-end reads only");
         if (junctions.pass1_limit && !junctions.two_pass)
@@ -203,11 +215,11 @@ int runAlignReads(int argc, char** argv) {
         if (readFilesIn.size() == 1) {
             return runAlignSingleSam(SingleSamOptions{genomeDir, first[0], sam,
                 std::move(command), profile, runThreadN, backend, outFileNamePrefix, within,
-                outSAMorder, mapping_backends, output, limit, std::move(groups), junctions}, runtime_profile);
+                outSAMorder, mapping_backends, output, limit, std::move(groups), junctions, quant}, runtime_profile);
         }
         return runAlignPairedSam(PairedSamOptions{genomeDir, first[0], first[1],
             sam, std::move(command), runThreadN, backend, outFileNamePrefix, within,
-            outSAMorder, mapping_backends, overlap, output, limit, std::move(groups), junctions}, runtime_profile);
+            outSAMorder, mapping_backends, overlap, output, limit, std::move(groups), junctions, quant}, runtime_profile);
     } catch (const std::exception& error) {
         std::cerr << "alignReads: " << error.what() << '\n';
         return 2;

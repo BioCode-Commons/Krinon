@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../common/barcode.hpp"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -27,6 +29,7 @@ struct RawFragment {
 struct ReadBatch {
     BatchId id;
     std::vector<RawFragment> fragments; // Owns complete paired records in input order.
+    BarcodeBatch barcodes;
 };
 class IReadSource {
 public:

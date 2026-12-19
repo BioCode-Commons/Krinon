@@ -7,6 +7,7 @@
 #include "../common/types.hpp"
 #include "mapping_backends.hpp"
 #include "two_pass.hpp"
+#include "quant_config.hpp"
 #include "../output/options.hpp"
 
 namespace krinon::star2711b {
@@ -30,6 +31,7 @@ struct SingleSamOptions {
     std::optional<std::uint64_t> read_limit;
     std::vector<std::array<std::filesystem::path, 2>> more_inputs;
     JunctionOptions junctions{};
+    QuantOptions quant{};
 };
 
 struct SingleSamReport {

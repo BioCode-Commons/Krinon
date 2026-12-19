@@ -1,0 +1,124 @@
+#include "solo.hpp"
+
+#include <charconv>
+#include <cmath>
+#include <stdexcept>
+
+namespace krinon::star2711b {
+
+void parseSoloOption(SoloOptions& o,std::string_view flag,int argc,char** argv,int& i) {
+    const auto more=[&]() { return i<argc && !std::string_view(argv[i]).starts_with("--"); };
+    const auto fail=[&]() { return std::invalid_argument("invalid or unsupported "+std::string(flag)); };
+    const auto next=[&]() {
+        if (!more()) throw fail();
+        return std::string_view(argv[i++]);
+    };
+    auto number=[&]<class T>(T& x) {
+        const auto s=next();
+        auto [p,e]=std::from_chars(s.begin(),s.end(),x);
+        if (e!=std::errc{} || p!=s.end() || !std::isfinite(x)) throw fail();
+    };
+    if (flag=="--soloType") {
+        const auto type=next();
+        o.enabled=type=="CB_UMI_Simple" || type=="Droplet";
+        if (!o.enabled && type!="None") throw fail();
+    } else if (flag=="--soloCBwhitelist") o.whitelist=next();
+    else if (flag=="--soloCBstart") number(o.cb_start);
+    else if (flag=="--soloCBlen") number(o.cb_len);
+    else if (flag=="--soloUMIstart") number(o.umi_start);
+    else if (flag=="--soloUMIlen") number(o.umi_len);
+    else if (flag=="--soloBarcodeReadLength") number(o.read_length);
+    else if (flag=="--soloBarcodeMate") { if (next()!="0") throw fail(); }
+    else if (flag=="--soloCBtype") { if (next()!="Sequence") throw fail(); }
+    else if (flag=="--soloStrand") {
+        const auto s=next();
+        if (s=="Forward") o.strand=1;
+        else if (s=="Reverse") o.strand=2;
+        else if (s=="Unstranded") o.strand=0;
+        else throw fail();
+    } else if (flag=="--soloFeatures") {
+        o.gene=o.full=false;
+        do {
+            const auto f=next();
+            if (f=="Gene") o.gene=true;
+            else if (f=="GeneFull") o.full=true;
+            else throw fail();
+        } while (more());
+    } else if (flag=="--soloCBmatchWLtype") {
+        const auto m=next();
+        if (m=="Exact") o.match=BarcodeMatch::Exact;
+        else if (m=="1MM") o.match=BarcodeMatch::Single;
+        else if (m=="1MM_multi") o.match=BarcodeMatch::Multi;
+        else if (m=="1MM_multi_pseudocounts") o.match=BarcodeMatch::Pseudocount;
+        else if (m=="1MM_multi_Nbase_pseudocounts") o.match=BarcodeMatch::PseudocountN;
+        else throw fail();
+    } else if (flag=="--soloUMIdedup") {
+        const auto m=next();
+        if (m=="Exact") o.dedup=UmiDedup::Exact;
+        else if (m=="NoDedup") o.dedup=UmiDedup::None;
+        else if (m=="1MM_All") o.dedup=UmiDedup::All;
+        else if (m=="1MM_Directional") o.dedup=UmiDedup::Directional;
+        else if (m=="1MM_Directional_UMItools") o.dedup=UmiDedup::DirectionalTools;
+        else if (m=="1MM_CR") o.dedup=UmiDedup::CellRanger;
+        else throw fail();
+    } else if (flag=="--soloUMIfiltering") {
+        const auto m=next();
+        if (m=="-") o.filtering=UmiFilter::None;
+        else if (m=="MultiGeneUMI") o.filtering=UmiFilter::MultiGene;
+        else if (m=="MultiGeneUMI_All") o.filtering=UmiFilter::MultiGeneAll;
+        else if (m=="MultiGeneUMI_CR") o.filtering=UmiFilter::CellRanger;
+        else throw fail();
+    } else if (flag=="--soloCellFilter") {
+        o.cells={};
+        const auto mode=next();
+        if (mode=="None") o.cells.mode=CellFilter::None;
+        else if (mode=="TopCells") {
+            o.cells.mode=CellFilter::Top;
+            number(o.cells.cells);
+        } else if (mode=="CellRanger2.2") {
+            if (more()) {
+                number(o.cells.cells);
+                number(o.cells.percentile);
+                number(o.cells.ratio);
+            }
+            if (o.cells.ratio<1 || o.cells.percentile<0 || o.cells.percentile>1) throw fail();
+        } else throw fail();
+    } else if (flag=="--soloOutFileNames") {
+        unsigned n=0;
+        do {
+            if (n>=o.names.size()) throw fail();
+            o.names[n++]=next();
+        } while (more());
+    } else if (flag=="--soloOutFormatFeaturesGeneField3") o.field3=next();
+    else if (flag=="--soloMultiMappers") { if (next()!="Unique") throw fail(); }
+    else if (flag=="--soloCellReadStats") { if (next()!="None") throw fail(); }
+    else throw fail();
+}
+
+void prepareSolo(SoloOptions& o,std::vector<std::string>& files) {
+    if (!o.enabled) {
+        if (files.size()>2) throw std::invalid_argument("more than two RNA FASTQ files");
+        return;
+    }
+    if (files.size()<2 || o.whitelist.empty() || o.whitelist=="-")
+        throw std::invalid_argument("provide a barcode FASTQ and --soloCBwhitelist FILE or None");
+    if (!o.cb_start || !o.cb_len || o.cb_len>31 || !o.umi_start || !o.umi_len || o.umi_len>16)
+        throw std::invalid_argument("invalid barcode or UMI position or length");
+    if (o.filtering==UmiFilter::CellRanger && o.dedup!=UmiDedup::CellRanger)
+        throw std::invalid_argument("MultiGeneUMI_CR requires --soloUMIdedup 1MM_CR");
+    if (o.read_length==1) o.read_length=o.cb_len+o.umi_len;
+    const auto end=std::max(std::uint64_t(o.cb_start)+o.cb_len,std::uint64_t(o.umi_start)+o.umi_len)-1;
+    if ((o.read_length && end>o.read_length) || end>1000000)
+        throw std::invalid_argument("barcode or UMI outside barcode read");
+    std::string_view list=files.back();
+    for (;;) {
+        const auto pos=list.find(',');
+        if (!pos || list.empty()) throw std::invalid_argument("empty barcode file name");
+        o.files.emplace_back(list.substr(0,pos));
+        if (pos==list.npos) break;
+        list.remove_prefix(pos+1);
+    }
+    files.pop_back();
+}
+
+} // namespace krinon::star2711b

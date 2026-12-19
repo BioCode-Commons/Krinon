@@ -334,3 +334,8 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/twopass.py
         $<TARGET_FILE:krinon-refactored>)
 endif()
+if(BUILD_TESTING)
+    add_test(NAME quantification COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/quantification.py
+        $<TARGET_FILE:krinon-refactored>)
+endif()

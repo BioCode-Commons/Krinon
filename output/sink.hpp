@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../common/barcode.hpp"
+
 #include <optional>
 
 #include <chrono>
@@ -26,6 +28,7 @@ struct OutputBatch {
     std::vector<EncodedFragment> fragments;
     std::string data;
     std::vector<RecordLocation> locations;
+    BarcodeBatch barcodes;
 };
 class IOutputSink {
 public:

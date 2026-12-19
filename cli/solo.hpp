@@ -1,0 +1,12 @@
+#pragma once
+
+#include "../runtime/quant_config.hpp"
+
+#include <string_view>
+
+namespace krinon::star2711b {
+
+void parseSoloOption(SoloOptions&,std::string_view flag,int argc,char** argv,int& i);
+void prepareSolo(SoloOptions&,std::vector<std::string>& files);
+
+} // namespace krinon::star2711b

@@ -169,7 +169,7 @@ struct Group {
     explicit Group(InputGroup value) : input(std::move(value)) {}
     InputGroup input;
     std::atomic<unsigned> initialized{0};
-    std::array<std::unique_ptr<File>, 2> files;
+    std::array<std::unique_ptr<File>, 3> files;
     std::atomic<std::uint64_t> batch_base{unknown}, ordinal_base{unknown};
     std::atomic<std::uint64_t> end_batch{unknown};
 };
@@ -177,7 +177,9 @@ struct Group {
 class ParallelFastqSource final : public IReadSource {
 public:
     ParallelFastqSource(const InputSpec& spec, std::uint64_t target, std::uint64_t limit)
-        : layout_(spec.layout), mates_(spec.layout == Layout::PE ? 2 : 1),
+        : layout_(spec.layout), barcode_(!spec.groups.empty() && !spec.groups[0].barcode.empty()),
+          mates_((spec.layout == Layout::PE ? 2 : 1) + barcode_),
+          blocks_per_file_(mates_ == 3 ? 2 * window_blocks / 3 : window_blocks),
           batch_records_(std::clamp<std::uint64_t>(target / (mates_ * 384), 1, 4096)),
           limit_(spec.readMapNumber ? std::min(limit, *spec.readMapNumber) : limit) {
         static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
@@ -224,10 +226,10 @@ public:
                 const auto first_progress = group.files[0]->progress();
                 auto available = first_progress.first / 4;
                 bool complete = first_progress.second;
-                if (mates_ == 2) {
-                    const auto second_progress = group.files[1]->progress();
-                    available = std::min(available, second_progress.first / 4);
-                    complete &= second_progress.second;
+                for (unsigned i = 1; i < mates_; ++i) {
+                    const auto progress = group.files[i]->progress();
+                    available = std::min(available, progress.first / 4);
+                    complete &= progress.second;
                 }
                 available = std::min(available, remaining);
                 const auto start = (ticket - base) * batch_records_;
@@ -236,8 +238,9 @@ public:
                     for (unsigned mate = 0; mate < mates_; ++mate)
                         if (group.files[mate]->availableLines() % 4)
                             throw std::runtime_error("incomplete FASTQ record at EOF");
-                    if (mates_ == 2 && group.files[0]->availableLines() != group.files[1]->availableLines())
-                        throw std::runtime_error("paired FASTQ files have different record counts");
+                    for (unsigned i = 1; i < mates_; ++i)
+                        if (group.files[0]->availableLines() != group.files[i]->availableLines())
+                            throw std::runtime_error("paired FASTQ files have different record counts");
                     count = std::min(count, available - std::min(start, available));
                 }
                 if (count && start <= available && count <= available - start) {
@@ -245,14 +248,29 @@ public:
                     ReadBatch batch{BatchId{ticket}, {}};
                     batch.fragments.reserve(count);
                     LineCursor first(*group.files[0], start * 4);
-                    std::optional<LineCursor> second;
-                    if (mates_ == 2) second.emplace(*group.files[1], start * 4);
+                    std::optional<LineCursor> second, barcode;
+                    if (layout_ == Layout::PE) second.emplace(*group.files[1], start * 4);
+                    RawMate tag;
+                    if (barcode_) {
+                        barcode.emplace(*group.files[mates_-1], start * 4);
+                        batch.barcodes.first = ordinal + start;
+                        batch.barcodes.reads.reserve(count);
+                    }
                     for (std::uint64_t i = 0; i < count; ++i) {
                         RawFragment fragment{FragmentId{static_cast<std::uint32_t>(group_id), ordinal + start + i},
                                              layout_, FastxFormat::Fastq, {}, 'N'};
                         auto& a = fragment.mates[0].emplace();
                         readRecord(first, a);
                         if (second) readRecord(*second, fragment.mates[1].emplace());
+                        if (barcode) {
+                            for (const auto& m : fragment.mates) if (m) {
+                                const auto& q=*m->quality;
+                                batch.barcodes.rna_bases+=q.size();
+                                batch.barcodes.rna_q30+=std::count_if(q.begin(),q.end(),[](unsigned char x){return x>=63;});
+                            }
+                            readRecord(*barcode, tag);
+                            batch.barcodes.reads.push_back({std::move(tag.sequence), std::move(*tag.quality)});
+                        }
                         batch.fragments.push_back(std::move(fragment));
                     }
                     lease.release();
@@ -276,14 +294,19 @@ public:
                     signal();
                     continue;
                 }
-                unsigned preferred = mates_ == 2 && group.files[1]->availableLines() < group.files[0]->availableLines();
-                if (readBlock(group, preferred) || (mates_ == 2 && readBlock(group, 1 - preferred))) continue;
+                unsigned preferred = 0;
+                for (unsigned i = 1; i < mates_; ++i)
+                    if (group.files[i]->availableLines() < group.files[preferred]->availableLines()) preferred = i;
+                bool read = readBlock(group, preferred);
+                for (unsigned i = 0; !read && i < mates_; ++i)
+                    if (i != preferred) read = readBlock(group, i);
+                if (read) continue;
                 // Fail resource exhaustion instead of waiting forever on a
                 // batch whose lines cannot fit in the bounded input window.
                 if (readers_.load() == 0 && !copiesInFlight()) {
                     for (unsigned mate = 0; mate < mates_; ++mate) {
                         auto& file = *group.files[mate];
-                        if (buffered_[mate].load() == window_blocks &&
+                        if (buffered_[mate].load() == blocks_per_file_ &&
                             file.prefix.load() == file.next.load() &&
                             file.availableLines() / 4 < start + count)
                             throw std::runtime_error("FASTQ batch exceeds the parallel input buffer window");
@@ -342,7 +365,8 @@ private:
         if (state == 2) return true;
         if (state == 0 && group.initialized.compare_exchange_strong(state, 1, std::memory_order_acq_rel)) {
             for (unsigned mate = 0; mate < mates_; ++mate)
-                group.files[mate] = std::make_unique<File>(group.input.mate_paths[mate]);
+                group.files[mate] = std::make_unique<File>(barcode_ && mate+1 == mates_ ?
+                    group.input.barcode : group.input.mate_paths[mate]);
             group.initialized.store(2, std::memory_order_release);
             signal();
             return true;
@@ -356,8 +380,8 @@ private:
         while (readers < read_concurrency && !readers_.compare_exchange_weak(readers, readers + 1)) {}
         if (readers >= read_concurrency) return false;
         auto buffered = buffered_[mate].load();
-        while (buffered < window_blocks && !buffered_[mate].compare_exchange_weak(buffered, buffered + 1)) {}
-        if (buffered >= window_blocks) { readers_.fetch_sub(1); return false; }
+        while (buffered < blocks_per_file_ && !buffered_[mate].compare_exchange_weak(buffered, buffered + 1)) {}
+        if (buffered >= blocks_per_file_) { readers_.fetch_sub(1); return false; }
         auto id = file.next.load();
         while (id < file.count && !file.next.compare_exchange_weak(id, id + 1)) {}
         if (id == file.count) {
@@ -414,13 +438,14 @@ private:
     }
 
     Layout layout_;
-    unsigned mates_;
+    bool barcode_;
+    unsigned mates_, blocks_per_file_;
     std::uint64_t batch_records_, limit_;
     std::vector<std::unique_ptr<Group>> groups_;
     alignas(64) std::atomic<std::uint64_t> next_batch_{0};
     std::atomic<std::size_t> current_group_{0};
     std::array<std::atomic<std::uint64_t>, max_workers> leases_;
-    std::array<std::atomic<unsigned>, 2> buffered_{};
+    std::array<std::atomic<unsigned>, 3> buffered_{};
     std::array<BlockData, window_blocks * 2> pool_;
     std::atomic<std::uint64_t> free_slots_{UINT64_MAX};
     std::atomic<unsigned> readers_{0};

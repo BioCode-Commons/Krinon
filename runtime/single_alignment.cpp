@@ -13,6 +13,7 @@
 #include "../sam/star_single.hpp"
 #include "../pipeline/single_end/pipeline.hpp"
 #include "../output/sink.hpp"
+#include "quant_sink.hpp"
 #include "../splice_junction/star_junction.hpp"
 #include "../statistics/interface.hpp"
 #include "alignment_scheduler.hpp"
@@ -127,7 +128,7 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
         auto sam = defaultStarSamConfig();
         sam.unmapped_within = options.outSAMunmappedWithin;
         sam.outSAMorder = options.outSAMorder;
-        sam.enabled = output_options.enabled();
+        sam.enabled = output_options.enabled() || options.quant.enabled();
         auto projector = makeStarSingleSamProjector();
         const auto sj_config = defaultStarSjOutputConfig();
         const SinglePipelineConfig pipeline_config{selection, filter, sj_config,
@@ -152,11 +153,13 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
             const auto& input_backend = fastqSourceBackend();
             if (options.io_backend != "pread" && options.io_backend != "mmap" && options.io_backend != "buffered")
                 throw std::runtime_error("unknown FASTQ IO backend");
+            addBarcodeInputs(input_spec,options.quant.solo);
             auto source = checked(input_backend.open(input_spec));
             const auto mapping_started = std::chrono::system_clock::now();
             auto sink = checked(openAlignmentSink(
-            OutputFiles{options.output_sam, job_started, mapping_started, options.outFileNamePrefix},
-            output_options, *reference->view().metadata, options.threads));
+                OutputFiles{options.output_sam, job_started, mapping_started, options.outFileNamePrefix},
+                output_options, *reference->view().metadata, options.threads));
+            addQuantification(sink, options, *reference->view().metadata);
             const auto coarse_started=Clock::now();
             // Release the index with the last worker, before the coordinate sorter starts.
             mapper.reset(); finder.reset(); index.reset();
@@ -184,11 +187,13 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
         if (options.io_backend != "pread" && options.io_backend != "mmap" && options.io_backend != "buffered")
             throw std::runtime_error("unknown FASTQ IO backend");
         const auto& input_backend = fastqSourceBackend();
+        addBarcodeInputs(input_spec,options.quant.solo);
         auto source = checked(input_backend.open(input_spec));
         const auto mapping_started = std::chrono::system_clock::now();
         auto sink = checked(openAlignmentSink(
             OutputFiles{options.output_sam, job_started, mapping_started, options.outFileNamePrefix},
             output_options, *reference->view().metadata, options.threads));
+        addQuantification(sink, options, *reference->view().metadata);
         const auto mapping_wall_started = Clock::now();
         checked(sink->begin(sam_header));
         const bool concurrent_output = sink->concurrentWrites();
@@ -249,6 +254,7 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
                                 break;
                             const auto previous_records = timing.records;
                             OutputBatch output{task->id, {}};
+                            output.barcodes = std::move(task->barcodes);
                             std::vector<FragmentJunctions> batch_junctions;
                             std::vector<StatsDelta> batch_statistics;
                             output.fragments.reserve(task->fragments.size());

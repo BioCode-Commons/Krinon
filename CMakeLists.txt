@@ -103,7 +103,12 @@ add_library(krinon_paired_pipeline STATIC pipeline/paired_end/pipeline.cpp
 target_link_libraries(krinon_paired_pipeline PUBLIC krinon_paired_mapping krinon_single_mapping
     krinon_selection krinon_sam krinon_sj krinon_stats)
 
-add_library(krinon_parallel STATIC runtime/alignment_scheduler.cpp)
+add_library(krinon_quantification STATIC quantification/gene_counts.cpp quantification/transcript_index.cpp)
+target_link_libraries(krinon_quantification PUBLIC krinon_sam krinon_stats)
+add_library(krinon_parallel STATIC runtime/alignment_scheduler.cpp runtime/quant_sink.cpp)
+add_library(krinon_solo STATIC solo/barcode.cpp solo/umi.cpp solo/matrix.cpp solo/processor.cpp)
+target_link_libraries(krinon_solo PUBLIC krinon_quantification Threads::Threads)
+target_link_libraries(krinon_parallel PUBLIC krinon_quantification krinon_solo)
 target_link_libraries(krinon_parallel PUBLIC krinon_input krinon_output
     krinon_sj krinon_stats Threads::Threads)
 add_library(krinon_defaults STATIC runtime/defaults.cpp)
@@ -121,7 +126,7 @@ add_library(krinon_runtime STATIC runtime/planner.cpp)
 target_link_libraries(krinon_runtime PUBLIC krinon_se krinon_pe krinon_reference_service)
 
 add_executable(krinon-refactored cli/main.cpp cli/genome_generate.cpp
-    cli/align_single.cpp cli/align_paired.cpp cli/align_reads.cpp)
+    cli/align_single.cpp cli/align_paired.cpp cli/align_reads.cpp cli/solo.cpp)
 target_link_libraries(krinon-refactored PRIVATE krinon_runtime krinon_sa_index)
 
 include(tools/CMakeLists.txt)

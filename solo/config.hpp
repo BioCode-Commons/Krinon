@@ -1,0 +1,36 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace krinon::star2711b {
+
+enum class BarcodeMatch { Exact, Single, Multi, Pseudocount, PseudocountN };
+enum class UmiDedup { Exact, None, All, Directional, DirectionalTools, CellRanger };
+enum class UmiFilter { None, MultiGene, MultiGeneAll, CellRanger };
+
+struct CellFilter {
+    enum Mode { None, Top, Knee } mode = Knee;
+    unsigned cells = 3000;
+    double percentile = 0.99, ratio = 10;
+};
+
+struct SoloOptions {
+    bool enabled = false;
+    std::vector<std::filesystem::path> files;
+    std::filesystem::path whitelist;
+    unsigned cb_start=1, cb_len=16, umi_start=17, umi_len=10, read_length=1;
+    unsigned strand=1; // unstranded, forward, reverse
+    bool gene=true, full=false;
+    BarcodeMatch match=BarcodeMatch::Multi;
+    UmiDedup dedup=UmiDedup::All;
+    UmiFilter filtering=UmiFilter::None;
+    CellFilter cells;
+    std::array<std::string,4> names{"Solo.out/","features.tsv","barcodes.tsv","matrix.mtx"};
+    std::string field3="Gene Expression";
+};
+
+} // namespace krinon::star2711b

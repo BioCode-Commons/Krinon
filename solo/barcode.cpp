@@ -1,0 +1,135 @@
+#include "barcode.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <fstream>
+#include <stdexcept>
+
+namespace krinon::star2711b::solo {
+namespace {
+// Return the unknown base's position, -1 for none, -2 for two or more.
+int pack(std::string_view bases,std::uint64_t& value) {
+    int unknown=-1;
+    value=0;
+    for (unsigned i=0;i<bases.size();++i) {
+        value<<=2;
+        switch (bases[i]) {
+        case 'A': case 'a': break;
+        case 'C': case 'c': value|=1; break;
+        case 'G': case 'g': value|=2; break;
+        case 'T': case 't': value|=3; break;
+        default:
+            if (unknown>=0) return -2;
+            unknown=int(i);
+        }
+    }
+    return unknown;
+}
+} // namespace
+
+Barcodes::Barcodes(const SoloOptions& opt) : opt_(opt),
+    pseudo_(opt.match==BarcodeMatch::Pseudocount || opt.match==BarcodeMatch::PseudocountN) {
+    if (opt.whitelist=="None") return;
+    std::ifstream in(opt.whitelist);
+    if (!in) throw std::runtime_error("cannot open barcode whitelist "+opt.whitelist.string());
+    std::string s;
+    while (in>>s) {
+        std::uint64_t value;
+        if (s.size()!=opt.cb_len || pack(s,value)!=-1)
+            throw std::runtime_error("invalid barcode in whitelist: "+s);
+        list_.push_back(value);
+    }
+    std::sort(list_.begin(),list_.end());
+    list_.erase(std::unique(list_.begin(),list_.end()),list_.end());
+    if (in.bad() || list_.empty() || list_.size()>=UINT32_MAX)
+        throw std::runtime_error("invalid barcode whitelist");
+    lookup_.reserve(list_.size());
+    for (unsigned i=0;i<list_.size();++i) lookup_.emplace(list_[i],i);
+    counts_.assign(list_.size(),pseudo_ ? 1 : 0);
+}
+
+std::string Barcodes::label(std::uint64_t cell) const {
+    auto code=known() ? list_.at(cell) : cell;
+    std::string label(opt_.cb_len,'A');
+    for (auto i=opt_.cb_len;i--;) {
+        label[i]="ACGT"[code&3];
+        code>>=2;
+    }
+    return label;
+}
+
+Match Barcodes::match(std::string_view cb,std::string_view quality,bool final) const {
+    std::uint64_t code;
+    const int unknown=pack(cb,code);
+    if (unknown==-2 || (!known() && unknown>=0)) return {.status=Ncb};
+    if (!known()) return {code,0,Exact};
+    if (unknown==-1) {
+        auto it=lookup_.find(code);
+        if (it!=lookup_.end()) return {it->second,0,Exact};
+    }
+    if (opt_.match==BarcodeMatch::Exact) return {.status=NoMatch};
+    unsigned n=0,index=0;
+    float best=0,sum=0;
+    for (unsigned i=0;i<cb.size();++i) {
+        const auto pos=cb.size()-1-i;
+        if (unknown>=0 && unsigned(unknown)!=pos) continue;
+        for (std::uint64_t d=unknown<0 ? 1 : 0;d<4;++d) {
+            const auto it=lookup_.find(code^(d<<(2*i)));
+            if (it==lookup_.end()) continue;
+            if (++n>1 && (opt_.match==BarcodeMatch::Single ||
+                (unknown>=0 && opt_.match!=BarcodeMatch::PseudocountN))) return {.status=TooManyMatches};
+            if (!final) {
+                if (n>1) return {.status=Multiple};
+                index=it->second;
+            } else {
+                const int q=std::min(33,int(quality[pos])-33);
+                const float p=counts_[it->second]*std::pow(10.0,-q/10.0);
+                sum+=p;
+                if (p>best) { index=it->second; best=p; }
+            }
+        }
+    }
+    if (!n) return {.status=NoMatch};
+    if (final && (sum==0 || best<0.975*sum)) return {.status=TooManyMatches};
+    return {index,0,n>1 ? Multiple : Single};
+}
+
+Match Barcodes::extract(const BarcodeRead& read) {
+    if (opt_.read_length && read.sequence.size()!=opt_.read_length)
+        throw std::runtime_error("barcode FASTQ length differs from --soloBarcodeReadLength");
+    const auto end=std::max(opt_.cb_start+opt_.cb_len,opt_.umi_start+opt_.umi_len)-1;
+    if (read.sequence.size()<end) {
+        auto padded=read;
+        padded.sequence.resize(end,'N');
+        padded.quality.resize(end,'H');
+        return extract(padded);
+    }
+    const std::string_view bases=read.sequence, quality=read.quality;
+    const auto cb=bases.substr(opt_.cb_start-1,opt_.cb_len), umi=bases.substr(opt_.umi_start-1,opt_.umi_len);
+    const auto cq=quality.substr(opt_.cb_start-1,opt_.cb_len), uq=quality.substr(opt_.umi_start-1,opt_.umi_len);
+    const auto high=[](unsigned char q){return q>=63;};
+    Match m;
+    std::uint64_t packed;
+    if (pack(umi,packed)!=-1) m.status=Numi;
+    else if (((packed^(packed>>2)) & ((std::uint64_t{1}<<(2*(opt_.umi_len-1)))-1))==0) m.status=Homopolymer;
+    else {
+        m=match(cb,cq,false);
+        m.umi=packed;
+        if (known() && m.status==Exact)
+            std::atomic_ref(counts_[m.cell]).fetch_add(1,std::memory_order_relaxed);
+    }
+    m.q30=std::count_if(cq.begin(),cq.end(),high)+std::count_if(uq.begin(),uq.end(),high);
+    return m;
+}
+
+bool Barcodes::accept(std::uint64_t cell) const {
+    return !known() || counts_[cell]!=0;
+}
+
+std::uint64_t Barcodes::resolve(std::string_view cb,std::string_view quality) const {
+    const auto result=match(cb,quality,true);
+    return result.status==Multiple ? result.cell : UINT64_MAX;
+}
+
+} // namespace krinon::star2711b::solo

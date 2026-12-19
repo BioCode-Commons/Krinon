@@ -10,6 +10,7 @@
 #include "../sam/star_paired.hpp"
 #include "../pipeline/paired_end/pipeline.hpp"
 #include "../output/sink.hpp"
+#include "quant_sink.hpp"
 #include "../splice_junction/star_junction.hpp"
 #include "../statistics/interface.hpp"
 #include "alignment_scheduler.hpp"
@@ -118,7 +119,7 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& request_options) {
         auto sam = defaultStarSamConfig();
         sam.unmapped_within = options.outSAMunmappedWithin;
         sam.outSAMorder = options.outSAMorder;
-        sam.enabled = output_options.enabled();
+        sam.enabled = output_options.enabled() || options.quant.enabled();
         PairedSamConfig paired_sam{sam, false};
         auto projector = makeStarPairedSamProjector();
         const auto sj_config = defaultStarSjOutputConfig();
@@ -143,11 +144,13 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& request_options) {
         const auto& input_backend = fastqSourceBackend();
         if (options.io_backend != "pread" && options.io_backend != "mmap" && options.io_backend != "buffered")
             throw std::runtime_error("unknown FASTQ IO backend");
+        addBarcodeInputs(input_spec,options.quant.solo);
         auto source = checked(input_backend.open(input_spec));
         const auto mapping_started = std::chrono::system_clock::now();
         auto sink = checked(openAlignmentSink(
             OutputFiles{options.output_sam, job_started, mapping_started, options.outFileNamePrefix},
             output_options, *reference->view().metadata, options.threads));
+        addQuantification(sink, options, *reference->view().metadata);
         const auto coarse_started=std::chrono::steady_clock::now();
         // Release the index with the last worker, before the coordinate sorter starts.
         mapper.reset(); finder.reset(); index.reset(); merged_mapper.reset();
