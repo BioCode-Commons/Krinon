@@ -99,6 +99,67 @@ void checkSharedSplices(const TransitionEngine& engine) {
     check({{310,330,1}, {390,410,0}}, true, 0);
 }
 
+void checkDenseBounds(const GenomeReferenceData& reference, Settings settings) {
+    settings.score.scoreGenomicLengthLog2scale = 0;
+    settings.score.sjdbScore = 2;
+    settings.common.outFilterMultimapScoreRange = 1;
+    GraphWorkspace direct("test", settings, "paired-test");
+    GraphWorkspace::Successors links;
+    PairedPathBounds bounds;
+    auto read = preparePairedFastq("@dense/1", std::string(150, 'A'), std::string(150, 'I'),
+        "@dense/2", std::string(109, 'T'), std::string(109, 'I'), 0).mapping.view();
+    AlignmentWindow w{};
+    // The anchor cannot extend to its left at genome coordinate zero.
+    // All subsequent roots could, but none follows it or is a legal start.
+    w.seeds.assign(8, WindowSeed{{140}, {300}, 10, 1, false, MateId::First, {}});
+    w.seeds.front().genome_start.value = 0;
+    w.seeds.front().anchor = true;
+    w.last_anchor = 0;
+    links.buildPaired(w, false);
+    TransitionEngine engine(reference, read, w, settings, direct.histories, direct.extensions, direct.transitions);
+    bounds.build(engine, links.mask);
+    for (Score best : {12, 11, 1}) {
+        if (!direct.solveDirect<true, true>(engine, &links, &bounds, best) ||
+            direct.results.size() != unsigned(best <= 11) ||
+            (direct.results.size() && direct.results[0].score != 10))
+            throw std::runtime_error("paired root pruning lost an anchor cutoff or threshold tie");
+    }
+    const std::vector<SjdbEntry> starts{
+        {{0}, {{800}, {860}}, {{800}, {860}}, Strand::Plus, Motif::GT_AG, 0, 0, {784}, {860}}};
+    const auto possible = std::make_shared<JunctionFilter>(starts);
+    const auto empty = std::make_shared<JunctionFilter>(std::span<const SjdbEntry>{});
+    w.last_anchor.reset();
+    for (const auto orientation : {Orientation::Forward, Orientation::Reverse})
+    for (const bool revert : {false, true}) {
+        read.revert_strand = revert;
+        w.orientation = orientation;
+        const unsigned m = (orientation == Orientation::Reverse) != revert;
+        const auto first = static_cast<MateId>(m), second = static_cast<MateId>(m ^ 1);
+        const auto split = read.mates[m].clipped_length + 1;
+        w.seeds.assign(8, WindowSeed{{split + 90}, {860}, 10, 1, true, second, {}});
+        w.seeds[0] = {{0}, {400}, split - 1, 1, true, first, {}};
+        w.seeds[1] = {{split + 10}, {720}, 80, 1, true, second, {}};
+        links.buildPaired(w, false);
+        const auto gain = [&] {
+            TransitionEngine trial(reference, read, w, settings, direct.histories, direct.extensions, direct.transitions);
+            bounds.build(trial, links.mask);
+            const auto& a = bounds.points[0];
+            const auto& b = bounds.points[1];
+            if (bounds.gain(a, b) != a.right + b.left + b.length)
+                throw std::runtime_error("paired root bound altered a mate change");
+            return bounds.gain(b, bounds.points[2]);
+        };
+        settings.junction_filter = possible;
+        if (gain() != 12) throw std::runtime_error("reachable annotation lost its bonus");
+        settings.junction_filter = empty;
+#if !defined(KRINON_KEEP_PAIRED_EDGE_BONUS) && !defined(KRINON_KEEP_LOOSE_PAIRED_BOUNDS)
+        if (gain() != 10) throw std::runtime_error("unreachable annotation earned a bonus");
+#endif
+        w.seeds[1].sjdb = JunctionId{0};
+        if (gain() != 12) throw std::runtime_error("synthetic donor lost its bonus");
+    }
+}
+
 int main() {
     try {
         checkSharedEdges();
@@ -124,6 +185,7 @@ int main() {
         c.outFilterIntronStrands = "None"; c.outSAMstrandField = "None";
         c.outFilterMismatchNoverLmax = .3; c.outFilterMultimapScoreRange = 1;
         settings.score = {0, -8, -4, -8, -2, -2, -2, -2, 1, 2, -.25};
+        checkDenseBounds(*reference, settings);
         GraphWorkspace scratch("test", settings, "test", true);
         scratch.preallocate({});
         auto prepared = prepareSingleFastq("@se", std::string(100, 'A'), std::string(100, 'I'), 0);

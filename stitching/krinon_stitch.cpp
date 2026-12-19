@@ -636,7 +636,18 @@ public:
             // no root can reach a paired result.
             if (selected_only && seeds[i].mate == seeds.back().mate &&
                 best > single_limit[static_cast<unsigned>(seeds[i].mate)]) break;
-            if (!visit(visit, initialPath(engine.window, i), {})) return false;
+            bool skip = false;
+#ifndef KRINON_KEEP_ALL_PAIRED_ROOTS
+            if constexpr (bounded && PairedPathBounds::tight) {
+                if (selected_only && bounds) {
+                    const auto required = std::int64_t(best) - bounds->range;
+                    skip = required > 0 && bounds->points[i].arrival < required;
+                }
+            }
+#endif
+            // The last anchor ends the root loop even when its entire
+            // subtree is below the cutoff.
+            if (!skip && !visit(visit, initialPath(engine.window, i), {})) return false;
             if (anchor == i) break;
         }
         results.complete();
@@ -1136,9 +1147,9 @@ AlignmentCandidate deliver(const FinalPath<capacity>& path, CandidateId id,
     return result;
 }
 
-// Two complete mates can share one continuous exon [begin,end). Its span
-// counts overlapping reference bases once, while both reads earn every match.
-bool emitSharedExon(const TransitionEngine& engine, Score positive_sj_bonus, const auto& emit) {
+// Two complete mates have a fixed reference span [begin,end), including any
+// gap between the mates. Only the two read lengths contribute matches.
+bool emitCompletePair(const TransitionEngine& engine, Score positive_sj_bonus, const auto& emit) {
     const auto& window = engine.window;
     const auto& a = window.seeds[0];
     const auto& b = window.seeds[1];
@@ -1157,8 +1168,14 @@ bool emitSharedExon(const TransitionEngine& engine, Score positive_sj_bonus, con
 
     const auto begin = a.genome_start.value, right = b.genome_start.value;
     const auto left_end = begin + a.length, end = right + b.length;
-    if (begin > right || right > left_end || left_end > end ||
+    if (begin > right || left_end > end ||
         settings.mate_gap > absent - end || settings.protrusion > absent - end) return false;
+#ifdef KRINON_KEEP_OVERLAPPING_EXONS_ONLY
+    if (right > left_end) return false;
+#else
+    // Match crossMate: zero is unlimited, and the upper bound is inclusive.
+    if (settings.mate_gap && right > left_end + settings.mate_gap) return false;
+#endif
     const auto span = end - begin;
     const auto matched = a.length + b.length;
     const auto score = scoreWithSpan(static_cast<Score>(matched), span,
@@ -1303,7 +1320,10 @@ Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceV
                 }
             } else if (!single_bound) mate_limits = &scratch.mate_scores;
 #endif
-            const auto bound = windowScoreBound(reference, read, window, reward, required, mate_limits);
+            const auto bound = single_bound
+                ? windowScoreBound(reference, read, window, reward, required, mate_limits)
+                : pairedWindowScoreBound(reference, read, window, reward, required, mate_limits,
+                                         scratch.settings.junction_filter.get());
             const bool skip = bound.maximum < required && (single_bound || selected_only ||
                 (bound.mates[0] <= scratch.mate_scores[0] && bound.mates[1] <= scratch.mate_scores[1]));
             if (single_bound) scratch.recordSingleWindowBound(skip);
@@ -1332,8 +1352,8 @@ Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceV
             emit(path);
 #if !defined(KRINON_KEEP_SEPARATE_MATE_EXONS) && !defined(KRINON_KEEP_UNSELECTED_PATHS)
         } else if (GraphWorkspace::direct_paired && selected_only && prune_windows &&
-                   window.seeds.size() == 2 && emitSharedExon(engine, scratch.positive_sj_bonus, emit)) {
-            // The shared exon supplied the only eligible result.
+                   window.seeds.size() == 2 && emitCompletePair(engine, scratch.positive_sj_bonus, emit)) {
+            // The complete mates supplied the only eligible result.
 #endif
         } else {
             if (exhaustive) scratch.solveExhaustive(engine);

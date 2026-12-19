@@ -128,6 +128,7 @@ std::uint64_t checkSharedExons(const std::string& text, const GenomeReferenceDat
         {48,48,0}, {39,60,0}, {59,43,16},             // same start or end
         {31,45,18}, {31,45,19}, {31,45,31},           // spans 63, 64 and touching
         {60,3,57}, {60,4,56}, {60,5,55},              // below, at and above the single limit
+        {39,16,47}, {39,16,48}, {31,24,999}, {31,24,1000}, // gaps with spans 63, 64, 1023, 1024
         {31,45,32}, {51,40,10}, {51,40,10,1},         // disjoint and contained
         {31,45,-1}, {31,45,-1,1}, {31,45,-45,45}      // protrusion and reversed order
     };
@@ -167,14 +168,27 @@ std::uint64_t checkSharedExons(const std::string& text, const GenomeReferenceDat
                 if (!actual.best) throw std::runtime_error("missing shared exon");
                 const auto& c = actual.candidates[actual.best->value];
                 const auto span = unsigned(offset) + right;
-                if (c.genome_length != span || c.metrics.score != Score(left + right) - (span < 64 ? 1 : 2) ||
+                const int penalty = span < 64 ? 1 : span < 1024 ? 2 : 3;
+                if (c.genome_length != span || c.metrics.score != Score(left + right) - penalty ||
                     c.metrics.matches != left + right || c.metrics.unique_seeds != 1 || c.metrics.anchor_seeds != 1 ||
                     c.blocks.size() != 2 || c.boundaries.size() != 1 || c.boundaries[0].kind != BoundaryKind::MateGap)
                     throw std::runtime_error("shared exon lost mate projection, span penalty or seed credits");
             }
             ++cases;
         };
-        check(window, config, score, offset >= 0 && unsigned(offset) <= left && unsigned(offset) + right >= left);
+        check(window, config, score, offset >= 0 && unsigned(offset) + right >= left);
+        if (offset > int(left)) {
+            const auto gap = unsigned(offset) - left;
+            auto bounded = config;
+            bounded.alignMatesGapMax = gap + 1;
+            check(window, bounded, score, true);
+            bounded.alignMatesGapMax = gap;
+            check(window, bounded, score, true);
+            if (gap > 1) {
+                bounded.alignMatesGapMax = gap - 1;
+                check(window, bounded, score); // The exhaustive search must reject the pair.
+            }
+        }
         if (offset != 19) continue;
         auto fallback = config;
         fallback.selected_alignments_only = false;
@@ -441,6 +455,63 @@ int main() {
             window.id = WindowId{id}; window.alive = true; window.seeds = std::move(seeds);
             return window;
         };
+        // The combined read exceeds 256 bases, but either mate fits the
+        // two-group junction test. Only the second mate has a predecessor.
+        {
+            using namespace krinon_stitch;
+            auto prepared = preparePairedFastq("@bonus/1", std::string(150, 'A'), std::string(150, 'I'),
+                "@bonus/2", std::string(109, 'T'), std::string(109, 'I'), 0);
+            auto read = prepared.mapping.view();
+            const JunctionFilter empty({});
+            const std::vector<SjdbEntry> starts{
+                {{0}, {{800}, {860}}, {{800}, {860}}, Strand::Plus, Motif::GT_AG, 0, 0, {784}, {860}}};
+            const JunctionFilter possible(starts);
+            for (const auto orientation : {Orientation::Forward, Orientation::Reverse})
+            for (const bool revert : {false, true}) {
+                read.revert_strand = revert;
+                const unsigned a = (orientation == Orientation::Reverse) != revert, b = a ^ 1;
+                const auto l = read.mates[a].clipped_length, r = read.mates[b].clipped_length;
+                const auto offset = l + 1;
+                auto w = make_window(0, {seed(0, 720, l, a), seed(offset, 720, r, b)});
+                w.orientation = orientation;
+                for (unsigned n : {2u, 3u, 19u, 20u, 21u, 24u}) {
+                    w.seeds.resize(n, seed(offset, 720, r, b));
+                    const auto bound = windowScoreBound(*reference, read, w, 2);
+                    auto expected = 259 + 2 * (std::min(n, 20u) - 2);
+#ifdef KRINON_KEEP_MATE_GAP_BONUS
+                    expected += 2;
+#endif
+                    if (bound.maximum != expected || bound.mates[a] != std::int64_t(l) ||
+                        bound.mates[b] != std::int64_t(r + 2 * std::min(n - 2, 19u)))
+                        throw std::runtime_error("paired reward cap altered a single-mate limit");
+                    ++cases;
+                }
+                w.seeds.resize(3);
+                w.seeds[1] = seed(offset, 720, 80, b);
+                w.seeds[2] = seed(offset + 80, 860, r - 80, b);
+                const auto reaches = [&](const JunctionFilter* filter, std::int64_t threshold) {
+                    return pairedWindowScoreBound(*reference, read, w, 2, threshold, nullptr, filter).maximum
+                        >= threshold;
+                };
+                if (!reaches(&possible, 261) || !reaches(nullptr, 261) || !reaches(&empty, 259))
+                    throw std::runtime_error("mate-relative start, missing filter or threshold equality lost");
+#ifndef KRINON_KEEP_PAIRED_START_BONUS
+                if (reaches(&empty, 260))
+                    throw std::runtime_error("an impossible splice still earned a reward");
+#endif
+                w.seeds[1].sjdb = JunctionId{0};
+                if (!reaches(&empty, 260))
+                    throw std::runtime_error("synthetic splice lost the annotation reward");
+                w.seeds[1].sjdb = {};
+                w.seeds.erase(w.seeds.begin());
+                std::array<Score,2> limits{};
+                limits[b] = static_cast<Score>(r - 1);
+                if (pairedWindowScoreBound(*reference, read, w, 2, r + 2, &limits, &empty).maximum < std::int64_t(r))
+                    throw std::runtime_error("one-mate window could still improve its mate score");
+                ++cases;
+            }
+        }
+
         // 6, 7 and 8 collinear pieces have 63, 127 and 255 possible chains.
         // Compare both sides of the direct enumeration limit with an oracle.
         for (const unsigned pieces : {6u, 7u, 8u}) {
@@ -766,6 +837,14 @@ int main() {
                     throw std::runtime_error("paired tie differs from STAR\n" + snapshot(star) + "\n" + snapshot(actual));
                 if (legacy.candidates.size() != 1 || legacy.candidates[0].single_mate)
                     throw std::runtime_error("default paired config lost the longest-coverage tie rule");
+                if (copies == 1) {
+                    auto selected = compatible;
+                    selected.selected_alignments_only = true;
+                    auto work = checked(krinon_pair->createWorkspace(selected, scoring, view, limits, {}));
+                    checked(krinon_pair->stitchPair(input.mapping, batch, view, selected, scoring, *work, actual));
+                    compareSelection(input.mapping.view(), oracle, actual, common.outFilterMultimapScoreRange);
+                    ++cases;
+                }
                 ++cases;
             }
         }

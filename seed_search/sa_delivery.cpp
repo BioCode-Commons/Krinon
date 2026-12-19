@@ -102,6 +102,23 @@ public:
         }
         return std::monostate{};
     }
+    bool uniquePairBlocks(OccurrenceHandle first, OccurrenceHandle second,
+        std::array<SeedHitBlock, 2>& blocks, Orientation& orientation) const override {
+        const auto a = first.set.value, b = second.set.value;
+        const auto& left = native.pieces[a];
+        const auto& right = native.pieces[b];
+        if (left.sa_begin != left.sa_end || right.sa_begin != right.sa_end) return false;
+        index_->suffixArray().prefetchRank(right.sa_begin);
+        ProjectedHit hit;
+        project(a, left.sa_begin, hit);
+        if (hit.block_count != 1 || hit.blocks[0].junction) return false;
+        blocks[0] = hit.blocks[0];
+        orientation = hit.orientation;
+        project(b, right.sa_begin, hit);
+        if (hit.block_count != 1 || hit.blocks[0].junction || hit.orientation != orientation) return false;
+        blocks[1] = hit.blocks[0];
+        return true;
+    }
     Status visitBlocks(OccurrenceHandle handle,
         const std::function<bool(const SeedHitBlock&, Orientation)>& callback) const override {
         if (index_->suffixArray().bitWidth() == 33)
@@ -371,6 +388,34 @@ private:
     WorkspaceIdentity identity_;
 };
 
+// Merged reads are mapped as single reads, then projected back to both mates.
+// Use full search (no single-window pruning) and keep STAR visitation order.
+class MergedSeedSearch final : public ISuffixSeedSearch {
+public:
+    MergedSeedSearch(std::shared_ptr<const KrinonSeedSearch> byte,
+                     std::shared_ptr<const ISuffixSeedSearch> star)
+        : byte_(std::move(byte)), star_(std::move(star)) {}
+
+    Status search(const MappingRead& read, SuffixSeedSearchResult& out) const override {
+        const auto length = read.budget.legacy_Lread;
+        const auto& bases = read.encoded[0];
+        if (read.mates.size() == 1 && length && length <= 255 && bases.size() == length &&
+            std::all_of(bases.begin(), bases.end(), [](BaseCode b) { return unsigned(b) < 4; })) {
+            const auto status = byte_->searchOrdered(read, out);
+            // Over-limit intervals can be truncated. Their lower bounds do
+            // not affect a smaller retained minimum, but cannot be reported
+            // as an exact minimum when every repeat exceeds the cap.
+            const bool accepted = !std::holds_alternative<Failure>(status) &&
+                out.counters.min_multimaps <= byte_->config().seedMultimapNmax;
+            if (accepted) return std::monostate{};
+        }
+        return star_->search(read, out);
+    }
+private:
+    std::shared_ptr<const KrinonSeedSearch> byte_;
+    std::shared_ptr<const ISuffixSeedSearch> star_;
+};
+
 class SuffixSeedFinder final : public ISeedFinder {
 public:
     SuffixSeedFinder(std::shared_ptr<const SuffixArrayIndex> index,
@@ -396,6 +441,21 @@ public:
             (*bins)[bin] = chromosome;
         }
         chromosome_bins_ = std::move(bins);
+    }
+    static std::shared_ptr<const ISeedFinder> merged(
+        const std::shared_ptr<const ISeedFinder>& byte,
+        const std::shared_ptr<const ISeedFinder>& star) {
+        const auto* b = dynamic_cast<const SuffixSeedFinder*>(byte.get());
+        const auto* s = dynamic_cast<const SuffixSeedFinder*>(star.get());
+        const auto* kernel = b ? dynamic_cast<const KrinonSeedSearch*>(b->search_.get()) : nullptr;
+        if (!kernel || !s || b->index_ != s->index_ ||
+            b->reference_ != s->reference_) return star;
+        // Share both loaded kernels and retain their owning finders.
+        auto search = std::make_unique<MergedSeedSearch>(
+            std::shared_ptr<const KrinonSeedSearch>(byte, kernel),
+            std::shared_ptr<const ISuffixSeedSearch>(star, s->search_.get()));
+        return std::make_shared<SuffixSeedFinder>(s->index_, s->reference_, s->plan_,
+            std::move(search), "krinon-merged-seed-v1");
     }
     const GenomeReferenceData* nativeReference() const noexcept { return reference_.get(); }
     const SeedConfig* nativeConfig() const noexcept {
@@ -478,6 +538,12 @@ private:
 };
 
 } // namespace
+
+std::shared_ptr<const ISeedFinder> makeMergedSeedFinder(
+    const std::shared_ptr<const ISeedFinder>& byte,
+    const std::shared_ptr<const ISeedFinder>& star) {
+    return SuffixSeedFinder::merged(byte, star);
+}
 
 const GenomeReferenceData* nativeByteReference(const ISeedFinder& finder) noexcept {
     const auto* actual = dynamic_cast<const SuffixSeedFinder*>(&finder);

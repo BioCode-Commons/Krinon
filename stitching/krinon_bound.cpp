@@ -46,8 +46,21 @@ std::int64_t extensionPeakBelow(std::span<const BaseCode> read, std::span<const 
     return best;
 }
 
-} // namespace
+// An annotated join looks up a donor on the predecessor's diagonal within
+// this mate. Synthetic links can bypass the lookup. Keep their bonus, and
+// also keep it when the seed cannot be placed reliably on this mate.
+bool possibleSeedStart(const JunctionFilter& filter, const MappingRead& read,
+    const WindowSeed& seed, std::uint64_t begin, std::uint64_t end, bool has_successor) {
+    const auto r = seed.read_start.value, g = seed.genome_start.value;
+    if (seed.sjdb || !seed.length || r < begin || r >= end || seed.length > end - r ||
+        end > read.budget.legacy_Lread || end - begin != read.mates[static_cast<unsigned>(seed.mate)].clipped_length)
+        return true;
+    // The last donor coordinate is g + (end - r). possibleStart handles
+    // underflow at the other end and reads longer than its two-group limit.
+    return has_successor && (g > absent - (end - r) || filter.possibleStart(r - begin, g, end - begin));
+}
 
+} // namespace
 
 void PairedPathBounds::build(const TransitionEngine& engine, const std::uint64_t* successors) {
     const auto& seeds = engine.window.seeds;
@@ -79,6 +92,12 @@ void PairedPathBounds::build(const TransitionEngine& engine, const std::uint64_t
         point.single = point.any = point.right;
         auto bits = successors[i];
         if constexpr (tight) bits &= mate_mask[point.mate];
+#ifndef KRINON_KEEP_PAIRED_EDGE_BONUS
+        point.bonus = reward;
+        const auto& filter = engine.settings.junction_filter;
+        if (tight && bits && reward && filter && !possibleSeedStart(*filter, read, seed, begin, end, true))
+            point.bonus = 0;
+#endif
         for (; bits; bits &= bits - 1) {
             const auto& next = points[std::countr_zero(bits)];
             const auto delta = gain(point, next);
@@ -170,9 +189,23 @@ bool scoreBoundApplicable(const ScoreConfig& score) {
         score.scoreInsOpen <= 0 && score.scoreInsBase <= 0 && score.scoreGenomicLengthLog2scale <= 0;
 }
 
-WindowScoreBound windowScoreBound(const GenomeReferenceData& reference, const MappingRead& read,
+static bool possiblePairedStart(const JunctionFilter& filter, const MappingRead& read,
+    const AlignmentWindow& window, const std::array<std::uint64_t, 2>& begin,
+    const std::array<std::uint64_t, 2>& end) {
+    unsigned later = 0;
+    for (auto it = window.seeds.rbegin(); it != window.seeds.rend(); ++it) {
+        const auto m = static_cast<unsigned>(it->mate);
+        const auto bit = 1u << m;
+        if (possibleSeedStart(filter, read, *it, begin[m], end[m], later & bit)) return true;
+        later |= bit;
+    }
+    return false;
+}
+
+template<bool check_starts>
+static WindowScoreBound scoreBound(const GenomeReferenceData& reference, const MappingRead& read,
     const AlignmentWindow& window, Score positive_sj_bonus, std::int64_t stop_at,
-    const std::array<Score, 2>* mate_scores) {
+    const std::array<Score, 2>* mate_scores, const JunctionFilter* filter) {
     const auto reverse = static_cast<unsigned>(window.orientation) ^ read.revert_strand;
     const auto& sequence = read.encoded[reverse ? 2 : 0];
     const auto genome = reference.starGenome();
@@ -236,8 +269,13 @@ WindowScoreBound windowScoreBound(const GenomeReferenceData& reference, const Ma
         return seeds ? std::min<std::uint64_t>(seeds - 1, block_capacity - 1) *
             std::int64_t(positive_sj_bonus) : 0;
     };
-    const std::array<std::int64_t, 2> bonus{reward(counts[0]), reward(counts[1])};
-    const auto joint_bonus = reward(window.seeds.size());
+    std::array<std::int64_t, 2> bonus{reward(counts[0]), reward(counts[1])};
+    auto joint_bonus = reward(window.seeds.size());
+#ifndef KRINON_KEEP_MATE_GAP_BONUS
+    // One of the min(n, block_capacity) - 1 boundaries must change mates.
+    // The cap applies before subtracting it. Single-mate paths keep their bound.
+    if (counts[0] && counts[1]) joint_bonus -= positive_sj_bonus;
+#endif
     WindowScoreBound result;
     const auto update = [&] {
         std::array<std::int64_t, 2> span{};
@@ -250,6 +288,20 @@ WindowScoreBound windowScoreBound(const GenomeReferenceData& reference, const Ma
         if (counts[0] && counts[1])
             result.maximum = std::max(result.maximum, span[0] + span[1] + joint_bonus);
         if (result.maximum < stop_at) return false;
+        if constexpr (check_starts) {
+            // Consult the index only when the bonus alone keeps the window
+            // alive. A possible start ends this scan immediately. Otherwise
+            // continue with the same endpoints and no bonus, without repeating
+            // earlier extensions. Any earlier cutoff was more permissive.
+            if (filter && joint_bonus > 0 && span[0] + span[1] < stop_at &&
+                !possiblePairedStart(*filter, read, window, begin, end)) {
+                bonus = {};
+                joint_bonus = 0;
+                result.mates = span;
+                result.maximum = span[0] + span[1];
+                return false;
+            }
+        }
         result.maximum = std::numeric_limits<std::int64_t>::max();
         result.mates.fill(result.maximum);
         return true;
@@ -317,6 +369,22 @@ WindowScoreBound windowScoreBound(const GenomeReferenceData& reference, const Ma
         if (update()) return result;
     }
     return result;
+}
+
+WindowScoreBound windowScoreBound(const GenomeReferenceData& reference, const MappingRead& read,
+    const AlignmentWindow& window, Score bonus, std::int64_t stop_at,
+    const std::array<Score, 2>* mate_scores) {
+    return scoreBound<false>(reference, read, window, bonus, stop_at, mate_scores, nullptr);
+}
+
+WindowScoreBound pairedWindowScoreBound(const GenomeReferenceData& reference, const MappingRead& read,
+    const AlignmentWindow& window, Score bonus, std::int64_t stop_at,
+    const std::array<Score, 2>* mate_scores, const JunctionFilter* filter) {
+#ifdef KRINON_KEEP_PAIRED_START_BONUS
+    return windowScoreBound(reference, read, window, bonus, stop_at, mate_scores);
+#else
+    return scoreBound<true>(reference, read, window, bonus, stop_at, mate_scores, filter);
+#endif
 }
 
 } // namespace krinon::star2711b::krinon_stitch

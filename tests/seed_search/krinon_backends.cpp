@@ -228,11 +228,19 @@ void checkUniqueEnds(const std::filesystem::path& directory) {
         extensions.build({}, index, reference)));
     KrinonSeedSearch search(index, reference, extension,
         SeedConfig{50, 0, 1.0, 10000, 1000, 12, 5, 10, 0});
+    StarSeedSearch baseline(index, reference, search.config());
     const auto check = [&](std::string query, bool simple) {
         auto read = prepareSingleFastq("@ends", query, std::string(query.size(), 'I'), 0);
         SuffixSeedSearchResult all, reduced;
         checked(search.search(read.mapping.view(), all));
         checked(search.searchImpl(read.mapping.view(), reduced, true));
+        // Merged reads retain all short seeds and the exact original SA
+        // direction and ranks, including the deliberately duplicated ends.
+        SuffixSeedSearchResult expected, ordered;
+        checked(baseline.search(read.mapping.view(), expected));
+        checked(search.searchOrdered(read.mapping.view(), ordered));
+        if (snapshot(ordered) != snapshot(expected))
+            throw std::runtime_error("ordered search changed STAR seed directions, ranks or counters");
         if (all.pieces.size() < 2 || all.pieces.front().length != query.size() ||
             all.pieces.front().multiplicity != 1)
             throw std::runtime_error("expected a unique whole hit and shorter seeds");
@@ -258,10 +266,46 @@ void checkUniqueEnds(const std::filesystem::path& directory) {
         check(query, simple);
     }
 
+    // Observe the fallback itself: equal output alone would also pass if
+    // every merged read went through STAR.
+    struct CountingStar final : StarSeedSearch {
+        using StarSeedSearch::StarSeedSearch;
+        mutable unsigned calls = 0;
+        Status search(const MappingRead& read, SuffixSeedSearchResult& out) const override {
+            ++calls;
+            return StarSeedSearch::search(read, out);
+        }
+    };
+    const auto check_merged = [&](const std::string& query, bool fallback, unsigned limit = 10000) {
+        auto config = search.config();
+        config.seedMultimapNmax = limit;
+        auto plan = std::make_shared<SeedSearchPlan>(SeedSearchPlan{
+            {SeedContract::Star2711bEquivalent, HitOrder::Star2711b, true, true, true, 1,
+             std::string(star_seed_search_domain)}, {}, config, {}});
+        auto star = std::make_unique<CountingStar>(index, reference, config);
+        const auto* counter = star.get();
+        auto merged = makeMergedSeedFinder(
+            makeSuffixSeedFinder(index, reference, plan,
+                std::make_unique<KrinonSeedSearch>(index, reference, extension, config), "krinon-seed-v1"),
+            makeSuffixSeedFinder(index, reference, plan, std::move(star), "star-2.7.11b-seed-v1"));
+        auto work = checked(merged->createWorkspace({}, {}));
+        auto read = prepareSingleFastq("@merge", query, std::string(query.size(), 'I'), 0);
+        SeedBatch batch{};
+        checked(merged->find(read.mapping.view(), *work, batch));
+        const auto expected = checked(StarSeedSearch(index, reference, config).search(read.mapping.view()));
+        if (counter->calls != unsigned(fallback) || batch.delivery.hit_order != HitOrder::Star2711b ||
+            batch.markers.legacy_map_marker != expected.map_marker || batch.seeds.size() != expected.pieces.size())
+            throw std::runtime_error("incorrect merged seed fallback or delivery");
+    };
+    check_merged(left, false);
+    check_merged(border, false);
+    check_merged(left, true, 1); // Only the duplicated 40-base prefix exceeds the limit.
+    check_merged(right.substr(0, 75) + "N" + right.substr(76), true);
+    check_merged(border + "A", true);
+
     // A whole first mate can skip its initial reverse walk. The second
     // mate's offset changes STAR's condition, so that walk still contributes
     // to the counters even if the seed is ultimately deduplicated.
-    StarSeedSearch baseline(index, reference, search.config());
     KrinonSeedSearch::FirstMateCache cache;
     KrinonSeedSearch::FirstMateCache paired_cache;
     SuffixSeedSearchResult reused, paired;
@@ -280,6 +324,10 @@ void checkUniqueEnds(const std::filesystem::path& directory) {
             snapshot(windows) != snapshot(actual))
             throw std::runtime_error("paired whole hits changed counters or occurrences");
         checked(search.searchImpl(input.mapping.view(), paired, false, &paired_cache, 8));
+        SuffixSeedSearchResult uncached;
+        checked(search.searchImpl(input.mapping.view(), uncached, false, nullptr, 8));
+        if (snapshot(uncached) != snapshot(paired))
+            throw std::runtime_error("second mate reuse changed seed order or suffix intervals");
         if (snapshot(paired, true) != snapshot(actual, true))
             throw std::runtime_error("paired window delivery changed seed counters or markers");
         if (a == left && b == right && snapshot(paired) != snapshot(actual))
@@ -290,6 +338,13 @@ void checkUniqueEnds(const std::filesystem::path& directory) {
     check_pair(clean, std::string(151, 'N'));
     check_pair(clean, border);
     check_pair(border, clean);
+    check_pair(left, clean); // Same R2, different R1 and repeat counts.
+    check_pair(right, clean);
+    check_pair(right.substr(0, 70), clean); // Changed spacer position.
+    check_pair(left, clean.substr(0, 73) + "N" + clean.substr(74));
+    check_pair(right, clean);
+    check_pair(left, clean.substr(0, 149) + "AA"); // Same prefix only.
+    check_pair(right, clean.substr(0, 149) + "AA");
     check_pair(left, right);
     check_pair(clean, left.substr(0, 40)); // One start, repeated full hit.
     check_pair(clean.substr(0, 49), right.substr(111));
@@ -307,9 +362,64 @@ void checkUniqueEnds(const std::filesystem::path& directory) {
     auto work = checked(finder->createWorkspace({}, {}));
     auto original = checked(makeStarWindowBuilder(reference));
     auto reduced = checked(makeKrinonWindowBuilder(reference));
-    auto reversed = clean;
-    std::reverse(reversed.begin(), reversed.end());
-    for (auto& base : reversed) base = base == 'A' ? 'T' : base == 'C' ? 'G' : base == 'G' ? 'C' : 'A';
+    const auto reverseComplement = [](std::string seq) {
+        std::reverse(seq.begin(), seq.end());
+        for (auto& base : seq) base = base == 'A' ? 'T' : base == 'C' ? 'G' : base == 'G' ? 'C' : 'A';
+        return seq;
+    };
+    const auto reversed = reverseComplement(clean);
+
+    // Compare the direct two-anchor projection to independent STAR visits.
+    // With 8 bases/bin the default distance includes 72 but excludes 80.
+    const WindowConfig standard{50, 3, 5, reference->starGenome().size() / 8 + 1,
+                                9, 4, 2, 10, 100, 0, 0};
+    auto checkAnchors = [&](WindowConfig config) {
+        auto sw = checked(original->createWorkspace(config, reference->view(), {}, {}));
+        auto kw = checked(reduced->createWorkspace(config, reference->view(), {}, {}));
+        WindowBatch expected, actual;
+        SeedBatch seeds;
+        const auto testPair = [&](const std::string& a, const std::string& b, bool stop = false) {
+            auto input = preparePairedFastq("@anchor/1", a, std::string(a.size(), 'I'),
+                "@anchor/2", b, std::string(b.size(), 'I'), 0);
+            const auto& read = input.mapping.view();
+            checked(finder->findForPairedWindows(read, *work, seeds, config.winBinNbits));
+            if (seeds.seeds.size() != 2 || seeds.seeds[0].multiplicity.value != 1 ||
+                seeds.seeds[1].multiplicity.value != 1)
+                throw std::runtime_error("expected two unique ordinary seeds");
+            if (stop) seeds.markers = {999904, true, {}};
+            checked(original->build(read, seeds, reference->view(), config, *sw, expected));
+            checked(reduced->build(read, seeds, reference->view(), config, *kw, actual));
+            if (windows(expected) != windows(actual) ||
+                expected.markers.normal_early_stop != actual.markers.normal_early_stop ||
+                expected.generation.value != actual.generation.value)
+                throw std::runtime_error("paired anchor projection changed window or marker");
+            for (const auto& w : actual.windows)
+                if (w.last_anchor) throw std::runtime_error("unexpected forced last anchor");
+        };
+        const auto a = clean.substr(0, 23);
+        for (unsigned pos : {0u, 80u, 72u, 8u}) {
+            const auto b = reverseComplement(clean.substr(pos, 27));
+            testPair(a, b);
+            testPair(b, a); // R2 comes first after projection.
+        }
+        testPair(a, clean.substr(8, 27)); // Opposite orientations.
+        testPair(a, reverseComplement(border.substr(0, 27))); // Different chromosomes.
+        testPair(a, reverseComplement(clean.substr(72, 27)), true);
+        testPair(a, reverseComplement(clean.substr(72, 27)));
+    };
+    checkAnchors(standard);
+    auto layout = standard;
+    layout.winAnchorDistNbins = layout.winBinN; // Also exercise the non-precomputed flanks.
+    checkAnchors(layout);
+    layout = standard;
+    layout.seedPerWindowNmax = 1;
+    checkAnchors(layout);
+    layout = standard;
+    layout.alignWindowsPerReadNmax = 1;
+    checkAnchors(layout);
+    layout = standard;
+    layout.winAnchorMultimapNmax = 0;
+    checkAnchors(layout);
     for (const unsigned shift : {4u, 8u}) {
         const auto bins = (reference->starGenome().size() >> shift) + 1;
         WindowConfig layout{50, shift, 8 - shift, bins, 9, 4, 50, 10, 100, 0, 0};
@@ -387,6 +497,27 @@ void checkUniqueEnds(const std::filesystem::path& directory) {
     if (!std::holds_alternative<Failure>(reduced_status) ||
         std::get<Failure>(reduced_status).kind != ErrorKind::Capacity || limited_cache.valid)
         throw std::runtime_error("reduced first mate failed to charge omitted seeds against capacity");
+
+    // Keep R2 and the spacer fixed. A split alignment in R1 consumes
+    // additional slots and R2 must still stop at the reduced capacity.
+    checked(search.search(both.mapping.view(), limited_result));
+    limited.seedPerReadNmax = limited_result.pieces.size();
+    KrinonSeedSearch tight(index, reference, extension, limited);
+    auto more = preparePairedFastq("@capacity/1", left.substr(0, 72) + right.substr(72),
+        std::string(151, 'I'), "@capacity/2", right, std::string(151, 'I'), 2);
+    checked(tight.searchImpl(both.mapping.view(), limited_result, false, &limited_cache, 8));
+#ifndef KRINON_RECHECK_SECOND_MATE
+    if (!limited_cache.valid || !limited_cache.ready[0] || limited_cache.second.size() != right.size())
+        throw std::runtime_error("missing reusable R2 interval before capacity test");
+#endif
+    SuffixSeedSearchResult fresh;
+    const auto cold = tight.searchImpl(more.mapping.view(), fresh, false, nullptr, 8);
+    const auto warm = tight.searchImpl(more.mapping.view(), limited_result, false, &limited_cache, 8);
+    if (!std::holds_alternative<Failure>(cold) || !std::holds_alternative<Failure>(warm) ||
+        std::get<Failure>(cold).kind != ErrorKind::Capacity ||
+        std::get<Failure>(warm).kind != ErrorKind::Capacity || limited_cache.valid ||
+        fresh.pieces.empty() || fresh.pieces.back().fragment != 1 || snapshot(fresh) != snapshot(limited_result))
+        throw std::runtime_error("reusing R2 changed capacity failure or retained partial state");
 }
 
 void checkLcpLimit(const std::filesystem::path& directory) {

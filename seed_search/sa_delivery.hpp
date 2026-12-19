@@ -34,6 +34,11 @@ public:
     virtual Status search(const MappingRead&, SuffixSeedSearchResult&) const = 0;
 };
 
+// Bind two finders from the same plan and index for overlap refinement.
+std::shared_ptr<const ISeedFinder> makeMergedSeedFinder(
+    const std::shared_ptr<const ISeedFinder>& byte,
+    const std::shared_ptr<const ISeedFinder>& star);
+
 std::shared_ptr<const ISeedFinder> makeSuffixSeedFinder(
     std::shared_ptr<const SuffixArrayIndex>,
     std::shared_ptr<const GenomeReferenceData>,

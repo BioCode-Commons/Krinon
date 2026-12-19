@@ -160,6 +160,11 @@ public:
         } while (!page.end);
         return std::monostate{};
     }
+    // Optional direct projection of two unique ordinary hits on one strand.
+    // True certifies exactly one block per handle in input order and no
+    // visitor errors. False leaves both streams available for normal visits.
+    virtual bool uniquePairBlocks(OccurrenceHandle, OccurrenceHandle,
+        std::array<SeedHitBlock, 2>&, Orientation&) const { return false; }
     // Ordered oriented blocks, without chromosome/ordinal/hit-span packaging.
     // Synchronous: each block reference is valid only during its callback.
     // Stop also applies between donor and acceptor of the same occurrence.

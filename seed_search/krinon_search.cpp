@@ -371,6 +371,17 @@ Status KrinonSeedSearch::search(const MappingRead& read, SuffixSeedSearchResult&
 Status KrinonSeedSearch::searchImpl(const MappingRead& read, SuffixSeedSearchResult& out,
                                     bool for_single_windows, FirstMateCache* cache,
                                     std::optional<unsigned> paired_bins) const {
+    return searchKernel<false>(read, out, for_single_windows, cache, paired_bins);
+}
+
+Status KrinonSeedSearch::searchOrdered(const MappingRead& read, SuffixSeedSearchResult& out) const {
+    return searchKernel<true>(read, out, false, nullptr, {});
+}
+
+template<bool Ordered>
+Status KrinonSeedSearch::searchKernel(const MappingRead& read, SuffixSeedSearchResult& out,
+                                      bool for_single_windows, FirstMateCache* cache,
+                                      std::optional<unsigned> paired_bins) const {
     const bool cached = cache && std::exchange(cache->valid, false);
     out.splits.clear();
     out.counters = {};
@@ -405,10 +416,23 @@ Status KrinonSeedSearch::searchImpl(const MappingRead& read, SuffixSeedSearchRes
         !splits.empty() && splits.front().read.begin.value == 0 &&
         splits.front().read.end.value == read.mates[0].clipped_length;
     auto piece_limit = config_.seedPerReadNmax;
-    const bool reuse_first = eligible && cached && cache->spacing == spacing &&
-        cache->paired_bins == paired_bins &&
-        cache->sequence.size() == read.mates[0].clipped_length &&
+    const bool same_layout = eligible && cached && cache->spacing == spacing &&
+        cache->paired_bins == paired_bins && cache->sequence.size() == read.mates[0].clipped_length;
+    const bool reuse_first = same_layout &&
         std::equal(cache->sequence.begin(), cache->sequence.end(), read.encoded[0].begin());
+#ifndef KRINON_RECHECK_SECOND_MATE
+    // A complete R2 split never reads through the spacer. Only reuse the
+    // initial suffix intervals. Piece limits, omissions, counts and offsets
+    // still depend on the new first mate and follow the usual walk.
+    const bool full_second = eligible && splits.size() == 2 && paired_bins &&
+        splits.back().mate == MateId::Second &&
+        splits.back().read.begin.value == read.mates[0].clipped_length + 1 &&
+        splits.back().read.end.value == length;
+    const bool reuse_second = full_second && same_layout &&
+        cache->second.size() == read.mates[1].clipped_length &&
+        std::equal(cache->second.begin(), cache->second.end(),
+                   read.encoded[0].begin() + splits.back().read.begin.value);
+#endif
     if (reuse_first) {
         out.pieces.resize(cache->piece_count);
         piece_limit -= cache->omitted;
@@ -447,6 +471,13 @@ Status KrinonSeedSearch::searchImpl(const MappingRead& read, SuffixSeedSearchRes
             !config_.seedSearchLmax && size <= 255 && size >= k;
 #endif
         const auto resolve_initial = [&](unsigned source) {
+#ifndef KRINON_RECHECK_SECOND_MATE
+            if (reuse_second && first && cache->ready[source]) {
+                initial_match[source] = cache->initial[source];
+                initial_ready[source] = true;
+                return;
+            }
+#endif
             const auto source_origin = source ? length - first - size : first;
             Occurrence known_hit{};
 #ifndef KRINON_RECHECK_MIRROR
@@ -521,7 +552,9 @@ Status KrinonSeedSearch::searchImpl(const MappingRead& read, SuffixSeedSearchRes
                 const auto initial = start * stride;
                 auto consumed = initial;
                 if (!(direction && start == 0 && omit_reverse_first)) {
-                    if (covered >= size - initial && config_.seedMapMin < size - initial) {
+                    // An opposite-strand prefix spans the same hits in a potentially
+                    // different order. Ordered queries reuse only same-direction tails.
+                    if (!Ordered && covered >= size - initial && config_.seedMapMin < size - initial) {
                         const auto source = direction ^ 1;
                         if (!prefixes_ready[source]) {
                             if (paired_bins && direction == 0 && start == 1 &&
@@ -608,6 +641,16 @@ Status KrinonSeedSearch::searchImpl(const MappingRead& read, SuffixSeedSearchRes
                 }
             }
         }
+#ifndef KRINON_RECHECK_SECOND_MATE
+        if (full_second && first && !reuse_second) {
+            const auto it = read.encoded[0].begin() + first;
+            cache->second.assign(it, it + size);
+            for (unsigned src = 0; src != 2; ++src) {
+                cache->initial[src] = initial_match[src];
+                cache->ready[src] = initial_ready[src];
+            }
+        }
+#endif
         if (eligible && first == 0) {
             cache->piece_count = out.pieces.size();
             cache->paired_bins = paired_bins;
@@ -621,6 +664,9 @@ Status KrinonSeedSearch::searchImpl(const MappingRead& read, SuffixSeedSearchRes
             cache->sequence.assign(begin, begin + read.mates[0].clipped_length);
             cache->spacing = spacing;
         }
+#ifndef KRINON_RECHECK_SECOND_MATE
+        if (!full_second) cache->second.clear();
+#endif
         cache->valid = true;
     }
     if (length < config_.outFilterMatchNmin) out.map_marker = 999910;

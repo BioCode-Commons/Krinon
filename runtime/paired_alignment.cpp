@@ -79,10 +79,14 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& options) {
         std::shared_ptr<const ISingleCandidateMapper> merged_mapper;
         std::shared_ptr<const IPairedOverlapRefiner> overlap;
         if (merge) {
-            // Merged reads can exceed the lengths covered by Krinon's seed
-            // optimizations. Use the STAR prefix table in the same SA index.
+            // Keep the STAR prefix table for long, ambiguous or over-limit
+            // merged reads. Both finders use the same suffix array.
             auto single_finder = options.mapping_backends.seed == "star" ? finder :
                 checked(bindSeedBackend("star", options.genome_dir, index, reference, seed_plan));
+#ifndef KRINON_KEEP_STAR_MERGED_SEARCH
+            if (options.mapping_backends.seed == "krinon")
+                single_finder = makeMergedSeedFinder(finder, single_finder);
+#endif
             // A weak single-read window can become the best pair after rescoring
             // both copies of the overlap. Keep STAR's window retention here.
             auto single_stitch = checked(bindSingleStitchBackend("star", reference));

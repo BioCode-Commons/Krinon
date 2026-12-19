@@ -195,7 +195,12 @@ public:
         ++used;
         return true;
     }
-    void flank(AlignmentWindow& window, bool mark) {
+    void flank(AlignmentWindow& window, bool mark, bool early) {
+        if (early) {
+            window.first_bin = BinId{sides[window.first_bin.value].first};
+            window.last_bin_inclusive = BinId{sides[window.last_bin_inclusive.value].last};
+            return;
+        }
         const auto strand = static_cast<unsigned>(window.orientation);
         auto first = window.first_bin.value, last = window.last_bin_inclusive.value;
         unsigned distance = 0;
@@ -208,6 +213,37 @@ public:
         if (mark) paint(strand, window.last_bin_inclusive.value + 1, last + 1, window.id.value);
         window.first_bin = BinId{first};
         window.last_bin_inclusive = BinId{last};
+    }
+    // Two unique anchors on different mates cannot replace one another.
+    // If they form one window, its full seed list is known after projection.
+    bool placeUniquePair(const SeedBatch& batch, std::vector<AlignmentWindow>& windows, bool early) {
+        const auto& a = batch.seeds[0];
+        const auto& b = batch.seeds[1];
+        if (a.mate == b.mate || a.multiplicity.value != 1 || b.multiplicity.value != 1 ||
+            a.multiplicity.precision != CountPrecision::Exact || b.multiplicity.precision != CountPrecision::Exact ||
+            !config.winAnchorMultimapNmax || config.seedPerWindowNmax < 2) return false;
+        std::array<SeedHitBlock, 2> blocks;
+        Orientation strand;
+        if (!batch.occurrences->uniquePairBlocks(a.occurrences, b.occurrences, blocks, strand) ||
+            blocks[0].mate == blocks[1].mate) return false;
+        auto first = blocks[0].genome_start.value >> config.winBinNbits;
+        auto last = blocks[1].genome_start.value >> config.winBinNbits;
+        if (last < first) std::swap(first, last);
+        if (last - first > config.winAnchorDistNbins || chromosome[first].value != chromosome[last].value) return false;
+
+        std::size_t used = 0;
+        if (!createWindow(first, strand, windows, used, false)) return false;
+        shrink(windows, used);
+        auto& window = windows.front();
+        window.last_bin_inclusive = BinId{last};
+        flank(window, false, early);
+        // Reverse-strand projections can put R2 first. Preserve ties as in distribute().
+        const unsigned start = blocks[1].read_start.value < blocks[0].read_start.value;
+        for (unsigned i : {start, start ^ 1u}) {
+            const auto& block = blocks[i];
+            window.seeds.push_back({block.read_start, block.genome_start, block.length, 1, true, block.mate, {}});
+        }
+        return true;
     }
     bool distribute(const SeedHitBlock& block, Orientation orientation, const Seed& seed,
                     std::uint64_t read_length, std::vector<AlignmentWindow>& windows, bool single_window) {
@@ -307,6 +343,10 @@ public:
         constexpr bool use_intervals = true;
 #endif
         const bool early = use_intervals && !scratch.sides.empty();
+#ifndef KRINON_KEEP_PAIRED_WINDOW_VISITS
+        if (use_intervals && read.mates.size() == 2 && seeds.seeds.size() == 2 &&
+            scratch.placeUniquePair(seeds, out.windows, early)) return std::monostate{};
+#endif
         scratch.cached_blocks.clear();
         scratch.cached_ranges.clear();
         for (const auto& seed : seeds.seeds) {
@@ -327,12 +367,7 @@ public:
         }
         scratch.shrink(out.windows, used);
         const bool use_interval = use_intervals && used < 2;
-        for (auto& window : out.windows) if (window.alive) {
-            if (early) {
-                window.first_bin = BinId{scratch.sides[window.first_bin.value].first};
-                window.last_bin_inclusive = BinId{scratch.sides[window.last_bin_inclusive.value].last};
-            } else scratch.flank(window, !use_interval);
-        }
+        for (auto& window : out.windows) if (window.alive) scratch.flank(window, !use_interval, early);
         SeedBlockInterval interval;
         if (use_interval && used) {
             const auto& window = out.windows.front();

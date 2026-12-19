@@ -67,6 +67,9 @@ WindowScoreBound windowScoreBound(const GenomeReferenceData&, const MappingRead&
     const AlignmentWindow&, Score positive_sj_bonus,
     std::int64_t stop_at = std::numeric_limits<std::int64_t>::max(),
     const std::array<Score, 2>* mate_scores = nullptr);
+WindowScoreBound pairedWindowScoreBound(const GenomeReferenceData&, const MappingRead&,
+    const AlignmentWindow&, Score positive_sj_bonus, std::int64_t stop_at,
+    const std::array<Score, 2>* mate_scores, const JunctionFilter*);
 
 inline void mix(std::uint64_t& value, std::uint64_t part) noexcept {
     value ^= part + 0x9e3779b97f4a7c15ULL + (value << 6) + (value >> 2);
@@ -299,6 +302,9 @@ struct PairedPathBounds {
         std::int64_t left, right, single, any, arrival;
         std::int64_t read_end, genome_end, length;
         unsigned mate;
+#ifndef KRINON_KEEP_PAIRED_EDGE_BONUS
+        Score bonus;
+#endif
     };
     Point points[64];
     std::int64_t reward, range, insertion_open, insertion_base;
@@ -312,7 +318,11 @@ struct PairedPathBounds {
         // plus one junction reward, and an insertion consumes no reference.
         if (a.mate != b.mate) return a.right + b.left + b.length;
         const auto dr = b.read_end - a.read_end, dg = b.genome_end - a.genome_end;
+#ifdef KRINON_KEEP_PAIRED_EDGE_BONUS
         if (dg >= dr) return dr + (dg > dr ? reward : 0);
+#else
+        if (dg >= dr) return dr + (dg > dr ? a.bonus : 0);
+#endif
         // The annotated shortcut requires a positive genomic gap with
         // adjacent read bases. Every dg < dr transfer pays for an insertion.
         if constexpr (!tight) return dg;

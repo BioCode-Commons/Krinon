@@ -6,11 +6,14 @@
 namespace krinon::star2711b {
 
 class KrinonSeedSearch final : public ISuffixSeedSearch {
+    struct Match { std::uint64_t length; SuffixInterval suffixes; };
 public:
     KrinonSeedSearch(std::shared_ptr<const SuffixArrayIndex>,
         std::shared_ptr<const GenomeReferenceData>,
         std::shared_ptr<const KrinonSearchExtension>, SeedConfig);
     Status search(const MappingRead&, SuffixSeedSearchResult&) const override;
+    // Complete merged-read delivery in each query's original SA order.
+    Status searchOrdered(const MappingRead&, SuffixSeedSearchResult&) const;
     // The occurrence source owns this state together with its native result.
     // Reuse requires exclusive access to both, from the same bound finder.
     struct FirstMateCache {
@@ -21,12 +24,20 @@ public:
         std::uint64_t omitted = 0;
         SuffixSeedCounters counters;
         bool valid = false;
+#ifndef KRINON_RECHECK_SECOND_MATE
+        std::vector<BaseCode> second;
+        Match initial[2]{};
+        bool ready[2]{};
+#endif
     };
     Status searchImpl(const MappingRead&, SuffixSeedSearchResult&, bool for_single_windows,
                       FirstMateCache* = nullptr, std::optional<unsigned> paired_bins = {}) const;
     const SeedConfig& config() const noexcept { return config_; }
 private:
-    struct Match { std::uint64_t length; SuffixInterval suffixes; };
+
+    template<bool Ordered>
+    Status searchKernel(const MappingRead&, SuffixSeedSearchResult&, bool for_single_windows,
+                        FirstMateCache*, std::optional<unsigned> paired_bins) const;
     bool store(SuffixSeedSearchResult&, Match,
                  std::uint64_t, unsigned, MateId, std::uint64_t piece_limit) const;
     void preparePrefixes(Match, std::uint64_t, std::uint64_t,
