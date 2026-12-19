@@ -17,10 +17,18 @@ struct TranscriptMatch {
     std::array<std::uint32_t,2> begin, end;
 };
 
+struct VelocityMatch {
+    enum : std::uint8_t { Exonic=1, Intronic=2, Mixed=4, Spanning=8 };
+    std::uint32_t transcript;
+    std::uint8_t evidence;
+    bool operator==(const VelocityMatch&) const=default;
+};
+
 class TranscriptIndex {
 public:
     TranscriptIndex(const std::filesystem::path&,const ReferenceMetadata&,std::size_t gene_count);
     GeneAssignment assign(std::span<const SamRecord>) const;
+    void velocity(std::span<const SamRecord>,unsigned strand,bool projected_pair,std::vector<VelocityMatch>&) const;
     int exonPriority(std::span<const SamRecord>,unsigned strand) const;
     GeneAssignment scan(std::span<const SamRecord>,std::vector<TranscriptMatch>* matches) const;
     const std::vector<TranscriptInfo>& entries() const { return transcripts_; }

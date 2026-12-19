@@ -23,8 +23,13 @@ struct QualityStats {
 };
 
 void writeBarcodeStats(const std::filesystem::path&,const BarcodeStats&);
+struct VelocityColumn;
+void writeVelocity(const std::filesystem::path&,const SoloOptions&,const Barcodes&,std::span<const GeneInfo>,
+                   std::vector<VelocityColumn>&,std::span<const std::uint64_t>,
+                   const BarcodeStats&,const QualityStats&,const StatsDelta&);
 void writeFeature(const std::filesystem::path&,std::string_view name,const SoloOptions&,
                   const Barcodes&,FeatureRows,std::vector<Column>&,
-                  FeatureStats,const BarcodeStats&,const QualityStats&,const StatsDelta&);
+                  FeatureStats,const BarcodeStats&,const QualityStats&,const StatsDelta&,
+                  std::vector<std::uint64_t>* kept=nullptr);
 
 } // namespace krinon::star2711b::solo

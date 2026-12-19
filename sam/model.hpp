@@ -42,6 +42,7 @@ struct ProjectedOutput {
     std::vector<SamRecord> records;
     std::vector<UnmappedFastxRecord> unmapped;
     OutputDisposition disposition;
+    bool projected_pair=false; // Quantification needs the origin of the selected records.
 };
 
 } // namespace krinon::star2711b

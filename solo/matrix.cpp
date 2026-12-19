@@ -1,5 +1,6 @@
 #include "matrix.hpp"
 #include "cells.hpp"
+#include "velocity.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -25,8 +26,9 @@ void writeStats(const Path& path,const std::array<std::uint64_t,N>& stats,
     out.close();
 }
 
+template<class C>
 void writeMatrix(const Path& dir,const SoloOptions& o,const Barcodes& cb,
-                 FeatureRows rows,std::span<const Column> columns,
+                 FeatureRows rows,const C& columns,
                  const Selection* selected=nullptr) {
     std::filesystem::create_directories(dir);
     auto features=openFile(dir/o.names[1]);
@@ -50,17 +52,23 @@ void writeMatrix(const Path& dir,const SoloOptions& o,const Barcodes& cb,
         ++n;
     }
     labels.close();
-    auto out=openFile(dir/o.names[3]);
-    out << "%%MatrixMarket matrix coordinate integer general\n%\n"
-        << rows.size() << ' ' << (whitelist ? cb.size() : n) << ' ' << entries << '\n';
-    std::uint64_t index=0;
-    for (std::size_t i=0;i<columns.size();++i) {
-        if (selected && !selected->keep[i]) continue;
-        const auto& c=columns[i];
-        const auto col=whitelist ? c.cell+1 : ++index;
-        for (auto x : c.entries) out << x.gene+1 << ' ' << col << ' ' << x.count << '\n';
-    }
-    out.close();
+    const auto write=[&](const auto& filename,auto value) {
+        auto out=openFile(dir/filename);
+        out << "%%MatrixMarket matrix coordinate integer general\n%\n"
+            << rows.size() << ' ' << (whitelist ? cb.size() : n) << ' ' << entries << '\n';
+        std::uint64_t index=0;
+        for (std::size_t i=0;i<columns.size();++i) {
+            if (selected && !selected->keep[i]) continue;
+            const auto& c=columns[i];
+            const auto col=whitelist ? c.cell+1 : ++index;
+            for (auto x : c.entries) out << x.gene+1 << ' ' << col << ' ' << value(x) << '\n';
+        }
+        out.close();
+    };
+    if constexpr (std::is_same_v<typename C::value_type,VelocityColumn>) {
+        constexpr std::array names{"spliced.mtx","unspliced.mtx","ambiguous.mtx"};
+        for (unsigned k=0;k<3;++k) write(names[k],[k](const auto& x){return x.count[k];});
+    } else write(o.names[3],[](const auto& x){return x.count;});
 }
 
 std::uint64_t median(std::vector<std::uint64_t>& nums) {
@@ -72,7 +80,7 @@ std::uint64_t median(std::vector<std::uint64_t>& nums) {
 
 void filtered(const Path& dir,std::string_view name,const SoloOptions& opt,const Barcodes& cb,
               FeatureRows rows,std::span<const Column> columns,
-              std::uint64_t unique,std::ostream& out) {
+              std::uint64_t unique,std::ostream& out,std::vector<std::uint64_t>* kept) {
     const auto selected=selectCells(columns,rows.size(),opt.cells);
     const auto& totals=selected.totals;
     std::vector<std::uint64_t> reads,detected;
@@ -86,6 +94,7 @@ void filtered(const Path& dir,std::string_view name,const SoloOptions& opt,const
     for (std::size_t i=0;i<columns.size();++i) {
         if (!selected.keep[i]) continue;
         const auto& col=columns[i];
+        if (kept) kept->push_back(col.cell);
         reads.push_back(col.reads);
         detected.push_back(col.entries.size());
         all_reads+=col.reads;
@@ -106,25 +115,9 @@ void filtered(const Path& dir,std::string_view name,const SoloOptions& opt,const
         << "\nMedian " << name << " per Cell," << median(detected)
         << "\nTotal " << name << " Detected," << std::count(seen.begin(),seen.end(),true) << '\n';
 }
-} // namespace
-
-void writeBarcodeStats(const Path& path,const BarcodeStats& stats) {
-    writeStats(path,stats,{"noNoAdapter","noNoUMI","noNoCB","noNinCB","noNinUMI","noUMIhomopolymer",
-        "noNoWLmatch","noTooManyMM","noTooManyWLmatches","yesWLmatchExact",
-        "yesOneWLmatchWithMM","yesMultWLmatchWithMM"});
-}
-
-void writeFeature(const Path& dir,std::string_view name,const SoloOptions& opt,const Barcodes& cb,
-                  FeatureRows rows,std::vector<Column>& columns,
-                  FeatureStats stats,const BarcodeStats& bar,const QualityStats& q,const StatsDelta& run) {
-    std::sort(columns.begin(),columns.end(),[](const auto& a,const auto& b){return a.cell<b.cell;});
-    for (const auto& col : columns) {
-        stats[Matched]+=col.reads;
-        stats[Unique]+=col.reads;
-        stats[Umis]+=col.total;
-        stats[Cells]+=(col.total>0);
-    }
-    writeMatrix(dir/"raw",opt,cb,rows,columns);
+std::ofstream reportFeature(const Path& dir,std::string_view name,const SoloOptions& opt,
+                            const FeatureStats& stats,const BarcodeStats& bar,const QualityStats& q,
+                            const StatsDelta& run) {
     writeStats(dir/"Features.stats",stats,{"noUnmapped","noNoFeature","MultiFeature",
         "subMultiFeatureMultiGenomic","noTooManyWLmatches","noMMtoWLwithoutExact",
         "yesWLmatch","yessubWLmatchExact","yessubWLmatch_UniqueFeature","yesCellBarcodes","yesUMIs"});
@@ -139,9 +132,49 @@ void writeFeature(const Path& dir,std::string_view name,const SoloOptions& opt,c
         << "\nReads Mapped to Genome: Unique," << double(run.mapped_unique)/run.reads
         << "\nReads Mapped to " << name << ": Unique+Multiple " << name << ",NoMulti"
         << "\nReads Mapped to " << name << ": Unique " << name << ',' << double(stats[Unique])/run.reads << '\n';
+    return out;
+}
+} // namespace
+
+void writeBarcodeStats(const Path& path,const BarcodeStats& stats) {
+    writeStats(path,stats,{"noNoAdapter","noNoUMI","noNoCB","noNinCB","noNinUMI","noUMIhomopolymer",
+        "noNoWLmatch","noTooManyMM","noTooManyWLmatches","yesWLmatchExact",
+        "yesOneWLmatchWithMM","yesMultWLmatchWithMM"});
+}
+
+void writeFeature(const Path& dir,std::string_view name,const SoloOptions& opt,const Barcodes& cb,
+                  FeatureRows rows,std::vector<Column>& columns,
+                  FeatureStats stats,const BarcodeStats& bar,const QualityStats& q,const StatsDelta& run,
+                  std::vector<std::uint64_t>* kept) {
+    std::sort(columns.begin(),columns.end(),[](const auto& a,const auto& b){return a.cell<b.cell;});
+    for (const auto& col : columns) {
+        stats[Matched]+=col.reads;
+        stats[Unique]+=col.reads;
+        stats[Umis]+=col.total;
+        stats[Cells]+=(col.total>0);
+    }
+    writeMatrix(dir/"raw",opt,cb,rows,columns);
+    auto out=reportFeature(dir,name,opt,stats,bar,q,run);
     if (name!="SJ" && opt.cells.mode!=CellFilter::None)
-        filtered(dir,name,opt,cb,rows,columns,stats[Unique],out);
+        filtered(dir,name,opt,cb,rows,columns,stats[Unique],out,kept);
     out.close();
+}
+
+void writeVelocity(const Path& dir,const SoloOptions& opt,const Barcodes& cb,std::span<const GeneInfo> genes,
+                   std::vector<VelocityColumn>& columns,std::span<const std::uint64_t> kept,
+                   const BarcodeStats& bar,const QualityStats& q,const StatsDelta& run) {
+    std::sort(columns.begin(),columns.end(),[](const auto& a,const auto& b){return a.cell<b.cell;});
+    FeatureStats stats{};
+    Selection selected;
+    for (const auto& col : columns) {
+        stats[Cells]+=!col.entries.empty();
+        for (const auto& x : col.entries) for (auto n : x.count) stats[Umis]+=n;
+        selected.keep.push_back(std::binary_search(kept.begin(),kept.end(),col.cell));
+    }
+    writeMatrix(dir/"raw",opt,cb,{genes},columns);
+    if (opt.cells.mode!=CellFilter::None && !columns.empty())
+        writeMatrix(dir/"filtered",opt,cb,{genes},columns,&selected);
+    reportFeature(dir,"Velocyto",opt,stats,bar,q,run).close();
 }
 
 } // namespace krinon::star2711b::solo

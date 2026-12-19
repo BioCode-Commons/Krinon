@@ -13,7 +13,7 @@ public:
     Processor(const SoloOptions&,const std::filesystem::path&,const ReferenceMetadata&,
               const GeneIndex&,unsigned threads);
     ~Processor();
-    void add(const BarcodeRead&,std::span<SamRecord>,std::uint64_t ordinal);
+    void add(const BarcodeRead&,ProjectedOutput&,std::uint64_t ordinal);
     void appendCorrected(std::uint64_t ordinal,std::string& bytes) const;
     void addQuality(const BarcodeBatch&);
     void write(const std::string& prefix,const StatsDelta&,std::span<const std::byte> table);

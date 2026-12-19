@@ -102,11 +102,11 @@ void finishSamOptions(SamAttributes& a,const OutputOptions& output,std::size_t f
                  s=="GX" || s=="GN" || s=="sS" || s=="sQ" || s=="sM") {
             if (!bam || !solo.enabled) throw std::invalid_argument("solo BAM output required for "+s);
             if (s=="UB" || (s=="CB" && !solo.tag_only)) {
-                if (solo.tag_only || solo.junctions_first || !output.bam_sorted)
+                if (solo.tag_only || !solo.gene_first || !output.bam_sorted)
                     throw std::invalid_argument("corrected CB/UB require quantification and sorted BAM");
                 solo.corrected=true;
             } else if (s=="GX" || s=="GN") {
-                if (solo.tag_only || solo.junctions_first) throw std::invalid_argument("GX/GN require a gene feature first");
+                if (solo.tag_only || !solo.gene_first) throw std::invalid_argument("GX/GN require a gene feature first");
                 solo.gene_tags=true;
             } else {
                 solo.raw_tags.push_back(s);

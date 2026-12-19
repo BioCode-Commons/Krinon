@@ -69,6 +69,38 @@ with tempfile.TemporaryDirectory() as tmp:
     write("reads.fq", [genome[1300:1400]] * 8 + [genome[4000:4100]])
     write("barcode.fq", cb)
     run(*args, "--soloUMIdedup", "Exact")
+    # One molecule has one exonic and one intronic read for transcript t.
+    # It contributes once to the unspliced matrix after intersection.
+    write("velocity.fq", [genome[1300:1400], genome[1400:1500], genome[4100:4200],
+                          genome[1950:2050], genome[5100:5200]])
+    write("vcb.fq", ["ACGTCGTA", "ACGTAGTC", "ACGTAGTC", "ACGTTGAC", "ACGTTCGA"])
+    vel = ["--readFilesIn", "velocity.fq", "vcb.fq", *args[3:pos],
+           "--soloUMIdedup", "Exact", "--soloCellFilter", "TopCells", 0,
+           "--outSAMtype", "None", "--soloFeatures", "Velocyto"]
+    run(*vel, ok=False)
+    run(*vel, "Gene")
+    for name, count in [("spliced", 1), ("unspliced", 3), ("ambiguous", 0)]:
+        for sub, cols in [("raw", 3), ("filtered", 1)]:
+            path = root / "Solo.out/Velocyto" / sub / (name+".mtx")
+            assert path.read_text().splitlines()[2:] == [f"1 {cols} 1", f"1 1 {count}"]
+    run(*args, "--soloUMIdedup", "Exact")
+    # Project a spliced merged read back to a pair. The rightmost block
+    # of mate 1 lies beyond the transcript while mate 2 ends in its intron.
+    donor = genome.index("GT", 4500)
+    acceptor = genome.index("AG", 12000)+2
+    write("left.fq", [genome[donor-65:donor]+genome[acceptor:acceptor+75]])
+    rev = genome[donor-140:donor].translate(str.maketrans("ACGT", "TGCA"))[::-1]
+    write("right.fq", [rev])
+    write("vpair.fq", ["ACGTTCGA"])
+    run("--readFilesIn", "left.fq", "right.fq", "vpair.fq", *args[3:pos],
+        "--peOverlapNbasesMin", 10, "--soloFeatures", "Gene", "Velocyto",
+        "--soloCellFilter", "None", "--soloUMIdedup", "Exact")
+    lines = [x.split("\t") for x in (root / "Aligned.out.sam").read_text().splitlines()
+             if not x.startswith("@")]
+    assert len(lines) == 2 and "N" in lines[0][5], lines
+    data = (root / "Solo.out/Velocyto/raw/unspliced.mtx").read_text().splitlines()[2:]
+    assert data == ["1 3 1", "1 1 1"], data
+    run(*args, "--soloUMIdedup", "Exact")
     # Barcode tags are read before filtering the tags to copy to output.
     def sam_row(i, bc):
         pos = 4000 if i == 8 else 1300

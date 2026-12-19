@@ -17,6 +17,7 @@ struct PairSelection {
     CandidateSet candidates;
     SelectionResult selection;
     FilterDecision decision;
+    bool projected_pair=false;
 };
 
 class PairedPipelineWorkspace final : public StageWorkspace {
@@ -126,7 +127,7 @@ private:
         OverlapState& overlap, PairSelection& result) const {
         stages.reset();
         const auto& mapping = read.mapping.view();
-        auto& [candidates, selection, decision] = result;
+        auto& [candidates, selection, decision, projected_pair] = result;
         const auto map_pair = [&] {
             return bundle_.mapper->mapPair(read.mapping, *stages.mapper, candidates);
         };
@@ -156,13 +157,14 @@ private:
         auto filtered = filterRead(mapping, candidates, selection, config_.filter);
         if (const auto* failure = std::get_if<Failure>(&filtered)) return *failure;
         decision = std::get<FilterDecision>(std::move(filtered));
+        projected_pair=overlap.replaced;
         return finalizeEffects(read, result, *stages.sam);
     }
 
     Result<FragmentEffects> finalizeEffects(const PreparedReadPair& read,
         const PairSelection& result, StageWorkspace& sam) const {
         const auto& mapping = read.mapping.view();
-        const auto& [candidates, selection, decision] = result;
+        const auto& [candidates, selection, decision, projected_pair] = result;
         auto junctions = collectJunctions(mapping, candidates, selection,
                                            decision, config_.sj);
         if (const auto* failure = std::get_if<Failure>(&junctions)) return *failure;
@@ -176,6 +178,7 @@ private:
             decision, reference_->view(), config_.sam, config_.select,
             config_.stitch, sam);
         if (const auto* failure = std::get_if<Failure>(&output)) return *failure;
+        std::get<ProjectedOutput>(output).projected_pair=projected_pair;
         auto statistics = deriveStatistics(mapping, candidates, selection,
             decision, std::get<ProjectedOutput>(output).disposition);
         if (const auto* failure = std::get_if<Failure>(&statistics)) return *failure;

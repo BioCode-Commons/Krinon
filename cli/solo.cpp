@@ -40,11 +40,12 @@ void parseSoloOption(SoloOptions& o,std::string_view flag,int argc,char** argv,i
         else throw fail();
     } else if (flag=="--soloFeatures") {
         o.features.clear();
-        o.junctions=false;
+        o.junctions=o.velocity=false;
         if (!more()) throw fail();
-        o.junctions_first=std::string_view(argv[i])=="SJ";
+        o.gene_first=std::string_view(argv[i])!="SJ" && std::string_view(argv[i])!="Velocyto";
         do {
             const auto name=next();
+            if (name=="Velocyto") { o.velocity=true; continue; }
             if (name=="SJ") { o.junctions=true; continue; }
             const auto it=std::find(featureNames.begin(),featureNames.end(),name);
             if (it==featureNames.end()) throw fail();
@@ -145,8 +146,10 @@ void prepareSolo(SoloOptions& o,std::vector<std::string>& files,bool alignment) 
         if (o.match!=BarcodeMatch::Exact && o.match!=BarcodeMatch::Single)
             throw std::invalid_argument("CB_samTagOut requires --soloCBmatchWLtype Exact or 1MM");
         o.features.clear();
-        o.junctions=o.junctions_first=false;
+        o.junctions=o.velocity=false;
     }
+    if (o.velocity && !o.has(GeneFeature::Gene))
+        throw std::invalid_argument("--soloFeatures Velocyto requires Gene");
     if (o.barcode_mate) {
         if (o.tag_only || files.size()>2 || o.barcode_mate>files.size())
             throw std::invalid_argument("--soloBarcodeMate requires an RNA mate and CB_UMI_Simple");

@@ -2,6 +2,7 @@
 #include "junctions.hpp"
 #include "partition.hpp"
 #include "read_tags.hpp"
+#include "velocity.hpp"
 #include "../quantification/transcript_index.hpp"
 
 #include <algorithm>
@@ -20,7 +21,9 @@ struct StoredHit {
     std::array<int,N> gene;
     std::uint32_t ordinal;
 };
-using Hit=StoredHit<featureNames.size()>;
+struct Hit : StoredHit<featureNames.size()> {
+    std::uint32_t velocity_model=0;
+};
 
 } // namespace
 
@@ -37,7 +40,8 @@ struct Processor::Impl {
     // Preserve the smaller on-disk record for one or two requested features.
     std::array<Partition<StoredHit<2>>,partitionCount> compact;
     std::array<Partition<Hit>,partitionCount> extended;
-    bool small() const { return options.features.size()<=2; }
+    bool small() const { return !velocity && options.features.size()<=2; }
+    std::unique_ptr<Velocity> velocity;
     Partition<Pending<Hit>> unresolved;
     std::unique_ptr<JunctionCounter> junctions;
     using Result=std::array<std::vector<Column>,featureNames.size()>;
@@ -45,6 +49,7 @@ struct Processor::Impl {
     Impl(const SoloOptions& opt,const std::filesystem::path& dir,const ReferenceMetadata& ref,
          const GeneIndex& index,unsigned n) :
         options(opt),barcodes(options),genes(index),threads(std::clamp(n,1u,8u)) {
+        if (opt.velocity) velocity=std::make_unique<Velocity>();
         if (opt.junctions) junctions=std::make_unique<JunctionCounter>(ref);
         if (opt.has(GeneFeature::Gene) || opt.has(GeneFeature::ExonFirst) || opt.has(GeneFeature::Ex50pAS))
             transcripts=std::make_unique<TranscriptIndex>(dir,ref,index.genes().size());
@@ -79,7 +84,7 @@ struct Processor::Impl {
             }
         }
     }
-    void add(const BarcodeRead& read,std::span<SamRecord> records,std::uint64_t ordinal) {
+    void add(const BarcodeRead& read,std::span<SamRecord> records,std::uint64_t ordinal,bool projected_pair) {
         auto m=barcodes.extract(read);
         increment(quality.barcode_q30,m.q30);
         if (barcodes.known()) increment(stats[m.status]);
@@ -94,7 +99,7 @@ struct Processor::Impl {
         }
         if (junctions && m.status>=Exact) junctions->add(options,m,read,records,mapped,multi);
         if (options.features.empty()) return;
-        Hit h{m.cell,m.umi,{},std::uint32_t(ordinal)};
+        Hit h{{m.cell,m.umi,{},std::uint32_t(ordinal)}};
         h.gene.fill(GeneAssignment::missing);
         std::optional<int> exonic;
         bool assigned=false;
@@ -111,7 +116,10 @@ struct Processor::Impl {
                 if (multi) increment(counts[AmbiguousMulti]);
             } else if (m.status==Exact) increment(counts[ExactMatch]);
         }
-        if (m.status<Exact || (!options.corrected && !assigned)) return;
+        if (m.status<Exact) return;
+        if (velocity && mapped && !multi)
+            h.velocity_model=velocity->classify(*transcripts,records,options.strand,projected_pair);
+        if (!options.corrected && !assigned && !h.velocity_model) return;
         if (m.status==Multiple) {
             unresolved.push({h,read,options});
         } else {
@@ -119,7 +127,7 @@ struct Processor::Impl {
             store(h);
         }
     }
-    void process(auto& partition,Result& columns) {
+    void process(auto& partition,Result& columns,std::vector<VelocityColumn>& velocity_columns) {
         auto hits=partition.take();
         std::erase_if(hits,[&](auto& h) {
             if (!(h.cell&requires_exact)) return false;
@@ -131,6 +139,7 @@ struct Processor::Impl {
         std::sort(hits.begin(),hits.end(),[](const auto& a,const auto& b){return a.cell<b.cell;});
         std::vector<Molecule> molecules;
         UmiCorrections changes;
+        std::vector<VelocityRead> velocity_reads;
         for (std::size_t begin=0,end=0;begin<hits.size();begin=end) {
             const auto cell=hits[begin].cell;
             while (end<hits.size() && hits[end].cell==cell) ++end;
@@ -140,11 +149,14 @@ struct Processor::Impl {
                     const auto g=hits[j].gene[i];
                     if (g>=0) molecules.push_back({std::uint32_t(g),hits[j].umi,1});
                 }
-                const bool record=options.corrected && i==0;
+                const bool correct_tags=options.corrected && i==0;
+                const bool classify=velocity && options.features[i]==GeneFeature::Gene;
+                const bool record=correct_tags || classify;
                 if (record) changes.clear();
                 if (!molecules.empty())
                     columns[i].push_back(countMolecules(cell,molecules,options,record ? &changes : nullptr));
                 if (!record) continue;
+                velocity_reads.clear();
                 for (auto j=begin;j<end;++j) {
                     const auto& h=hits[j];
                     const auto g=h.gene[i];
@@ -160,8 +172,12 @@ struct Processor::Impl {
                             if (it==molecules.end() || it->gene!=wanted.first || it->umi!=umi) umi=UINT32_MAX;
                         }
                     }
-                    tags.set(h.ordinal,cell,umi);
+                    if (correct_tags) tags.set(h.ordinal,cell,umi);
+                    if constexpr (requires { h.velocity_model; })
+                        if (classify && h.velocity_model) velocity_reads.push_back({umi,h.velocity_model});
                 }
+                if (!velocity_reads.empty())
+                    velocity_columns.push_back(velocity->collapse(cell,velocity_reads,*transcripts));
             }
         }
     }
@@ -181,6 +197,7 @@ struct Processor::Impl {
         });
         std::atomic<std::size_t> next{};
         std::vector<Result> local(threads);
+        std::vector<std::vector<VelocityColumn>> velocity_columns(threads);
         std::vector<std::vector<Column>> sj_columns(threads);
         std::vector<std::exception_ptr> failures(threads);
         std::vector<std::jthread> pool;
@@ -191,8 +208,8 @@ struct Processor::Impl {
                     if (k>=compact.size()) break;
                     if (junctions) junctions->count(k,barcodes,options,sj_columns[t]);
                     if (options.features.empty()) continue;
-                    if (small()) process(compact[k],local[t]);
-                    else process(extended[k],local[t]);
+                    if (small()) process(compact[k],local[t],velocity_columns[t]);
+                    else process(extended[k],local[t],velocity_columns[t]);
                 }
             } catch (...) {
                 failures[t]=std::current_exception();
@@ -207,12 +224,21 @@ struct Processor::Impl {
             writeFeature(dir/"SJ","SJ",options,barcodes,junctions->rows(),sj_columns[0],
                          junctions->stats,stats,quality,totals);
         }
+        std::vector<std::uint64_t> selected_cells;
         for (std::size_t i=0;i<options.features.size();++i) {
             const auto name=featureNames[static_cast<unsigned>(options.features[i])];
             auto& columns=local[0][i];
             for (unsigned t=1;t<threads;++t)
                 for (auto& col : local[t][i]) columns.push_back(std::move(col));
-            writeFeature(dir/name,name,options,barcodes,{genes.genes()},columns,feature[i],stats,quality,totals);
+            const bool save=velocity && options.features[i]==GeneFeature::Gene;
+            writeFeature(dir/name,name,options,barcodes,{genes.genes()},columns,feature[i],stats,quality,totals,
+                         save ? &selected_cells : nullptr);
+        }
+        if (velocity) {
+            for (unsigned t=1;t<threads;++t)
+                for (auto& col : velocity_columns[t]) velocity_columns[0].push_back(std::move(col));
+            writeVelocity(dir/"Velocyto",options,barcodes,genes.genes(),velocity_columns[0],
+                          selected_cells,stats,quality,totals);
         }
     }
 };
@@ -221,8 +247,8 @@ Processor::Processor(const SoloOptions& opt,const std::filesystem::path& dir,con
                      const GeneIndex& genes,unsigned threads)
     : impl_(std::make_unique<Impl>(opt,dir,ref,genes,threads)) {}
 Processor::~Processor()=default;
-void Processor::add(const BarcodeRead& read,std::span<SamRecord> records,std::uint64_t ordinal) {
-    impl_->add(read,records,ordinal);
+void Processor::add(const BarcodeRead& read,ProjectedOutput& output,std::uint64_t ordinal) {
+    impl_->add(read,output.records,ordinal,output.projected_pair);
 }
 void Processor::appendCorrected(std::uint64_t ordinal,std::string& bytes) const {
     impl_->tags.append(ordinal,impl_->barcodes,impl_->options.umi_len,bytes);
