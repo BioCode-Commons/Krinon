@@ -4,7 +4,7 @@
 #include "../output/sink.hpp"
 #include "../splice_junction/interface.hpp"
 
-#include <cstdio>
+#include "../common/temporary_file.hpp"
 
 namespace krinon::star2711b {
 
@@ -18,7 +18,7 @@ public:
     std::optional<ReadBatch> next();
     FragmentJunctions observations{};
 private:
-    std::unique_ptr<std::FILE,decltype(&std::fclose)> file_{nullptr,&std::fclose};
+    TemporaryFile file_;
     bool open_batch_=false;
     std::size_t batches_=0;
 };

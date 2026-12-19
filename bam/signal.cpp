@@ -5,6 +5,7 @@
 #include <array>
 #include <charconv>
 #include <cstdio>
+#include <memory>
 #include <fstream>
 #include <future>
 #include <map>
@@ -17,7 +18,8 @@ namespace {
 // avoids a second pass over the BAM and never needs a chromosome-sized array.
 struct Interval { std::uint32_t begin,end; double value; };
 class Track {
-    std::unique_ptr<std::FILE,decltype(&std::fclose)> file_{nullptr,std::fclose};
+    static constexpr auto close=[](std::FILE* f) noexcept { std::fclose(f); };
+    std::unique_ptr<std::FILE,decltype(close)> file_;
     std::vector<Interval> runs_;
     Interval last_{};
 

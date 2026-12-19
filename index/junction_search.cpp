@@ -75,9 +75,10 @@ SearchIndexBundle JunctionSearchTables::build(SearchIndexLease core,ReferenceLea
     out->identity_={std::string(krinon_search_extension_id),"runtime-junctions",1,
                     {},core->identity().artifact_sha256,core->identity().reference_semantic_id,{}};
     const auto k=std::min(14u,index.prefixBases());
-    // Eight samples at depth 14 keep the second pass below the working
-    // memory of the 16-sample disk layout even with a larger suffix array.
-    const unsigned samples=k==14 ? 8 : 16;
+    // Each extra rank sample at depth 14 costs 4^14 * 4 bytes (1 GiB).
+    // Four probes leave space for the enlarged suffix array and Solo.
+    // The ordinary exact interval search still resolves each probe gap.
+    const unsigned samples=k==14 ? 4 : 16;
     out->config_={k,samples};
     const auto n=sa.size();
     auto lengths=std::make_shared_for_overwrite<Byte[]>(n+1);

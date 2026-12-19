@@ -334,6 +334,9 @@ if(BUILD_TESTING)
 endif()
 
 if(BUILD_TESTING)
+    add_executable(solo_partition_test tests/solo/partition.cpp)
+    target_link_libraries(solo_partition_test PRIVATE krinon_solo)
+    add_test(NAME solo_partition COMMAND solo_partition_test)
     add_test(NAME twopass COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/twopass.py
         $<TARGET_FILE:krinon-refactored>)

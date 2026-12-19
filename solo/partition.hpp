@@ -1,6 +1,7 @@
 #pragma once
 
 #include "barcode.hpp"
+#include "../common/temporary_file.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -45,8 +46,7 @@ class Partition {
     static_assert(std::is_trivially_copyable_v<T>);
     static constexpr std::size_t capacity=(1<<20)/sizeof(T);
     std::mutex mutex_;
-    struct Close { void operator()(std::FILE* f) const { std::fclose(f); } };
-    std::unique_ptr<std::FILE,Close> file_;
+    TemporaryFile file_;
     std::size_t saved_=0;
     std::vector<T> buffer_;
 public:
@@ -74,9 +74,17 @@ public:
             file_.reset();
         }
         consume(buffer_);
+        saved_=0;
+        // Drop each completed partition's tail before building the matrix.
+        // Otherwise every spilled partition holds on to its final allocation.
+        std::vector<T>().swap(buffer_);
     }
     std::vector<T> take() {
-        if (!file_) return std::move(buffer_);
+        if (!file_) {
+            std::vector<T> result;
+            result.swap(buffer_);
+            return result;
+        }
         std::vector<T> result;
         result.reserve(saved_+buffer_.size());
         drain([&](const auto& part){result.insert(result.end(),part.begin(),part.end());});
