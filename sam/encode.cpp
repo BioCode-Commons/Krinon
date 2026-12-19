@@ -46,6 +46,10 @@ void appendRecord(std::string& output, const SamRecord& record) {
 
 } // namespace
 
+void appendSamRecords(std::string& output, const ProjectedOutput& projected) {
+    for (const auto& record : projected.records) appendRecord(output, record);
+}
+
 Result<EncodedFragment> encodeSam(const FragmentId& fragment,
                                   const ProjectedOutput& projected) {
     std::string output;

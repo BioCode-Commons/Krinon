@@ -51,8 +51,10 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& options) {
     try {
         if (options.threads == 0 || options.threads > 256)
             throw std::runtime_error("invalid worker count");
-        if (options.outSAMorder != "Paired")
-            throw std::runtime_error("input-order output has been removed; use Paired");
+        if (options.outSAMorder != "Paired" && options.outSAMorder != "PairedKeepInputOrder")
+            throw std::runtime_error("unknown SAM order");
+        auto output_options = options.output;
+        output_options.keep_input_order = options.outSAMorder == "PairedKeepInputOrder";
         checked(requireAvailableStitchBackend(options.mapping_backends.stitch));
         const auto job_started = std::chrono::system_clock::now();
         const bool krinon = options.mapping_backends.allKrinon();
@@ -115,6 +117,7 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& options) {
         auto sam = defaultStarSamConfig();
         sam.unmapped_within = options.outSAMunmappedWithin;
         sam.outSAMorder = options.outSAMorder;
+        sam.enabled = output_options.enabled();
         auto projector = makeStarSingleSamProjector();
         const auto sj_config = defaultStarSjOutputConfig();
         const SinglePipelineConfig pipeline_config{selection, filter, sj_config,
@@ -134,18 +137,24 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& options) {
         if (!profile) {
             InputSpec input_spec{Layout::SE, {}, {}, {}};
             input_spec.groups.push_back(InputGroup{{options.reads_fastq, {}}});
+            input_spec.readMapNumber = options.read_limit;
+            for (const auto& group : options.more_inputs) input_spec.groups.push_back(InputGroup{group});
             const auto& input_backend = fastqSourceBackend();
             if (options.io_backend != "pread" && options.io_backend != "mmap" && options.io_backend != "buffered")
                 throw std::runtime_error("unknown FASTQ IO backend");
             auto source = checked(input_backend.open(input_spec));
             const auto mapping_started = std::chrono::system_clock::now();
-            auto sink = checked(bufferedSamSinkBackend().open(
-                OutputFiles{options.output_sam, job_started, mapping_started, options.outFileNamePrefix}));
+            auto sink = checked(openAlignmentSink(
+            OutputFiles{options.output_sam, job_started, mapping_started, options.outFileNamePrefix},
+            output_options, *reference->view().metadata, options.threads));
             const auto coarse_started=Clock::now();
+            // Release the index with the last worker, before the coordinate sorter starts.
+            mapper.reset(); finder.reset(); index.reset();
+            WorkspaceFactory workspace = [pipeline, budget] { return pipeline->createWorkspace(budget); };
             auto aligned = checked(runParallelAlignment(*source, *sink, sam_header,
                 sj_config, *reference->view().metadata, options.threads, 1ULL<<20,
-                [pipeline, budget] { return pipeline->createWorkspace(budget); },
-                [pipeline](RawFragment&& raw, StageWorkspace& workspace,
+                std::move(workspace),
+                [pipeline=std::move(pipeline)](RawFragment&& raw, StageWorkspace& workspace,
                            LegacyRandomState& rng) -> Result<FragmentEffects> {
                     // The local FASTQ source was opened with Layout::SE: it constructs
                     // exactly mate 0 with quality after validating each external record.
@@ -160,13 +169,16 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& options) {
         }
         InputSpec input_spec{Layout::SE, {}, {}, {}};
         input_spec.groups.push_back(InputGroup{{options.reads_fastq, {}}});
+        input_spec.readMapNumber = options.read_limit;
+        for (const auto& group : options.more_inputs) input_spec.groups.push_back(InputGroup{group});
         if (options.io_backend != "pread" && options.io_backend != "mmap" && options.io_backend != "buffered")
             throw std::runtime_error("unknown FASTQ IO backend");
         const auto& input_backend = fastqSourceBackend();
         auto source = checked(input_backend.open(input_spec));
         const auto mapping_started = std::chrono::system_clock::now();
-        auto sink = checked(bufferedSamSinkBackend().open(
-            OutputFiles{options.output_sam, job_started, mapping_started, options.outFileNamePrefix}));
+        auto sink = checked(openAlignmentSink(
+            OutputFiles{options.output_sam, job_started, mapping_started, options.outFileNamePrefix},
+            output_options, *reference->view().metadata, options.threads));
         const auto mapping_wall_started = Clock::now();
         checked(sink->begin(sam_header));
         const bool concurrent_output = sink->concurrentWrites();
@@ -185,6 +197,7 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& options) {
                 if (error.empty())
                     error = failure.what();
                 stopped.store(true);
+                sink->stopWaiting();
                 if (concurrent_input) source->cancel();
             }
         };
@@ -273,7 +286,7 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& options) {
                                     decision, reference->view(), sam, selection, stitch_config, *sam_workspace));
                                 batch_statistics.push_back(checked(deriveStatistics(read.mapping.view(),
                                     candidates, selected, decision, projected.disposition)));
-                                output.fragments.push_back(checked(encodeSam(read.original.id, projected)));
+                                checked(sink->append(output, read.original.id, projected));
                                 ++timing.reads;
                                 timing.records += projected.records.size();
                                 timing.sam_seconds += elapsed(started);
@@ -306,6 +319,7 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& options) {
             sink->cancel();
             throw std::runtime_error(error);
         }
+        pipeline.reset(); mapper.reset(); finder.reset(); index.reset();
         auto finished = finishConcurrentAlignment(reductions, *sink, sj_config, *reference->view().metadata);
         if (std::holds_alternative<Failure>(finished)) { source->cancel(); sink->cancel(); }
         checked(std::move(finished));

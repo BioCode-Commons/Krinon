@@ -84,7 +84,10 @@ add_library(krinon_sj STATIC splice_junction/star_junction.cpp splice_junction/t
 target_link_libraries(krinon_sj PUBLIC krinon_contracts)
 add_library(krinon_stats STATIC statistics/star_statistics.cpp)
 target_link_libraries(krinon_stats PUBLIC krinon_contracts)
-add_library(krinon_output STATIC output/file_sink.cpp)
+find_package(ZLIB REQUIRED)
+add_library(krinon_output STATIC output/file_sink.cpp output/stream_sink.cpp
+    output/bam_sink.cpp output/bam_codec.cpp output/bgzf.cpp output/bam_sort.cpp)
+target_link_libraries(krinon_output PRIVATE ZLIB::ZLIB Threads::Threads)
 target_link_libraries(krinon_output PUBLIC krinon_sam krinon_stats)
 
 add_library(krinon_single_mapping STATIC pipeline/single_end/mapping_composition.cpp pipeline/single_end/anchor_pair.cpp)

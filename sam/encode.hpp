@@ -11,6 +11,7 @@ struct EncodedFragment {
     std::vector<std::byte> sam;
     std::array<std::vector<std::byte>, 2> unmapped_fastx;
 };
+void appendSamRecords(std::string&, const ProjectedOutput&);
 Result<EncodedFragment> encodeSam(const FragmentId&, const ProjectedOutput&);
 Result<std::vector<std::byte>> encodeSamHeader(const ReferenceMetadata&,
     const SamConfig&, const BaselineIdentity&);

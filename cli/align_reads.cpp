@@ -18,6 +18,9 @@ int runAlignReads(int argc, char** argv) {
         std::string backend = "pread", outSAMorder = "Paired";
         krinon::star2711b::MappingBackendOptions mapping_backends;
         krinon::star2711b::OverlapConfig overlap{};
+        krinon::star2711b::OutputOptions output;
+        std::optional<std::uint64_t> limit;
+        bool disable_output = false;
         bool explicit_backends = false;
         bool within = false, profile = false, runtime_profile = false;
         for (int i = 1; i < argc;) {
@@ -36,9 +39,14 @@ int runAlignReads(int argc, char** argv) {
                     readFilesIn.emplace_back(argv[i++]);
                 if (readFilesIn.empty() || readFilesIn.size() > 2)
                     throw std::invalid_argument("--readFilesIn requires one or two FASTQ paths");
-                for (const auto& path : readFilesIn)
-                    if (path.find(',') != std::string::npos)
-                        throw std::invalid_argument("comma-separated read file lists are not implemented");
+            } else if (flag == "--readMapNumber") {
+                const auto token = value();
+                if (token == "-1") { limit.reset(); continue; }
+                std::uint64_t n = 0;
+                auto [end, ec] = std::from_chars(token.data(), token.data() + token.size(), n);
+                if (ec != std::errc{} || end != token.end() || !n)
+                    throw std::invalid_argument("invalid --readMapNumber");
+                limit = n;
             } else if (flag == "--outFileNamePrefix") outFileNamePrefix = value();
             else if (flag == "--runThreadN" || flag == "--threads") {
                 const auto token = value();
@@ -47,7 +55,46 @@ int runAlignReads(int argc, char** argv) {
                     runThreadN == 0 || runThreadN > 256)
                     throw std::invalid_argument("--runThreadN must be between 1 and 256");
             } else if (flag == "--outSAMtype") {
-                if (value() != "SAM") throw std::invalid_argument("only --outSAMtype SAM is implemented");
+                const auto type = value();
+                output.sam = type == "SAM";
+                output.bam_unsorted = output.bam_sorted = false;
+                if (type == "BAM") {
+                    while (i < argc && !std::string_view(argv[i]).starts_with("--")) {
+                        const auto order = value();
+                        if (order == "Unsorted") output.bam_unsorted = true;
+                        else if (order == "SortedByCoordinate") output.bam_sorted = true;
+                        else throw std::invalid_argument("unknown BAM ordering");
+                    }
+                    if (!output.bam_unsorted && !output.bam_sorted)
+                        throw std::invalid_argument("BAM requires an ordering");
+                } else if (!output.sam && type != "None")
+                    throw std::invalid_argument("invalid --outSAMtype");
+            } else if (flag == "--outTmpDir") {
+                const auto path = value();
+                if (path != "-") output.temp_dir = path;
+            } else if (flag == "--outBAMsortingThreadN" || flag == "--outBAMsortingBinsN" ||
+                       flag == "--limitBAMsortRAM") {
+                const auto token = value();
+                std::uint64_t n{};
+                auto [end, ec] = std::from_chars(token.data(), token.data()+token.size(), n);
+                if (ec != std::errc{} || end != token.end() ||
+                    (flag == "--outBAMsortingThreadN" && n > 256) ||
+                    (flag == "--outBAMsortingBinsN" && (n == 0 || n > 65536)))
+                    throw std::invalid_argument("invalid " + std::string(flag));
+                if (flag == "--outBAMsortingThreadN") output.sort_threads = n;
+                else if (flag == "--outBAMsortingBinsN") output.bins = n;
+                else output.sort_memory = n;
+            } else if (flag == "--outBAMcompression") {
+                const auto token = value();
+                auto [end, ec] = std::from_chars(token.data(), token.data()+token.size(), output.compression);
+                if (ec != std::errc{} || end != token.end() || output.compression < -1 || output.compression > 9)
+                    throw std::invalid_argument("--outBAMcompression requires -1 to 9");
+            } else if (flag == "--outSAMmode") {
+                const auto mode = value();
+                output.no_quality = mode == "NoQS";
+                disable_output = mode == "None";
+                if (mode != "Full" && !disable_output && !output.no_quality)
+                    throw std::invalid_argument("invalid --outSAMmode");
             } else if (flag == "--outSAMunmapped") {
                 const auto mode = value();
                 if (mode != "None" && mode != "Within")
@@ -55,8 +102,8 @@ int runAlignReads(int argc, char** argv) {
                 within = mode == "Within";
             } else if (flag == "--outSAMorder") {
                 outSAMorder = value();
-                if (outSAMorder != "Paired")
-                    throw std::invalid_argument("--outSAMorder only supports Paired; input-order output has been removed");
+                if (outSAMorder != "Paired" && outSAMorder != "PairedKeepInputOrder")
+                    throw std::invalid_argument("invalid --outSAMorder");
             } else if (flag == "--peOverlapNbasesMin" || flag == "--peOverlapMMp") {
                 if (!parseOverlapOption(flag, value(), overlap))
                     throw std::invalid_argument("invalid value for " + std::string(flag));
@@ -79,6 +126,27 @@ int runAlignReads(int argc, char** argv) {
         if (readFilesIn.empty()) throw std::invalid_argument("--readFilesIn is required");
         if (profile && readFilesIn.size() == 2)
             throw std::invalid_argument("--profile-stages currently supports single-end reads only");
+        if (disable_output) output.sam = output.bam_sorted = output.bam_unsorted = false;
+        if (!output.sam && outSAMorder == "PairedKeepInputOrder")
+            throw std::invalid_argument("PairedKeepInputOrder requires SAM output");
+        std::vector<std::array<std::filesystem::path, 2>> groups;
+        for (std::size_t mate = 0; mate < readFilesIn.size(); ++mate) {
+            const auto& names = readFilesIn[mate];
+            std::size_t start = 0, index = 0;
+            for (;;) {
+                const auto end = names.find(',', start);
+                auto path = names.substr(start, end - start);
+                if (path.empty()) throw std::invalid_argument("empty FASTQ path");
+                if (!mate) groups.emplace_back();
+                if (index == groups.size()) throw std::invalid_argument("unequal mate file lists");
+                groups[index++][mate] = std::move(path);
+                if (end == std::string::npos) break;
+                start = end + 1;
+            }
+            if (index != groups.size()) throw std::invalid_argument("unequal mate file lists");
+        }
+        const auto first = groups.front();
+        groups.erase(groups.begin());
         std::string command;
         for (int i = 0; i < argc; ++i) {
             if (i) command += ' ';
@@ -90,13 +158,13 @@ int runAlignReads(int argc, char** argv) {
         if (!explicit_backends)
             mapping_backends = MappingBackendOptions::singleEndDefaults(genomeDir);
         if (readFilesIn.size() == 1) {
-            return runAlignSingleSam(SingleSamOptions{genomeDir, readFilesIn[0], sam,
+            return runAlignSingleSam(SingleSamOptions{genomeDir, first[0], sam,
                 std::move(command), profile, runThreadN, backend, outFileNamePrefix, within,
-                outSAMorder, mapping_backends}, runtime_profile);
+                outSAMorder, mapping_backends, output, limit, std::move(groups)}, runtime_profile);
         }
-        return runAlignPairedSam(PairedSamOptions{genomeDir, readFilesIn[0], readFilesIn[1],
+        return runAlignPairedSam(PairedSamOptions{genomeDir, first[0], first[1],
             sam, std::move(command), runThreadN, backend, outFileNamePrefix, within,
-            outSAMorder, mapping_backends, overlap}, runtime_profile);
+            outSAMorder, mapping_backends, overlap, output, limit, std::move(groups)}, runtime_profile);
     } catch (const std::exception& error) {
         std::cerr << "alignReads: " << error.what() << '\n';
         return 2;

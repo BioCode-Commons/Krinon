@@ -148,9 +148,9 @@ with tempfile.TemporaryDirectory(prefix="krinon-star-cli-") as temp:
                     Path(prefix+"SJ.out.tab").read_bytes(),statistics(Path(prefix+"Log.final.out")))
             if expected is None: expected=actual
             else: assert actual==expected, (paired,threads,io,profile)
-    for args in (["--outSAMorder", "PairedKeepInputOrder"], ["--runThreadN", "0"], ["--runThreadN", "x"], ["--genomeDir"],
+    for args in (["--outSAMorder", "invalid"], ["--runThreadN", "0"], ["--runThreadN", "x"], ["--genomeDir"],
                  ["--readFilesIn"], ["--readFilesIn", "a", "b", "c"],
-                 ["--readFilesIn", "a,b"], ["--outSAMtype", "BAM"],
+                 ["--readFilesIn", "a,,b"], ["--outSAMtype", "BAM"],
                  ["--outSAMunmapped", "Within", "KeepPairs"],
                  ["--runMode", "unknown"], ["--unknown", "x"],
                  ["--readFilesIn", *mates, "--profile-stages"]):

@@ -101,6 +101,7 @@ Result<ParallelAlignReport> runParallelAlignment(
         std::lock_guard lock(failure_mutex);
         if (!failure) failure = std::move(error);
         stopped.store(true, std::memory_order_relaxed);
+        sink.stopWaiting();
         // Concurrent sources may be asleep waiting for a block or buffer lease.
         if (source.concurrentReads()) source.cancel();
     };
@@ -135,7 +136,7 @@ Result<ParallelAlignReport> runParallelAlignment(
                             if (stopped.load(std::memory_order_relaxed)) return;
                             auto effects = unwrap(compute(std::move(fragment), *workspace, random));
                             done.sam_records += effects.output.records.size();
-                            done.output.fragments.push_back(unwrap(encodeSam(effects.fragment, effects.output)));
+                            unwrap(sink.append(done.output, effects.fragment, effects.output));
                             done.junctions.push_back(std::move(effects.junctions));
                             done.statistics.push_back(effects.statistics);
                         }
@@ -153,6 +154,7 @@ Result<ParallelAlignReport> runParallelAlignment(
     } catch (const FailureException& error) { fail(error.failure); }
       catch (const std::exception& error) { fail(runtimeFailure(error.what())); }
     for (auto& worker : workers) worker.join();
+    workspace_factory = {}; compute = {};
     if (!failure) {
         auto result = finishConcurrentAlignment(reductions, sink, config, metadata);
         if (const auto* error = std::get_if<Failure>(&result)) failure = *error;

@@ -6,6 +6,7 @@
 #include <optional>
 #include "../common/types.hpp"
 #include "mapping_backends.hpp"
+#include "../output/options.hpp"
 #include "../pipeline/paired_end/overlap_config.hpp"
 
 namespace krinon::star2711b {
@@ -23,6 +24,9 @@ struct PairedSamOptions {
     std::string outSAMorder = "Paired";
     MappingBackendOptions mapping_backends;
     OverlapConfig overlap{};
+    OutputOptions output{};
+    std::optional<std::uint64_t> read_limit;
+    std::vector<std::array<std::filesystem::path, 2>> more_inputs;
 };
 
 struct PairedSamReport {

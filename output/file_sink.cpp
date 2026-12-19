@@ -52,20 +52,7 @@ public:
             fd_ = -1;
             if (::close(fd) != 0) return ioFailure("failed to close SAM output");
         }
-        const auto finished = std::chrono::system_clock::now();
-        std::ofstream sj(files_.outFileNamePrefix.value_or(files_.sam.string()+".")+"SJ.out.tab", std::ios::binary);
-        if (!sj) return ioFailure("cannot open SJ output");
-        sj.write(reinterpret_cast<const char*>(sj_table.data()),
-                 static_cast<std::streamsize>(sj_table.size()));
-        sj.close();
-        if (!sj) return ioFailure("failed to write SJ table");
-        std::ofstream log(files_.outFileNamePrefix.value_or(files_.sam.string()+".")+"Log.final.out");
-        if (!log) return ioFailure("cannot open statistics output");
-        log << formatStarFinalStatistics(stats.totals, files_.job_started,
-                                         files_.mapping_started, finished);
-        log.close();
-        if (!log) return ioFailure("failed to write statistics");
-        return std::monostate{};
+        return writeRunSummary(files_, sj_table, stats);
     }
     void cancel() noexcept override {
         if (fd_ >= 0) { ::close(fd_); fd_ = -1; }
@@ -100,6 +87,24 @@ public:
 };
 
 } // namespace
+
+Status writeRunSummary(const OutputFiles& files, std::span<const std::byte> sj_table,
+                       const WorkerStatistics& stats) {
+    const auto finished = std::chrono::system_clock::now();
+    std::ofstream sj(files.outFileNamePrefix.value_or(files.sam.string()+".")+"SJ.out.tab", std::ios::binary);
+    if (!sj) return ioFailure("cannot open SJ output");
+    sj.write(reinterpret_cast<const char*>(sj_table.data()),
+             static_cast<std::streamsize>(sj_table.size()));
+    sj.close();
+    if (!sj) return ioFailure("failed to write SJ table");
+    std::ofstream log(files.outFileNamePrefix.value_or(files.sam.string()+".")+"Log.final.out");
+    if (!log) return ioFailure("cannot open statistics output");
+    log << formatStarFinalStatistics(stats.totals, files.job_started,
+                                     files.mapping_started, finished);
+    log.close();
+    if (!log) return ioFailure("failed to write statistics");
+    return std::monostate{};
+}
 
 const IOutputSinkBackend& bufferedSamSinkBackend() {
     static const FileBackend backend;

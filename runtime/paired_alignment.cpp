@@ -41,8 +41,10 @@ void checked(Status value) {
 Result<PairedSamReport> runPairedSam(const PairedSamOptions& options) {
     const auto initialization_started=std::chrono::steady_clock::now();
     try {
-        if (options.outSAMorder != "Paired")
-            throw std::runtime_error("input-order output has been removed; use Paired");
+        if (options.outSAMorder != "Paired" && options.outSAMorder != "PairedKeepInputOrder")
+            throw std::runtime_error("unknown SAM order");
+        auto output_options = options.output;
+        output_options.keep_input_order = options.outSAMorder == "PairedKeepInputOrder";
         if (!options.threads || options.threads > 256)
             throw std::runtime_error("invalid worker count");
         checked(requireAvailableStitchBackend(options.mapping_backends.stitch));
@@ -106,6 +108,7 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& options) {
         auto sam = defaultStarSamConfig();
         sam.unmapped_within = options.outSAMunmappedWithin;
         sam.outSAMorder = options.outSAMorder;
+        sam.enabled = output_options.enabled();
         PairedSamConfig paired_sam{sam, false};
         auto projector = makeStarPairedSamProjector();
         const auto sj_config = defaultStarSjOutputConfig();
@@ -125,18 +128,24 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& options) {
             *reference->view().metadata, sam, baseline));
         InputSpec input_spec{Layout::PE, {}, {}, {}};
         input_spec.groups.push_back(InputGroup{{options.mate1_fastq, options.mate2_fastq}});
+        input_spec.readMapNumber = options.read_limit;
+        for (const auto& group : options.more_inputs) input_spec.groups.push_back(InputGroup{group});
         const auto& input_backend = fastqSourceBackend();
         if (options.io_backend != "pread" && options.io_backend != "mmap" && options.io_backend != "buffered")
             throw std::runtime_error("unknown FASTQ IO backend");
         auto source = checked(input_backend.open(input_spec));
         const auto mapping_started = std::chrono::system_clock::now();
-        auto sink = checked(bufferedSamSinkBackend().open(
-            OutputFiles{options.output_sam, job_started, mapping_started, options.outFileNamePrefix}));
+        auto sink = checked(openAlignmentSink(
+            OutputFiles{options.output_sam, job_started, mapping_started, options.outFileNamePrefix},
+            output_options, *reference->view().metadata, options.threads));
         const auto coarse_started=std::chrono::steady_clock::now();
+        // Release the index with the last worker, before the coordinate sorter starts.
+        mapper.reset(); finder.reset(); index.reset(); merged_mapper.reset();
+        WorkspaceFactory workspace = [pipeline, budget] { return pipeline->createWorkspace(budget); };
         auto report = checked(runParallelAlignment(*source, *sink, sam_header,
             sj_config, *reference->view().metadata, options.threads, 1ULL<<20,
-            [pipeline, budget] { return pipeline->createWorkspace(budget); },
-            [pipeline](RawFragment&& raw, StageWorkspace& workspace,
+            std::move(workspace),
+            [pipeline=std::move(pipeline)](RawFragment&& raw, StageWorkspace& workspace,
                        LegacyRandomState& rng) -> Result<FragmentEffects> {
                 if (raw.layout != Layout::PE || !raw.mates[0] || !raw.mates[1])
                     return Failure{ErrorKind::Input, Stage::Input, raw.id, 1,

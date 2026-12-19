@@ -322,3 +322,9 @@ if(BUILD_TESTING)
     add_test(NAME stitch_difference_explanations COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/test_stitch_explanations.py)
 endif()
+
+if(BUILD_TESTING)
+    add_test(NAME bam_output COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/bam_output.py
+        $<TARGET_FILE:krinon-refactored>)
+endif()
