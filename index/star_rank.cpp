@@ -2,6 +2,7 @@
 #include "wide_suffix_array.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -117,6 +118,65 @@ void normalizeStarSuffixRanks(std::span<std::uint32_t> suffixes,
     std::span<const std::uint8_t> sequence, std::uint64_t real_length,
     std::uint64_t synthetic_length, std::uint32_t suffix_length_max) {
     normalize(suffixes, sequence, real_length, synthetic_length, suffix_length_max);
+}
+
+void detail::normalizeCompactRanks(std::span<std::uint64_t> suffixes,
+    std::span<std::uint8_t> sequence, std::uint64_t real, std::uint64_t synthetic,
+    std::uint32_t limit, int runThreadN) {
+    if (!limit) throw std::invalid_argument("empty STAR suffix comparison");
+    std::vector<std::uint64_t> equal((suffixes.size()+63)/64);
+    // Symbols occupy three bits. For unlimited comparisons, equal suffixes
+    // must reach padding together. Equal distances modulo 32 remain equal at
+    // each subsequent character. The exact comparison still checks every tie.
+    std::size_t run=0,longest=0;
+    for (std::size_t i=sequence.size();i-- > 0;) {
+        run=sequence[i]==6 ? 0 : run+1;
+        longest=std::max(longest,run);
+        sequence[i]|=static_cast<std::uint8_t>(run<<3);
+    }
+    const auto restore=[&] { for (auto& b:sequence) b&=7; };
+    // Truncation can create ties at different distances to padding.
+    const bool filter=longest<limit;
+    if (!filter) restore();
+    const auto threads=suffixConstructionThreads(sequence.size(),runThreadN);
+#if defined(_OPENMP)
+    #pragma omp parallel num_threads(threads)
+#endif
+    {
+        ComparisonCache cache;
+#if defined(_OPENMP)
+        #pragma omp for schedule(static)
+#endif
+        for (std::size_t block=0;block<equal.size();++block) {
+            std::uint64_t flags=0;
+            const auto end=std::min(suffixes.size(),(block+1)*64);
+            for (auto i=std::max<std::size_t>(1,block*64);i<end;++i) {
+                const auto left=suffixes[i-1],right=suffixes[i];
+                if (sequence[left]==sequence[right] && sameStarSuffix(sequence,left,right,limit,&cache))
+                    flags|=std::uint64_t{1}<<(i%64);
+            }
+            equal[block]=flags;
+        }
+    }
+    (void)threads;
+    if (filter) restore();
+    // Bit i joins ranks i-1 and i. Carry a pending equal run across words.
+    std::size_t first=0,last=0;
+    const auto order=[&] {
+        if (last>first) std::sort(suffixes.begin()+first,suffixes.begin()+last,
+            [&](auto a,auto b) {return starCoordinate(a,real,synthetic)<starCoordinate(b,real,synthetic);});
+    };
+    for (std::size_t block=0;block<equal.size();++block) {
+        for (auto bits=equal[block]; bits; bits&=bits-1) {
+            const auto rank=block*64+std::countr_zero(bits);
+            if (last!=rank) {
+                order();
+                first=rank-1;
+            }
+            last=rank+1;
+        }
+    }
+    order();
 }
 
 void detail::normalizeStarSuffixRanks64(std::span<std::uint64_t> suffixes,

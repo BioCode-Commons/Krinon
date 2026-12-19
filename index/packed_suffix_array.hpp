@@ -51,6 +51,11 @@ public:
                       std::uint64_t physical_length);
     PackedSuffixArray(std::span<const std::uint64_t> values,
                       std::uint64_t physical_length);
+    static constexpr std::size_t packBlock=1u<<24;
+    // Consume the sorting workspace in bounded blocks, discarding processed
+    // pages. Skip the leading sentinel when the builder supplies one.
+    static PackedSuffixArray consume(std::vector<std::uint64_t> values,std::size_t skip,
+                                     std::uint64_t physical_length,int threads);
     static PackedSuffixArray fromBytes(std::uint8_t width, std::size_t count,
                                        std::vector<std::uint8_t> bytes);
     // Read-only owner-backed view; the caller supplies seven readable guard

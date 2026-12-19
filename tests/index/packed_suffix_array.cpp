@@ -21,6 +21,11 @@ int main() {
             for (std::size_t i = 0; i < values.size(); ++i)
                 values[i] = i%3 == 0 ? physical-1 : (i*104729)%physical;
             const PackedSuffixArray packed(values, physical);
+            auto workspace=values;
+            workspace.insert(workspace.begin(),physical);
+            const auto chunks=PackedSuffixArray::consume(std::move(workspace),1,physical,2);
+            if (!std::ranges::equal(chunks.packedBytes(),packed.packedBytes()))
+                throw std::runtime_error("chunked suffix packing differs");
             std::vector<std::uint8_t> expected((values.size()*width+7)/8, 0);
             for (std::size_t rank = 0; rank < values.size(); ++rank)
                 for (unsigned bit = 0; bit < width; ++bit)

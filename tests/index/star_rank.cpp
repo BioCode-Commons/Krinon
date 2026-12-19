@@ -47,6 +47,13 @@ int main() {
         }
         auto actual = suffixes;
         krinon::star2711b::detail::normalizeStarSuffixRanks64(actual, sequence, sequence.size(), 0, limit);
+        auto compact=suffixes;
+        auto text=sequence;
+        krinon::star2711b::detail::normalizeCompactRanks(compact,text,sequence.size(),0,limit,3);
+        if (compact!=expected || text!=sequence) {
+            std::cerr << "compact rank mismatch: limit=" << limit << '\n';
+            return 1;
+        }
         if (actual != expected) {
             std::cerr << "STAR repeat/finite-prefix rank mismatch: limit=" << limit << '\n';
             return 1;

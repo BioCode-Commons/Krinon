@@ -73,7 +73,9 @@ Result<BuildParameters> buildParameters(const BackendOptions& options) {
 
 // The optional sparse prefix ranges only accelerate construction. When
 // space is tight, decode prefixes directly from the final packed array.
-bool usePrefixRanges(const GenomeReferenceData& ref,const BuildParameters& options) {
+constexpr std::size_t compactThreshold=1ULL<<20;
+
+bool usePrefixRanges(const GenomeReferenceData& ref,const BuildParameters& options,bool builtin) {
     if (!options.ram) return true;
     const std::uint64_t length=ref.storage().forward.size()+ref.synthetic().size();
     const auto physical=2*length+80;
@@ -81,15 +83,22 @@ bool usePrefixRanges(const GenomeReferenceData& ref,const BuildParameters& optio
     const auto directory=PackedSuffixArray::requiredBytes(StarPrefixIndex::entryCount(options.prefix_bases),
                                                           StarPrefixIndex::width(length))+7;
     const auto dense=8*(physical+1);
-    // Text plus dense ranks and two normalization buffers, packing after
-    // releasing text, then the directory after releasing the dense ranks.
-    const auto working=std::max({dense+3*physical,dense+packed,packed+directory});
+    const bool compact=builtin && physical>=compactThreshold;
+    // In the compact path the flags and packing workspace have disjoint
+    // lifetimes. The prefix scan reads packed positions after dense ranks die.
+    auto packing=packed;
+#if defined(__linux__)
+    packing=std::min<std::uint64_t>(packed,PackedSuffixArray::packBlock*8+7);
+#endif
+    const auto working=compact ?
+        std::max({dense+physical+std::max((physical+7)/8,packing),physical+packed,packed+directory}) :
+        std::max({dense+3*physical,dense+packed,packed+directory});
     const auto resident=length+40+ref.junctions().size()*sizeof(SjdbEntry);
     const auto ranges=std::min<std::uint64_t>(physical,1ULL<<(2*options.prefix_bases))*sizeof(PrefixRange);
     if (resident+working>options.ram)
         throw std::length_error("--limitGenomeGenerateRAM too low for index tables, need "+
                                 std::to_string(resident+working)+" bytes");
-    return resident+working+3*ranges<=options.ram;
+    return resident+(compact ? physical+packed : working)+3*ranges<=options.ram;
 }
 
 std::string optionsHash(const BuildParameters& parameters, std::string_view algorithm,
@@ -104,9 +113,9 @@ std::string optionsHash(const BuildParameters& parameters, std::string_view algo
     return hash.finish();
 }
 
-template<class Position>
+template<class Suffixes>
 std::vector<PrefixRange> buildPrefixes(std::span<const std::uint8_t> sequence,
-    std::span<const Position> suffixes, std::uint32_t bases, int runThreadN) {
+    const Suffixes& suffixes, std::uint32_t bases, int runThreadN) {
     const auto domain = std::uint64_t{1} << (2*bases);
     auto scan = [&](std::uint64_t first, std::uint64_t last, std::uint64_t reserve) {
         std::vector<PrefixRange> result;
@@ -243,7 +252,8 @@ Result<SearchIndexLease> SuffixArrayIndexBackend::build(const SearchIndexRequest
     PackedSuffixArray packed;
     std::vector<PrefixRange> prefixes;
     try {
-        const bool ranges=usePrefixRanges(*concrete,options);
+        const bool builtin=dynamic_cast<const SaisSuffixArrayBuilder*>(builder_.get());
+        const bool ranges=usePrefixRanges(*concrete,options,builtin);
         sequence = makeStarPhysicalSequence(*concrete, 1);
         auto finish = [&]<class Position>(std::vector<Position> all) {
             if (all.size() != sequence.size()+1)
@@ -265,9 +275,26 @@ Result<SearchIndexLease> SuffixArrayIndexBackend::build(const SearchIndexRequest
             std::vector<std::uint8_t>().swap(sequence);
             packed=PackedSuffixArray(all,physical);
         };
-        if (dynamic_cast<const SaisSuffixArrayBuilder*>(builder_.get()))
-            finish(detail::buildSuffixArraySais64(sequence, options.runThreadN));
-        else {
+        if (builtin) {
+            auto all=detail::buildSuffixArraySais64(sequence,options.runThreadN);
+            if (sequence.size()<compactThreshold) {
+                finish(std::move(all));
+            } else {
+                // The implicit sentinel is rank zero. SAIS sorts the shifted
+                // alphabet 1..4 before N and padding, so no compaction copy.
+                const auto end=std::partition_point(all.begin()+1,all.end(),
+                    [&](auto i) { return sequence[i]<=4; });
+                all.resize(end-all.begin());
+                detail::normalizeCompactRanks(std::span(all).subspan(1),sequence,
+                    concrete->storage().forward.size(),concrete->synthetic().size(),
+                    options.suffix_length_max,options.runThreadN);
+                const int threads=detail::suffixConstructionThreads(sequence.size(),options.runThreadN);
+                packed=PackedSuffixArray::consume(std::move(all),1,sequence.size(),threads);
+                if (ranges)
+                    prefixes=buildPrefixes(sequence,packed,options.prefix_bases,options.runThreadN);
+                std::vector<std::uint8_t>().swap(sequence);
+            }
+        } else {
             // Keep existing caller-supplied 32-bit builder implementations ABI/source-compatible.
             if (sequence.size() >= std::numeric_limits<std::uint32_t>::max())
                 throw std::length_error("configured custom builder only supports 32-bit positions");
