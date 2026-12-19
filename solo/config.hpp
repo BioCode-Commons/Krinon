@@ -33,7 +33,8 @@ inline constexpr std::array featureNames{"Gene","GeneFull","GeneFull_ExonOverInt
 
 struct SoloOptions {
     bool enabled = false;
-    bool smart=false, complex=false;
+    bool smart=false, complex=false, read_stats=false;
+    std::vector<std::string> mitochondrial{"chrM","M","MT"};
     std::vector<std::filesystem::path> whitelist_parts;
     std::vector<std::string> cb_positions;
     std::string umi_position,adapter;

@@ -4,6 +4,7 @@
 #include "read_tags.hpp"
 #include "velocity.hpp"
 #include "smartseq.hpp"
+#include "cell_stats.hpp"
 #include "multimappers.hpp"
 #include "../quantification/transcript_index.hpp"
 
@@ -46,7 +47,11 @@ struct Processor::Impl {
     std::unique_ptr<Velocity> velocity;
     std::unique_ptr<SmartSeq> smart;
     std::unique_ptr<MultiGenes> multiple;
-    Partition<Pending<Hit>> unresolved;
+    struct UnresolvedHit : Pending<Hit> { ReadFlags flags; };
+    struct SingleMatch { std::uint64_t cell; ReadFlags flags; };
+    Partition<UnresolvedHit> unresolved;
+    Partition<SingleMatch> delayed_stats;
+    std::unique_ptr<CellStats> cell_stats;
     std::unique_ptr<JunctionCounter> junctions;
     using Result=std::array<std::vector<Column>,featureNames.size()>;
 
@@ -54,6 +59,8 @@ struct Processor::Impl {
          const GeneIndex& index,unsigned n) :
         options(opt),barcodes(options),genes(index),threads(std::clamp(n,1u,8u)) {
         if (!opt.distributions.empty()) multiple=std::make_unique<MultiGenes>();
+        if (opt.read_stats && !opt.features.empty() && !opt.tag_only)
+            cell_stats=std::make_unique<CellStats>(options);
         if (opt.smart) smart=std::make_unique<SmartSeq>();
         if (opt.velocity) velocity=std::make_unique<Velocity>();
         if (opt.junctions) junctions=std::make_unique<JunctionCounter>(ref);
@@ -70,9 +77,10 @@ struct Processor::Impl {
         for (std::size_t i=0;i<options.features.size();++i)
             if (h.gene[i]>=0 || h.gene[i]<GeneAssignment::ambiguous) increment(feature[i][status]);
     }
-    int assignment(GeneFeature mode,std::span<const SamRecord> records,std::optional<int>& exonic) const {
+    int assignment(GeneFeature mode,std::span<const SamRecord> records,std::optional<int>& exonic,
+                   unsigned* priority=nullptr) const {
         if (mode==GeneFeature::Full) return genes.assign(records).gene[options.strand];
-        if (mode==GeneFeature::Ex50pAS) return transcripts->exonPriority(records,options.strand);
+        if (mode==GeneFeature::Ex50pAS) return transcripts->exonPriority(records,options.strand,nullptr,priority);
         if (!exonic) exonic=transcripts->assign(records).gene[options.strand];
         if (mode==GeneFeature::ExonFirst && *exonic==GeneAssignment::missing)
             return genes.containing(records).gene[options.strand];
@@ -107,6 +115,8 @@ struct Processor::Impl {
             mapped=true;
             multi|=r.alignment_ordinal!=0;
         }
+        ReadFlags flags{};
+        if (cell_stats) flags=cell_stats->begin(records,mapped,multi,Exact);
         const auto span=mapped && !multi ? extendedSpan(records,read,projected) : 0;
         if (junctions) junctions->add(options,{cell,0,Exact},{},records,mapped,multi,span);
         std::optional<int> exonic;
@@ -114,7 +124,9 @@ struct Processor::Impl {
             auto& counts=feature[i];
             if (!mapped) { increment(counts[Unmapped]); continue; }
             const auto mode=options.features[i];
-            const auto gene=assignment(mode,records,exonic);
+            unsigned priority=6;
+            const auto gene=assignment(mode,records,exonic,cell_stats ? &priority : nullptr);
+            if (cell_stats) cell_stats->annotate(flags,i,gene,exonic && *exonic!=GeneAssignment::missing,priority);
             if (gene==GeneAssignment::missing) { increment(counts[Missing]); continue; }
             if (gene==GeneAssignment::ambiguous) {
                 increment(counts[Ambiguous]);
@@ -137,6 +149,7 @@ struct Processor::Impl {
             increment(counts[ExactMatch]);
             smart->add(i,{key,cell,std::uint32_t(gene)});
         }
+        if (cell_stats) cell_stats->add(cell,flags);
     }
     void add(const BarcodeRead& read,std::span<SamRecord> records,std::uint64_t ordinal,bool projected_pair) {
         std::optional<BarcodeParts> parts;
@@ -148,7 +161,7 @@ struct Processor::Impl {
         increment(quality.barcode_q30,m.q30);
         if (barcodes.known()) increment(stats[m.status]);
         if (!options.raw_tags.empty()) appendBarcodeTags(options,barcodes,read,m,records,parts ? &*parts : nullptr);
-        if (options.tag_only || (m.status<Exact && !options.gene_tags)) return;
+        if (options.tag_only || (m.status<Exact && !options.gene_tags && !cell_stats)) return;
         if (options.corrected && ordinal>UINT32_MAX)
             throw std::length_error("corrected BAM tags support up to 2^32 fragments");
         bool mapped=false,multi=false;
@@ -161,11 +174,15 @@ struct Processor::Impl {
         Hit h{{m.cell,m.umi,{},std::uint32_t(ordinal)}};
         h.gene.fill(GeneAssignment::missing);
         std::optional<int> exonic;
+        ReadFlags flags{};
+        if (cell_stats) flags=cell_stats->begin(records,mapped,multi,m.status);
         bool assigned=false;
         for (std::size_t i=0;i<options.features.size();++i) {
             auto& counts=feature[i];
             if (!mapped) { if (m.status>=Exact) increment(counts[Unmapped]); continue; }
-            const auto g=h.gene[i]=assignment(options.features[i],records,exonic);
+            unsigned priority=6;
+            const auto g=h.gene[i]=assignment(options.features[i],records,exonic,cell_stats ? &priority : nullptr);
+            if (cell_stats) cell_stats->annotate(flags,i,g,exonic && *exonic!=GeneAssignment::missing,priority);
             assigned|=g>=0;
             if (i==0 && options.gene_tags) geneTags(records,g,multi);
             if (m.status<Exact) continue;
@@ -180,12 +197,17 @@ struct Processor::Impl {
                 }
             } else if (m.status==Exact) increment(counts[ExactMatch]);
         }
+        if (cell_stats) {
+            if (m.status==Exact) cell_stats->add(m.cell,flags);
+            else if (m.status==Single) delayed_stats.push({m.cell,flags});
+            else if (m.status<Exact && barcodes.known()) cell_stats->add(UINT64_MAX,flags);
+        }
         if (m.status<Exact) return;
         if (velocity && mapped && !multi)
             h.velocity_model=velocity->classify(*transcripts,records,options.strand,projected_pair);
-        if (!options.corrected && !assigned && !h.velocity_model) return;
+        if (!options.corrected && !assigned && !h.velocity_model && !(cell_stats && m.status==Multiple)) return;
         if (m.status==Multiple) {
-            unresolved.push({h,read,options});
+            unresolved.push({{h,read,options},flags});
         } else {
             if (m.status==Single) h.cell|=requires_exact;
             store(h);
@@ -261,9 +283,14 @@ struct Processor::Impl {
         options.umi_len=barcodes.umiLength();
         if (junctions) junctions->prepare(table,barcodes,options);
         if (options.corrected) tags.resize(totals.reads);
+        if (cell_stats) delayed_stats.drain([&](const auto& part) {
+            for (const auto& p : part)
+                cell_stats->add(barcodes.accept(p.cell) ? p.cell : UINT64_MAX,p.flags);
+        });
         unresolved.drain([&](auto& part) {
             for (auto& p : part) {
                 p.hit.cell=p.resolve(barcodes,options.cb_len);
+                if (cell_stats) cell_stats->add(p.hit.cell,p.flags);
                 if (p.hit.cell==UINT64_MAX) rejected(p.hit,Unresolved);
                 else store(p.hit);
             }
@@ -311,6 +338,7 @@ struct Processor::Impl {
             const bool save=velocity && options.features[i]==GeneFeature::Gene;
             writeFeature(dir/name,name,options,barcodes,{genes.genes()},columns,feature[i],stats,quality,totals,
                          save ? &selected_cells : nullptr);
+            if (cell_stats) cell_stats->write(dir/name,i,barcodes,columns);
         }
         if (velocity) {
             for (unsigned t=1;t<threads;++t)

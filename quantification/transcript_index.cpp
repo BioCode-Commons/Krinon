@@ -102,7 +102,7 @@ GeneAssignment TranscriptIndex::scan(std::span<const SamRecord> records,
 // majority coverage, then intronic overlap. At each level a sense hit wins
 // a tie. A better antisense hit suppresses weaker sense hits.
 int TranscriptIndex::exonPriority(std::span<const SamRecord> records,unsigned strand,
-                                  GeneCandidates* list) const {
+                                  GeneCandidates* list,unsigned* priority) const {
     struct Block {
         std::uint64_t start,end;
         bool splice_before,splice_after;
@@ -178,6 +178,7 @@ int TranscriptIndex::exonPriority(std::span<const SamRecord> records,unsigned st
             if (rank<best) {
                 gene=sense ? int(tr.gene) : GeneAssignment::missing;
                 best=rank;
+                if (priority) *priority=rank;
                 if (list) {
                     list->ids.clear();
                     if (sense) list->ids.push_back(tr.gene);

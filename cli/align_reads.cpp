@@ -94,7 +94,7 @@ int runAlignReads(int argc, char** argv) {
                 input.parse(flag,argc,argv,i);
             } else if (flag.starts_with("--clip")) {
                 clip.parse(flag,argc,argv,i);
-            } else if (flag.starts_with("--solo")) {
+            } else if (flag.starts_with("--solo") || flag=="--genomeChrSetMitochondrial") {
                 krinon::star2711b::parseSoloOption(quant.solo,flag,argc,argv,i);
             } else if (flag == "--quantMode") {
                 quant.gene_counts = quant.transcripts.enabled = false;

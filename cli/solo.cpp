@@ -134,7 +134,14 @@ void parseSoloOption(SoloOptions& o,std::string_view flag,int argc,char** argv,i
             o.distributions.push_back(mode);
         } while (more());
     }
-    else if (flag=="--soloCellReadStats") { if (next()!="None") throw fail(); }
+    else if (flag=="--soloCellReadStats") {
+        const auto name=next();
+        if (name!="None" && name!="Standard") throw fail();
+        o.read_stats=name=="Standard";
+    } else if (flag=="--genomeChrSetMitochondrial") {
+        o.mitochondrial.clear();
+        do { o.mitochondrial.emplace_back(next()); } while (more());
+    }
     else throw fail();
 }
 

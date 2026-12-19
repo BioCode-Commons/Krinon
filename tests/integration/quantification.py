@@ -51,6 +51,18 @@ with tempfile.TemporaryDirectory() as tmp:
     assert matrix("Gene/filtered") == ["1 1 1", "1 1 3"]
     assert matrix("GeneFull/raw") == ["1 3 2", "1 1 4", "1 3 2"]
     assert not (root / "Aligned.out.sam").exists()
+    # Statistics include rejected barcodes and intronic reads. A corrected
+    # barcode is counted after looking for exact matches in later batches.
+    run(*args, "--soloUMIdedup", "Exact", "--soloCellReadStats", "Standard",
+        "--genomeChrSetMitochondrial", "chr1")
+    rows = (root / "Solo.out/Gene/CellReads.stats").read_text().splitlines()
+    fields = rows[0].split()
+    cells = {row.split()[0]: dict(zip(fields[1:], map(int, row.split()[1:]))) for row in rows[1:]}
+    assert cells["CBnotInPasslist"]["cbMatch"] == 2 and cells["CBnotInPasslist"]["countedU"] == 0
+    assert cells["TCAG"]["cbMMunique"] == 1 and cells["TCAG"]["countedU"] == 2
+    assert cells["ACGT"]["mito"] == 5 and cells["ACGT"]["exonic"] == 4
+    assert cells["ACGT"]["nUMIunique"] == 3 and cells["ACGT"]["nGenesUnique"] == 1
+    run(*args, "--soloCellReadStats", "unknown", ok=False)
     # Adapter-relative coordinates include both ends. The first whitelist
     # varies fastest in the Cartesian product. Reject two erroneous parts.
     (root / "part2").write_text("TGCT\nAGTC\n")
