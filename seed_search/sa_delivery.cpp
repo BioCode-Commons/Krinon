@@ -399,7 +399,11 @@ public:
     Status search(const MappingRead& read, SuffixSeedSearchResult& out) const override {
         const auto length = read.budget.legacy_Lread;
         const auto& bases = read.encoded[0];
-        if (read.mates.size() == 1 && length && length <= 255 && bases.size() == length &&
+        bool supported = length <= 255;
+#ifndef KRINON_KEEP_SHORT_MERGED_SEEDS
+        supported |= length <= 510 && !byte_->config().seedSearchLmax;
+#endif
+        if (read.mates.size() == 1 && length && supported && bases.size() == length &&
             std::all_of(bases.begin(), bases.end(), [](BaseCode b) { return unsigned(b) < 4; })) {
             const auto status = byte_->searchOrdered(read, out);
             // Over-limit intervals can be truncated. Their lower bounds do

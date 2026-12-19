@@ -50,8 +50,9 @@ std::size_t overlapStart(std::span<const BaseCode> x, std::span<const BaseCode> 
     return best;
 }
 
-void rescore(AlignmentCandidate& candidate, const MappingRead& read,
-             std::span<const BaseCode> genome, const ScoreConfig& config) {
+#ifdef KRINON_KEEP_MERGED_RESCORE
+void rescoreBases(AlignmentCandidate& candidate, const MappingRead& read,
+                  std::span<const BaseCode> genome) {
     auto& metrics = candidate.metrics;
     metrics.score = 0;
     metrics.matches = 0;
@@ -71,6 +72,40 @@ void rescore(AlignmentCandidate& candidate, const MappingRead& read,
                 ++metrics.mismatches;
             }
         }
+}
+#else
+// Combine the scores at shared reference positions. The mates
+// may disagree, including one or both being N, so keep both observations.
+template<bool Shared>
+void scoreRun(AlignmentMetrics& metrics, const BaseCode* genome, const BaseCode* first,
+              std::size_t length, const BaseCode* second = nullptr) {
+    std::uint64_t comparable = 0, matches = 0;
+    std::size_t i = 0;
+    for (; i < length; ++i) {
+        const auto g = genome[i], a = first[i];
+        const bool valid = g <= BaseCode::T && a <= BaseCode::T;
+        const bool same = valid && g == a;
+        comparable += valid;
+        matches += same;
+        if constexpr (Shared) {
+            const auto b = second[i];
+            if (a == b) {
+                comparable += valid;
+                matches += same;
+            } else {
+                const bool other = g <= BaseCode::T && b <= BaseCode::T;
+                comparable += other;
+                matches += other && g == b;
+            }
+        }
+    }
+    metrics.matches += matches;
+    metrics.mismatches += comparable - matches;
+}
+#endif
+
+void scoreBoundaries(AlignmentCandidate& candidate, const ScoreConfig& config) {
+    auto& metrics = candidate.metrics;
     for (std::size_t i = 0; i < candidate.boundaries.size(); ++i) {
         const auto& boundary = candidate.boundaries[i];
         const auto& a = candidate.blocks[i];
@@ -124,7 +159,7 @@ void rescore(AlignmentCandidate& candidate, const MappingRead& read,
 // Transcript::peOverlapSEtoPE, including its scalar-field assignments.
 AlignmentCandidate project(const AlignmentCandidate& source, const MappingRead& pair,
                            const std::array<std::uint64_t, 2>& starts, std::uint64_t merged_length,
-                           std::uint64_t max_blocks) {
+                           std::uint64_t max_blocks, std::span<const BaseCode> genome) {
     AlignmentCandidate result{};
     result.blocks.reserve(source.blocks.size() * 2);
     result.boundaries.reserve(source.blocks.size() * 2);
@@ -151,6 +186,22 @@ AlignmentCandidate project(const AlignmentCandidate& source, const MappingRead& 
     }
     const AlignmentBoundary mate_gap{
         BoundaryKind::MateGap, Motif::Noncanonical, 0, Strand::Unknown, 0, 0};
+#ifndef KRINON_KEEP_MERGED_RESCORE
+    const auto* bases = pair.encoded[source.original_read_orientation == Orientation::Forward ? 0 : 2].data();
+    const auto shared_begin = std::max(begin[0], begin[1]);
+    const auto shared_end = std::min(begin[0] + lengths[0], begin[1] + lengths[1]);
+    result.metrics.matches = result.metrics.mismatches = 0;
+    // Reject over-limit projections before touching any reference bases.
+    if (source.blocks.size() > max_blocks / 2) {
+        std::size_t count = 0;
+        for (const auto& block : source.blocks)
+            for (unsigned m = 0; m < 2; ++m) {
+                const auto lo = std::max(begin[m], block.read_start.value);
+                const auto hi = std::min(begin[m] + lengths[m], block.read_start.value + block.length);
+                if (lo < hi && ++count > max_blocks) return result;
+            }
+    }
+#endif
     for (unsigned mate = 0; mate < 2; ++mate) {
         const auto end = begin[mate] + lengths[mate];
         for (std::size_t i = 0; i < source.blocks.size(); ++i) {
@@ -164,17 +215,43 @@ AlignmentCandidate project(const AlignmentCandidate& source, const MappingRead& 
                  right - left, static_cast<MateId>(mate ? 1 - strand : strand), block.sjdb});
             result.boundaries.push_back(i < source.boundaries.size() ? source.boundaries[i]
                                                                      : mate_gap);
+#ifdef KRINON_KEEP_MERGED_RESCORE
             if (result.blocks.size() > max_blocks) {
                 result.blocks.clear();
                 return result;
             }
+#else
+            const auto& slice = result.blocks.back();
+            result.read_length += slice.length;
+            const auto* g = genome.data() + slice.genome_start.value;
+            const auto* r = bases + slice.read_start.value;
+            const auto lo = std::max(left, shared_begin), hi = std::min(right, shared_end);
+            if (lo >= hi) {
+                scoreRun<false>(result.metrics, g, r, slice.length);
+                continue;
+            }
+            // Keep mate-major output. The first pass scores the common
+            // interval for both mates. The second only scores exclusive ends.
+            if (left < lo) scoreRun<false>(result.metrics, g, r, lo - left);
+            if (!mate) {
+                const auto* second = bases + lengths[0] + 1 + (lo - begin[1]);
+                scoreRun<true>(result.metrics, g + (lo - left), r + (lo - left), hi - lo, second);
+            }
+            if (hi < right)
+                scoreRun<false>(result.metrics, g + (hi - left), r + (hi - left), right - hi);
+#endif
         }
         if (!result.boundaries.empty()) result.boundaries.back() = mate_gap;
     }
     if (result.blocks.empty()) return result;
     result.boundaries.pop_back();
+#ifdef KRINON_KEEP_MERGED_RESCORE
     for (const auto& block : result.blocks)
         result.read_length += block.length;
+    rescoreBases(result, pair, genome);
+#else
+    result.metrics.score = Score(result.metrics.matches) - Score(result.metrics.mismatches);
+#endif
     result.metrics.mapped_length = result.read_length;
     result.read_start = result.blocks.front().read_start;
     result.original_read_start =
@@ -184,6 +261,50 @@ AlignmentCandidate project(const AlignmentCandidate& source, const MappingRead& 
     return result;
 }
 
+// The stitcher decides which SE paths survive. Project each retained window
+// in that order, then choose its head using paired scores with strict ties.
+class PairedProjection final : public ISingleWindowSink {
+public:
+    PairedProjection(const MappingRead& pair, const std::array<std::uint64_t, 2>& starts,
+                     std::uint64_t length, std::uint64_t max_blocks,
+                     std::span<const BaseCode> genome, const ScoreConfig& score)
+        : pair_(pair), starts_(starts), length_(length), max_blocks_(max_blocks),
+          genome_(genome), score_(score) {}
+
+    void accept(const AlignmentCandidate& source, std::size_t index, std::size_t count) override {
+        if (index == 0) {
+            current_ = WindowCandidates{source.window, {}};
+            current_.ordered.reserve(count);
+        }
+        auto candidate = project(source, pair_, starts_, length_, max_blocks_, genome_);
+        auto& ordered = current_.ordered;
+        if (!candidate.blocks.empty()) {
+            scoreBoundaries(candidate, score_);
+            candidate.id = CandidateId{converted.candidates.size()};
+            ordered.push_back(candidate.id);
+            converted.candidates.push_back(std::move(candidate));
+            if (pairedScore(ordered.back()) > pairedScore(ordered.front()))
+                std::swap(ordered.back(), ordered.front());
+        }
+        if (index + 1 != count || ordered.empty()) return;
+        const auto best = ordered.front();
+        if (!converted.best || pairedScore(best) > pairedScore(*converted.best))
+            converted.best = best;
+        converted.windows.push_back(std::move(current_));
+    }
+
+    CandidateSet converted{};
+
+private:
+    Score pairedScore(CandidateId id) const { return converted.candidates[id.value].metrics.score; }
+    const MappingRead& pair_;
+    const std::array<std::uint64_t, 2>& starts_;
+    std::uint64_t length_, max_blocks_;
+    std::span<const BaseCode> genome_;
+    const ScoreConfig& score_;
+    WindowCandidates current_{};
+};
+
 class OverlapWorkspace final : public StageWorkspace {
 public:
     explicit OverlapWorkspace(std::unique_ptr<StageWorkspace> mapper, std::uint64_t blocks)
@@ -192,7 +313,9 @@ public:
     void reset() noexcept override { mapper->reset(); }
     std::unique_ptr<StageWorkspace> mapper;
     std::uint64_t max_blocks;
+#ifdef KRINON_KEEP_MERGED_BATCH
     CandidateSet merged_candidates;
+#endif
 
 private:
     WorkspaceIdentity identity_{"star2711b-paired-overlap", 1, {}};
@@ -258,43 +381,27 @@ public:
                 b <= BaseCode::T ? static_cast<BaseCode>(static_cast<unsigned>(b) ^ 3) : b);
         merged.encoded[2].assign(merged.encoded[1].rbegin(), merged.encoded[1].rend());
         auto& scratch = static_cast<OverlapWorkspace&>(workspace);
-        auto status = mapper.mapSingle(SingleMappingRead::fromPrepared(std::move(merged)),
-                                       *scratch.mapper, scratch.merged_candidates);
-        if (std::holds_alternative<Failure>(status)) return status;
+        PairedProjection projection(pair, out.mate_starts_in_merged, length,
+                                    scratch.max_blocks, reference_->starGenome(), score);
+        const auto single = SingleMappingRead::fromPrepared(std::move(merged));
+#ifdef KRINON_KEEP_MERGED_BATCH
         auto& mapped = scratch.merged_candidates;
+        auto status = mapper.mapSingle(single, *scratch.mapper, mapped);
+        if (std::holds_alternative<Failure>(status)) return status;
         if (mapped.windows.empty()) return std::monostate{};
-        const auto genome = reference_->starGenome();
+        projection.replay(mapped);
+#else
+        bool mapped = false;
+        auto status = mapper.mapSingleTo(single, *scratch.mapper, projection, mapped);
+        if (std::holds_alternative<Failure>(status)) return status;
+        if (!mapped) return std::monostate{};
+#endif
         const auto old_score = candidates.best
                                    ? candidates.candidates[candidates.best->value].metrics.score
                                    : Score(0);
-        CandidateSet converted{};
+        auto& converted = projection.converted;
         converted.generation = view.generation;
         converted.markers = std::move(candidates.markers);
-        converted.windows.reserve(mapped.windows.size());
-        converted.candidates.reserve(mapped.candidates.size());
-        for (const auto& window : mapped.windows) {
-            WindowCandidates converted_window{window.window, {}};
-            converted_window.ordered.reserve(window.ordered.size());
-            for (const auto id : window.ordered) {
-                auto candidate = project(mapped.candidates[id.value], pair,
-                                         out.mate_starts_in_merged, length, scratch.max_blocks);
-                if (candidate.blocks.empty()) continue;
-                rescore(candidate, pair, genome, score);
-                candidate.id = CandidateId{converted.candidates.size()};
-                converted_window.ordered.push_back(candidate.id);
-                converted.candidates.push_back(std::move(candidate));
-                auto& ordered = converted_window.ordered;
-                if (converted.candidates[ordered.back().value].metrics.score >
-                    converted.candidates[ordered.front().value].metrics.score)
-                    std::swap(ordered.back(), ordered.front());
-            }
-            if (converted_window.ordered.empty()) continue;
-            const auto best = converted_window.ordered.front();
-            if (!converted.best || converted.candidates[best.value].metrics.score >
-                                       converted.candidates[converted.best->value].metrics.score)
-                converted.best = best;
-            converted.windows.push_back(std::move(converted_window));
-        }
         // STAR replaces the candidates even when the new score is lower;
         // peOv.yes records the score comparison, not whether to restore PE.
         out.replaced = true;

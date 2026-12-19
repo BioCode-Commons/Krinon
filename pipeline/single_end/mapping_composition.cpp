@@ -71,6 +71,16 @@ public:
 
     Status mapSingle(const SingleMappingRead& typed,
                      StageWorkspace& workspace, CandidateSet& out) const override {
+        return mapImpl(typed, workspace, &out, nullptr, nullptr);
+    }
+    Status mapSingleTo(const SingleMappingRead& typed, StageWorkspace& workspace,
+                       ISingleWindowSink& sink, bool& mapped) const override {
+        mapped = false;
+        return mapImpl(typed, workspace, nullptr, &sink, &mapped);
+    }
+private:
+    Status mapImpl(const SingleMappingRead& typed, StageWorkspace& workspace, CandidateSet* out,
+                   ISingleWindowSink* sink, bool* mapped) const {
         auto* stages = static_cast<SingleMapperWorkspace*>(&workspace);
         const auto& read = typed.view();
         stages->reset();
@@ -78,9 +88,11 @@ public:
         if (auto status = seed_->find(read, *stages->seed, seeds);
             std::holds_alternative<Failure>(status)) return status;
         if (seeds.markers.normal_early_stop) {
-            out = CandidateSet{};
-            out.generation = reference_->view().generation;
-            out.markers = seeds.markers;
+            if (out) {
+                *out = CandidateSet{};
+                out->generation = reference_->view().generation;
+                out->markers = seeds.markers;
+            }
             return std::monostate{};
         }
         auto& windows = stages->windows;
@@ -89,15 +101,18 @@ public:
                                           *stages->window, windows);
             std::holds_alternative<Failure>(status)) return status;
         if (windows.markers.normal_early_stop) {
-            out = CandidateSet{};
-            out.generation = view.generation;
-            out.markers = windows.markers;
+            if (out) {
+                *out = CandidateSet{};
+                out->generation = view.generation;
+                out->markers = windows.markers;
+            }
             return std::monostate{};
         }
+        if (sink) return stitch_->stitchSingleTo(typed, windows, view, config_.stitch,
+            config_.score, *stages->stitch, *sink, *mapped);
         return stitch_->stitchSingle(typed, windows, view, config_.stitch,
-                                     config_.score, *stages->stitch, out);
+                                     config_.score, *stages->stitch, *out);
     }
-private:
     ReferenceLease reference_;
     std::shared_ptr<const ISeedFinder> seed_;
     std::shared_ptr<const IWindowBuilder> window_;

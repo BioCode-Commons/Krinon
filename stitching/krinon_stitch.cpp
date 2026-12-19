@@ -340,6 +340,29 @@ public:
         });
         storage.push_back(std::move(candidate));
     }
+    // A merged pair will be split and rescored. STAR checks eligibility
+    // once, against the head at arrival, and never expires older entries
+    // just because a later arrival improves the best score.
+    void retainMerged(FinishedPath&& candidate, Score range, Score& mate_best) {
+        mate_best = std::max(mate_best, candidate.score);
+        const Score head = storage.empty() ? 0 : storage.front().score;
+        if (std::int64_t(candidate.score) + range < std::min(head, mate_best)) return;
+        for (auto it = storage.begin(); it != storage.end();) {
+            const auto shared = overlap(candidate, *it);
+            if (shared == candidate.mapped && candidate.score < it->score) return;
+            if (shared == it->mapped) it = storage.erase(it);
+            else ++it;
+        }
+        // Equal score and span follow all earlier ties. Drop the last
+        // entry immediately so it cannot suppress a later arrival.
+        const auto position = std::find_if(storage.begin(), storage.end(), [&](const auto& old) {
+            return candidate.score > old.score ||
+                (candidate.score == old.score && candidate.genome_length < old.genome_length);
+        });
+        if (position == storage.end() && storage.size() == maximum) return;
+        storage.insert(position, std::move(candidate));
+        if (storage.size() > maximum) storage.pop_back();
+    }
     void complete() {
         if (!storage.empty() && std::any_of(storage.begin(), storage.end(),
                 [&](const auto& c) { return c.mate != storage.front().mate; })) {
@@ -537,20 +560,21 @@ public:
 #endif
     }
 
-    template<bool indexed, bool bounded = false, bool shared = false>
+    template<bool indexed, bool bounded = false, bool shared = false, bool merged_read = false>
     bool solveDirect(TransitionEngine& engine, const Successors* successors,
                      const PairedPathBounds* bounds = nullptr, std::optional<Score> selected_best = {}) {
         histories.reset(false);
         extensions.reset();
-        transitions.reset(bounded);
+        transitions.reset(bounded || merged_read);
         results.reset(engine, true);
         const auto& seeds = engine.window.seeds;
-        const auto anchor = engine.window.last_anchor;
+        auto anchor = engine.window.last_anchor;
+        if constexpr (merged_read) if (anchor && *anchor >= seeds.size()) anchor.reset();
         FinishedPath finished;
         SharedSplices splices;
         std::uint64_t order = 0;
         unsigned attempts = 0;
-        const bool selected_only = selected_best.has_value();
+        const bool selected_only = !merged_read && selected_best.has_value();
         auto best = selected_best.value_or(std::numeric_limits<Score>::min());
         std::int64_t single_limit[2]{};
         if (selected_only) {
@@ -577,9 +601,11 @@ public:
                     if (++attempts > paired_join_limit) return false;
                 PathState joined;
                 TailDomain domain;
-                if (!engine.join(path, j, relation, joined, bounded ? nullptr : &domain)) return true;
+                if (!engine.join(path, j, relation, joined, bounded || merged_read ? nullptr : &domain)) return true;
                 auto next = cursor;
                 bool compatible = true;
+                if constexpr (merged_read)
+                    compatible = std::int64_t(joined.score) - path.score > -1000000; // STAR dScore cutoff
                 if constexpr (shared) {
                     if (joined.blocks != path.blocks)
                         compatible = splices.close(next, histories.closedBlock(joined), joined.last, path.blocks);
@@ -590,7 +616,7 @@ public:
                 // A successful join appends exactly one history node iff
                 // it opens a block. Finished candidates own their segments.
                 // Keep at most block_capacity - 1 nodes on the active path.
-                if constexpr (bounded && reuse_history)
+                if constexpr (merged_read || (bounded && reuse_history))
                     if (joined.blocks != path.blocks) histories.popDirect();
                 return complete;
             };
@@ -620,6 +646,10 @@ public:
             if constexpr (bounded)
                 if (bounds && bounds->discard<true>(path, path.last_seed, best, mate_scores, selected_only)) return true;
             if (finish(path, engine, finished, shared ? cursor.second : 0)) {
+                if constexpr (merged_read) {
+                    results.retainMerged(std::move(finished), settings.common.outFilterMultimapScoreRange, mate_scores[0]);
+                    return true;
+                }
                 finished.witness = order++;
                 results.retain(std::move(finished), settings.common.outFilterMultimapScoreRange, mate_scores);
                 best = std::max(best, results.bestScore());
@@ -650,8 +680,20 @@ public:
             if (!skip && !visit(visit, initialPath(engine.window, i), {})) return false;
             if (anchor == i) break;
         }
-        results.complete();
+        if constexpr (!merged_read) results.complete();
         return true;
+    }
+    // Only filter covered endpoints and same-diagonal joins, both rejected
+    // by STAR's short-read transition. No score bounds or search limits.
+    void solveMerged(TransitionEngine& engine) {
+        const auto n = engine.window.seeds.size();
+        if (n > direct_seed_limit && n <= 64) {
+            Successors successors;
+            successors.buildPaired(engine.window, false);
+            solveDirect<true, false, false, true>(engine, &successors);
+        } else {
+            solveDirect<false, false, false, true>(engine, nullptr);
+        }
     }
     bool canExtendSingleSeed(const AlignmentWindow& window) const {
         // Keep graph observation and unusual retention settings on the original path.
@@ -992,6 +1034,7 @@ public:
     TransitionCache transitions;
     WindowResults results;
     std::array<Score, 2> mate_scores{};
+    AlignmentCandidate streamed_candidate{};
 private:
     struct Node {
         PathState path;
@@ -1109,9 +1152,8 @@ private:
 };
 
 template<std::size_t capacity>
-AlignmentCandidate deliver(const FinalPath<capacity>& path, CandidateId id,
-    const AlignmentWindow& window, const MappingRead& read, const ReferenceMetadata& metadata) {
-    AlignmentCandidate result{};
+void deliverTo(const FinalPath<capacity>& path, CandidateId id, const AlignmentWindow& window,
+    const MappingRead& read, const ReferenceMetadata& metadata, AlignmentCandidate& result) {
     result.id = id;
     result.window = window.id;
     result.chromosome = window.chromosome;
@@ -1119,6 +1161,7 @@ AlignmentCandidate deliver(const FinalPath<capacity>& path, CandidateId id,
     const auto original = static_cast<unsigned>(window.orientation) ^ read.revert_strand;
     result.original_read_orientation = static_cast<Orientation>(original);
     if (path.mate >= 0) result.single_mate = static_cast<MateId>(path.mate);
+    else result.single_mate.reset();
     const auto& first = path.segments[0];
     result.read_start = ReadOffset{first.read};
     result.original_read_start = ReadOffset{original ? read.budget.legacy_Lread - first.read - path.mapped : first.read};
@@ -1127,6 +1170,8 @@ AlignmentCandidate deliver(const FinalPath<capacity>& path, CandidateId id,
     result.genome_length = path.genome_length;
     result.chromosome_start = metadata.chromosomes[window.chromosome.value].start.value;
     const auto blocks = capacity == 1 ? 1u : path.blocks;
+    result.blocks.clear();
+    result.boundaries.clear();
     result.blocks.reserve(blocks);
     result.boundaries.reserve(blocks - 1);
     for (unsigned i = 0; i < blocks; ++i) {
@@ -1144,6 +1189,13 @@ AlignmentCandidate deliver(const FinalPath<capacity>& path, CandidateId id,
     result.metrics = {path.score, c.matches, c.mismatches, path.mapped, 0, c.gaps, c.gap_bases,
         c.deletions, c.deletion_bases, c.insertions, c.insertion_bases, c.unique, c.anchors,
         path.motif_counts, static_cast<Strand>(path.motif_strand), path.spliced};
+}
+
+template<std::size_t capacity>
+AlignmentCandidate deliver(const FinalPath<capacity>& path, CandidateId id,
+    const AlignmentWindow& window, const MappingRead& read, const ReferenceMetadata& metadata) {
+    AlignmentCandidate result{};
+    deliverTo(path, id, window, read, metadata, result);
     return result;
 }
 
@@ -1205,8 +1257,16 @@ bool emitCompletePair(const TransitionEngine& engine, Score positive_sj_bonus, c
     return true;
 }
 
+struct MergedStream {
+    ISingleWindowSink& sink;
+    std::size_t retained = 0;
+    Score best = std::numeric_limits<Score>::min();
+};
+
+template<bool merged = false>
 Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceView& view,
-    const GenomeReferenceData& reference, GraphWorkspace& scratch, CandidateSet& out, bool exhaustive = false) {
+    const GenomeReferenceData& reference, GraphWorkspace& scratch, CandidateSet& out,
+    bool exhaustive = false, MergedStream* stream = nullptr) {
     out = CandidateSet{};
     out.generation = view.generation;
     out.markers = windows.markers;
@@ -1217,10 +1277,10 @@ Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceV
     // Use the cheap batch proof first. Only final-selection callers can
     // discard extra paired windows after the tighter capacity proof.
     // The exhaustive oracle must not share any window pruning with production.
-    bool prune_windows = !exhaustive && scratch.bound_applicable &&
-        windows.windows.size() <= scratch.bound_window_limit;
-    const bool single_bound = !exhaustive && scratch.bound_applicable && read.mates.size() == 1;
-    const bool selected_only = !exhaustive && scratch.bound_applicable && scratch.settings.selected_alignments_only &&
+    const bool may_prune = !merged && !exhaustive && scratch.bound_applicable;
+    bool prune_windows = may_prune && windows.windows.size() <= scratch.bound_window_limit;
+    const bool single_bound = may_prune && read.mates.size() == 1;
+    const bool selected_only = may_prune && scratch.settings.selected_alignments_only &&
         !scratch.tracing() && config.outFilterMultimapScoreRange >= 0;
     const bool prove_capacity = single_bound || selected_only;
     std::uint64_t remaining = 0;
@@ -1242,8 +1302,9 @@ Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceV
     }
     for (const auto& window : windows.windows) {
         if (!window.alive || window.seeds.empty()) continue;
+        const auto retained = merged && stream ? stream->retained : out.candidates.size();
         if (config.alignTranscriptsPerWindowNmax >= config.alignTranscriptsPerReadNmax ||
-            out.candidates.size() >= config.alignTranscriptsPerReadNmax - config.alignTranscriptsPerWindowNmax) {
+            retained >= config.alignTranscriptsPerReadNmax - config.alignTranscriptsPerWindowNmax) {
             out.markers.diagnostics.push_back({Diagnostic::Level::Warning, Stage::Stitch, {}, {},
                 "alignTranscriptsPerReadNmax", "remaining stitch windows were skipped"});
             break;
@@ -1337,7 +1398,18 @@ Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceV
         }
         TransitionEngine engine(reference, read, window, scratch.settings, scratch.histories, scratch.extensions, scratch.transitions);
         WindowCandidates candidates{window.id, {}};
-        const auto emit = [&](const auto& path) {
+        const auto emit = [&](const auto& path, std::size_t index = 0, std::size_t count = 1) {
+            if constexpr (merged) {
+                if (stream) {
+                    // Count every retained SE path, even if projection later
+                    // rejects it. Only the head contributes to the SE best.
+                    if (!index) stream->best = std::max(stream->best, path.score);
+                    deliverTo(path, CandidateId{stream->retained++}, window, read,
+                              *view.metadata, scratch.streamed_candidate);
+                    stream->sink.accept(scratch.streamed_candidate, index, count);
+                    return;
+                }
+            }
             const CandidateId id{out.candidates.size()};
             out.candidates.push_back(deliver(path, id, window, read, *view.metadata));
             candidates.ordered.push_back(id);
@@ -1348,7 +1420,9 @@ Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceV
             // A nonnegative score range admits the sole result against its own
             // window best, independently of the best score of previous windows.
             scratch.mate_scores[path.mate] = std::max(scratch.mate_scores[path.mate], path.score);
-            candidates.ordered.reserve(1);
+            if constexpr (merged)
+                if (std::int64_t(path.score) + config.outFilterMultimapScoreRange < 0) continue;
+            if (!merged || !stream) candidates.ordered.reserve(1);
             emit(path);
 #if !defined(KRINON_KEEP_SEPARATE_MATE_EXONS) && !defined(KRINON_KEEP_UNSELECTED_PATHS)
         } else if (GraphWorkspace::direct_paired && selected_only && prune_windows &&
@@ -1356,15 +1430,18 @@ Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceV
             // The complete mates supplied the only eligible result.
 #endif
         } else {
-            if (exhaustive) scratch.solveExhaustive(engine);
+            if constexpr (merged) scratch.solveMerged(engine);
+            else if (exhaustive) scratch.solveExhaustive(engine);
 #ifndef KRINON_KEEP_UNSELECTED_PATHS
             else if (selected_only && prune_windows) scratch.solve(engine, links, static_cast<Score>(best));
 #endif
             else scratch.solve(engine, links);
             if (scratch.results.size() == 0) continue;
-            candidates.ordered.reserve(scratch.results.size());
-            for (std::size_t i = 0; i < scratch.results.size(); ++i) emit(scratch.results[i]);
+            const auto count = scratch.results.size();
+            if (!merged || !stream) candidates.ordered.reserve(count);
+            for (std::size_t i = 0; i < count; ++i) emit(scratch.results[i], i, count);
         }
+        if (merged && stream) continue;
         const auto first = candidates.ordered.front();
         const auto& candidate = out.candidates[first.value];
         if (!out.best || candidate.metrics.score > out.candidates[out.best->value].metrics.score ||
@@ -1372,6 +1449,7 @@ Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceV
              candidate.genome_length < out.candidates[out.best->value].genome_length)) out.best = first;
         out.windows.push_back(std::move(candidates));
     }
+    if (merged && stream) return std::monostate{};
     if (!out.best || out.candidates[out.best->value].metrics.score == 0) {
         out.best.reset(); out.windows.clear(); out.candidates.clear();
         out.markers.legacy_map_marker = 999903;
@@ -1379,22 +1457,32 @@ Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceV
     return std::monostate{};
 }
 
+template<bool merged>
 class SingleStitcher final : public ISingleStitcher {
 public:
     explicit SingleStitcher(std::shared_ptr<const GenomeReferenceData> reference)
         : reference_(std::move(reference)),
           junction_filter_(std::make_shared<JunctionFilter>(reference_->junctions())) {}
-    std::string_view backendId() const noexcept override { return "krinon-single-stitch-v1"; }
+    std::string_view backendId() const noexcept override {
+        return merged ? "krinon-merged-stitch-v1" : "krinon-single-stitch-v1";
+    }
     Result<std::unique_ptr<StageWorkspace>> createWorkspace(const SingleStitchConfig& config, const ScoreConfig& score,
-        const ReferenceView& reference, const CompatibilityLimits&, const WorkspaceBudget& budget) const override {
+        const ReferenceView& reference, const CompatibilityLimits& limits, const WorkspaceBudget& budget) const override {
+        if constexpr (merged) {
+            if (reference.semantic_id != reference_->semanticId() || limits.max_blocks < block_capacity ||
+                config.common.alignTranscriptsPerWindowNmax == 0)
+                return Failure{ErrorKind::Config, Stage::Stitch, {}, 1, "single stitch reference or capacity mismatch"};
+        }
         Settings settings{config.common, score};
         settings.force[0] = config.force_end_extension;
-        settings.join_collinear_seeds = config.join_collinear_seeds;
+        settings.join_collinear_seeds = !merged && config.join_collinear_seeds;
         settings.junction_filter = junction_filter_;
         try {
             auto workspace = std::make_unique<GraphWorkspace>(std::string(reference.semantic_id),
                 std::move(settings), std::string(backendId()), true);
-            workspace->preallocate(budget);
+            // The merged walk needs only the active history and the live
+            // window candidates, never the single-end graph's label pool.
+            if constexpr (!merged) workspace->preallocate(budget);
             return std::unique_ptr<StageWorkspace>(std::move(workspace));
         } catch (const WorkspaceCapacity&) {
             return Failure{ErrorKind::Capacity, Stage::Stitch, {}, 1, "SE stitching workspace budget is too small"};
@@ -1405,11 +1493,26 @@ public:
     Status stitchSingle(const SingleMappingRead& read, const WindowBatch& windows, const ReferenceView& view,
         const SingleStitchConfig&, const ScoreConfig&, StageWorkspace& workspace, CandidateSet& out) const override {
         try {
-            return run(read.view(), windows, view, *reference_, static_cast<GraphWorkspace&>(workspace), out);
+            return run<merged>(read.view(), windows, view, *reference_, static_cast<GraphWorkspace&>(workspace), out);
         } catch (const WorkspaceCapacity&) {
             out = CandidateSet{};
             return Failure{ErrorKind::Capacity, Stage::Stitch, {}, 1,
                 "SE stitching preallocated workspace exhausted; increase scratch_bytes_max"};
+        }
+    }
+    Status stitchSingleTo(const SingleMappingRead& read, const WindowBatch& windows,
+        const ReferenceView& view, const SingleStitchConfig& config, const ScoreConfig& score,
+        StageWorkspace& workspace, ISingleWindowSink& sink, bool& mapped) const override {
+        if constexpr (!merged) {
+            return ISingleStitcher::stitchSingleTo(read, windows, view, config, score, workspace, sink, mapped);
+        } else {
+            mapped = false;
+            MergedStream stream{sink};
+            CandidateSet markers{};
+            auto status = run<true>(read.view(), windows, view, *reference_,
+                static_cast<GraphWorkspace&>(workspace), markers, false, &stream);
+            if (!std::holds_alternative<Failure>(status)) mapped = stream.retained && stream.best != 0;
+            return status;
         }
     }
 private:
@@ -1455,9 +1558,16 @@ Status exhaustiveReference(const MappingRead& read, const WindowBatch& windows, 
 }
 } // namespace krinon_stitch
 
-Result<std::shared_ptr<const ISingleStitcher>> makeKrinonSingleStitcher(ReferenceLease reference) {
-    return std::shared_ptr<const ISingleStitcher>(std::make_shared<krinon_stitch::SingleStitcher>(
+template<bool merged>
+static Result<std::shared_ptr<const ISingleStitcher>> makeSingleStitcher(ReferenceLease reference) {
+    return std::shared_ptr<const ISingleStitcher>(std::make_shared<krinon_stitch::SingleStitcher<merged>>(
         std::static_pointer_cast<const GenomeReferenceData>(std::move(reference))));
+}
+Result<std::shared_ptr<const ISingleStitcher>> makeKrinonSingleStitcher(ReferenceLease reference) {
+    return makeSingleStitcher<false>(std::move(reference));
+}
+Result<std::shared_ptr<const ISingleStitcher>> makeKrinonMergedStitcher(ReferenceLease reference) {
+    return makeSingleStitcher<true>(std::move(reference));
 }
 Result<std::shared_ptr<const IPairedStitcher>> makeKrinonPairedStitcher(ReferenceLease reference) {
     return std::shared_ptr<const IPairedStitcher>(std::make_shared<krinon_stitch::PairedStitcher>(

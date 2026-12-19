@@ -4,6 +4,7 @@
 #include "../seed_search/star_search.hpp"
 #include "../window/star_window.hpp"
 #include "../stitching/paired_stitch.hpp"
+#include "../stitching/krinon_stitch.hpp"
 #include "../pipeline/paired_end/mapping_interface.hpp"
 #include "../selection/star_select.hpp"
 #include "../sam/star_paired.hpp"
@@ -89,7 +90,11 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& options) {
 #endif
             // A weak single-read window can become the best pair after rescoring
             // both copies of the overlap. Keep STAR's window retention here.
-            auto single_stitch = checked(bindSingleStitchBackend("star", reference));
+            auto single_stitch = checked(
+#ifndef KRINON_KEEP_STAR_MERGED_STITCH
+                options.mapping_backends.stitch == "krinon" ? makeKrinonMergedStitcher(reference) :
+#endif
+                bindSingleStitchBackend("star", reference));
             merged_mapper = checked(composeSingleCandidateMapper(reference, single_finder,
                 builder, single_stitch, {window_config, defaultStarSingleStitchConfig(),
                                          score, limits}));

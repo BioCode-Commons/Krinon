@@ -285,7 +285,8 @@ KrinonSeedSearch::Match KrinonSeedSearch::longest(std::span<const BaseCode> quer
     if (best_length == 0) return {};
     if (known && best_length == known) return {best_length, domain};
     auto begin = best_rank, end = best_rank + 1;
-    // Supported splits are at most 255 bases, so each LCP byte suffices.
+    // Long merged queries complete their interval in the ordered walk.
+    // For shorter matches each LCP byte suffices.
     // Once over the limit, the interval is only a count lower bound.
     // store() filters it before occurrence delivery.
     while (begin > domain.begin && lcp_[begin] >= best_length) {
@@ -615,6 +616,30 @@ Status KrinonSeedSearch::searchKernel(const MappingRead& read, SuffixSeedSearchR
                             if (match.length == 0)
                                 return Failure{ErrorKind::Index, Stage::Seed, read.fragment, 1,
                                                "zero-length seed would not advance"};
+#ifndef KRINON_KEEP_SHORT_MERGED_SEEDS
+                            if constexpr (Ordered) {
+                                // LCP bytes saturate at 255. Only neighboring suffixes
+                                // sharing all 255 bases can extend this long interval.
+                                if (match.length > 255) {
+                                    const auto query = sequence.subspan(origin + consumed, match.length);
+                                    const auto shares = [&](std::uint64_t rank) {
+                                        const auto* text = textAt(sa[rank]);
+                                        for (std::size_t i = 255; i < query.size(); ++i)
+                                            if (text[i] != static_cast<std::uint8_t>(query[i])) return false;
+                                        return true;
+                                    };
+                                    auto& [lo, hi] = match.suffixes;
+                                    // For very repetitive long queries switch back to
+                                    // STAR's range search instead of loading every hit.
+                                    constexpr unsigned limit = 32;
+                                    while (lo && lcp_[lo] == 255 && hi - lo <= limit && shares(lo - 1)) --lo;
+                                    while (hi < sa.size() && lcp_[hi] == 255 && hi - lo <= limit && shares(hi)) ++hi;
+                                    if (hi - lo > limit)
+                                        return Failure{ErrorKind::Capacity, Stage::Seed, read.fragment, 1,
+                                                       "long merged seed needs full interval search"};
+                                }
+                            }
+#endif
                             const auto offset = direction ? first + size - consumed - match.length : first + consumed;
                             if (!store(out, match, offset, direction, split.mate, piece_limit))
                                 return Failure{ErrorKind::Capacity, Stage::Seed, read.fragment, 1,

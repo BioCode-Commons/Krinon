@@ -49,6 +49,40 @@ std::string snapshot(const CandidateSet& set) {
     }
     return s.str();
 }
+std::size_t checkMergedStream(const ISingleStitcher& stitcher, const SingleMappingRead& input,
+    const WindowBatch& windows, const ReferenceView& view, const SingleStitchConfig& config,
+    const ScoreConfig& score, StageWorkspace& workspace, const CandidateSet& expected) {
+    struct Capture final : ISingleWindowSink {
+        CandidateSet set{};
+        std::size_t width = 0;
+        void accept(const AlignmentCandidate& c, std::size_t index, std::size_t count) override {
+            if (!index) {
+                if (!set.windows.empty() && set.windows.back().ordered.size() != width)
+                    throw std::runtime_error("incomplete merged window");
+                width = count;
+                set.windows.push_back({c.window, {}});
+            }
+            if (set.windows.empty() || count != width || index >= count ||
+                set.windows.back().ordered.size() != index || set.windows.back().window.value != c.window.value ||
+                set.candidates.size() != c.id.value)
+                throw std::runtime_error("duplicate or unordered merged emission");
+            set.windows.back().ordered.push_back(c.id);
+            set.candidates.push_back(c);
+        }
+    } sink;
+    bool mapped = expected.windows.empty();
+    checked(stitcher.stitchSingleTo(input, windows, view, config, score, workspace, sink, mapped));
+    if (mapped != !expected.windows.empty() ||
+        (!sink.set.windows.empty() && sink.set.windows.back().ordered.size() != sink.width))
+        throw std::runtime_error("wrong merged stream completion");
+    if (mapped) {
+        sink.set.markers = expected.markers;
+        sink.set.best = expected.best;
+        if (snapshot(sink.set) != snapshot(expected))
+            throw std::runtime_error("merged stream differs from retained candidates");
+    }
+    return sink.set.candidates.size();
+}
 WindowSeed seed(std::uint64_t read, std::uint64_t genome, std::uint64_t length, unsigned mate = 0) {
     return {{read}, {genome}, length, 1, true, static_cast<MateId>(mate), {}};
 }
@@ -267,6 +301,7 @@ int main() {
                 throw std::runtime_error("empty junction filter matched a coordinate");
         }
         const auto krinon_single = checked(makeKrinonSingleStitcher(reference));
+        const auto merged_single = checked(makeKrinonMergedStitcher(reference));
         const auto star_pair = checked(makeStarPairedStitcher(reference));
         const auto krinon_pair = checked(makeKrinonPairedStitcher(reference));
         StitchCommonConfig common{};
@@ -314,6 +349,7 @@ int main() {
             SingleStitchConfig single{common, {bool(mode & 4), bool(mode & 4)}};
             PairedStitchConfig paired{common, {{{bool(mode & 4), false}, {false, bool(mode & 4)}}}, mode & 2 ? 40ULL : 0ULL, 0, false};
             auto sw = checked(star_single->createWorkspace(single, score, view, limits, {}));
+            auto mw = checked(merged_single->createWorkspace(single, score, view, limits, {}));
             auto kw = checked(krinon_single->createWorkspace(single, score, view, limits, {}));
             auto sp = checked(star_pair->createWorkspace(paired, score, view, limits, {}));
             auto kp = checked(krinon_pair->createWorkspace(paired, score, view, limits, {}));
@@ -343,6 +379,13 @@ int main() {
                     WindowBatch windows{view.generation, {window}, {}};
                     CandidateSet a,b;
                     checked(star_single->stitchSingle(input, windows, view, single, score, *sw, a));
+                    CandidateSet merged;
+                    checked(merged_single->stitchSingle(input, windows, view, single, score, *mw, merged));
+                    checkMergedStream(*merged_single, input, windows, view, single, score, *mw, a);
+                    if (snapshot(a) != snapshot(merged))
+                        throw std::runtime_error("merged STAR stream mode=" + std::to_string(mode) +
+                            " example=" + std::to_string(example) + " mask=" + std::to_string(mask) +
+                            "\n" + snapshot(a) + "\n" + snapshot(merged));
                     checked(krinon_single->stitchSingle(input, windows, view, single, score, *kw, b));
                     checkBound(*reference, input.view(), window, score, a);
                     checkBound(*reference, input.view(), window, score, b);
@@ -455,6 +498,66 @@ int main() {
             window.id = WindowId{id}; window.alive = true; window.seeds = std::move(seeds);
             return window;
         };
+        // A weak early hit survives a later high score. A weak singleton
+        // in the next window must also survive for the pair's rescoring.
+        // Under the tight read cap these three hits stop the third window.
+        for (const auto n : {4u, 6u, 64u, 65u})
+        for (const auto limit : {5u, 100u})
+        for (const bool reverse : {false, true}) for (const bool revert : {false, true}) {
+            auto raw = prepareSingleFastq("@merged", std::string(60, reverse != revert ? 'T' : 'A'),
+                std::string(60, 'I'), cases).mapping.view();
+            raw.revert_strand = revert;
+            raw.budget.mismatch_limit = 0;
+            const auto input = SingleMappingRead::fromPrepared(std::move(raw));
+            auto config = SingleStitchConfig{common, {}, false};
+            config.common.alignTranscriptsPerReadNmax = limit;
+            config.common.alignTranscriptsPerWindowNmax = 2;
+            config.common.outFilterMultimapScoreRange = 1;
+            auto sw = checked(star_single->createWorkspace(config, scores, view, limits, {}));
+            auto mw = checked(merged_single->createWorkspace(config, scores, view, limits, {}));
+            auto ties = make_window(2, {seed(0,720,60), seed(0,730,60), seed(0,740,60), seed(0,720,60)});
+            ties.seeds.back().repeat_count = 2;
+            while (ties.seeds.size() < n) ties.seeds.push_back(seed(0, 760 + ties.seeds.size(), 60));
+            WindowBatch batch{view.generation, {
+                make_window(0, {seed(0,2000,20), seed(0,720,60)}),
+                make_window(1, {seed(0,2100,20)}), ties}, {}};
+            for (auto& w : batch.windows) w.orientation = reverse ? Orientation::Reverse : Orientation::Forward;
+            CandidateSet star, merged;
+            checked(star_single->stitchSingle(input, batch, view, config, scores, *sw, star));
+            checked(merged_single->stitchSingle(input, batch, view, config, scores, *mw, merged));
+            checkMergedStream(*merged_single, input, batch, view, config, scores, *mw, star);
+            checkMergedStream(*star_single, input, batch, view, config, scores, *sw, star);
+            if (snapshot(star) != snapshot(merged) || merged.candidates.size() != (limit == 5 ? 3u : 5u) ||
+                merged.candidates[1].metrics.score != 20 || merged.candidates[2].metrics.score != 20 ||
+                (limit != 5 && (merged.candidates[3].genome_start.value != 730 ||
+                               merged.candidates[4].metrics.unique_seeds != 0)))
+                throw std::runtime_error("merged arrival, tie replacement or capacity differs from STAR");
+            compareSelection(input.view(), star, merged, config.common.outFilterMultimapScoreRange);
+            ++cases;
+        }
+        // A zero-scoring first window can still contribute after a later
+        // positive result. Discard provisional emissions if all scores are zero.
+        {
+            auto raw = prepareSingleFastq("@zero", std::string(60, 'A'), std::string(60, 'I'), cases).mapping.view();
+            raw.budget.mismatch_limit = 0;
+            const auto input = SingleMappingRead::fromPrepared(std::move(raw));
+            const SingleStitchConfig config{common, {}, false};
+            auto penalty = scores;
+            penalty.scoreGenomicLengthLog2scale = -8;
+            auto sw = checked(star_single->createWorkspace(config, penalty, view, limits, {}));
+            auto mw = checked(merged_single->createWorkspace(config, penalty, view, limits, {}));
+            for (const unsigned n : {0u, 1u, 2u, 1u}) {
+                WindowBatch batch{view.generation, {make_window(0, {seed(0,2000,20)}),
+                                                  make_window(1, {seed(0,720,60)})}, {}};
+                batch.windows.resize(n);
+                CandidateSet star;
+                checked(star_single->stitchSingle(input, batch, view, config, penalty, *sw, star));
+                if (star.windows.size() != (n == 2 ? 2u : 0u) ||
+                    checkMergedStream(*merged_single, input, batch, view, config, penalty, *mw, star) != n)
+                    throw std::runtime_error("lost a provisional zero-score window or failed to reset");
+                ++cases;
+            }
+        }
         // The combined read exceeds 256 bases, but either mate fits the
         // two-group junction test. Only the second mate has a predecessor.
         {

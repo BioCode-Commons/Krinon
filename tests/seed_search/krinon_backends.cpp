@@ -205,6 +205,7 @@ void checkUniqueEnds(const std::filesystem::path& directory) {
         return result;
     };
     const auto clean = random(151), left = random(151), right = random(151), border = random(255);
+    const auto long_read = random(510);
     const auto fasta = directory / "ends.fa";
     // With L=151 the shortest queried piece has 40 bases. Repeat just
     // that end without introducing another full-length occurrence.
@@ -212,7 +213,10 @@ void checkUniqueEnds(const std::filesystem::path& directory) {
         std::ofstream f(fasta);
         f << ">unique\n" << clean << "\n>left\n" << left << "\n>right\n" << right
           << "\n>prefix\n" << left.substr(0, 40) << "\n>suffix\n" << right.substr(111)
-          << "\n>border\n" << border << '\n';
+          << "\n>border\n" << border << '\n'
+          << ">long1\n" << long_read << "\n>long2\n" << long_read
+          << "\n>branch\n" << long_read.substr(0, 255) << (long_read[255] == 'C' ? 'A' : 'C')
+          << "\n>repeat\n" << std::string(305, 'A') << '\n';
     }
     GenomeReferenceService references;
     auto built = checked(references.buildBase(ReferenceBuildRequest{{fasta}, directory / "ends",
@@ -301,7 +305,28 @@ void checkUniqueEnds(const std::filesystem::path& directory) {
     check_merged(border, false);
     check_merged(left, true, 1); // Only the duplicated 40-base prefix exceeds the limit.
     check_merged(right.substr(0, 75) + "N" + right.substr(76), true);
+#ifdef KRINON_KEEP_SHORT_MERGED_SEEDS
     check_merged(border + "A", true);
+#else
+    check_merged(border + "A", false);
+    for (const auto n : {256u, 257u, 290u, 510u}) {
+        auto query = long_read.substr(0, n);
+        for (unsigned strand = 0; strand < 2; ++strand) {
+            check_merged(query, false);
+            auto input = prepareSingleFastq("@long", query, std::string(n, 'I'), 0);
+            SuffixSeedSearchResult ordered, expected;
+            checked(search.searchOrdered(input.mapping.view(), ordered));
+            checked(baseline.search(input.mapping.view(), expected));
+            if (snapshot(ordered) != snapshot(expected))
+                throw std::runtime_error("long merged suffix range differs from STAR");
+            std::reverse(query.begin(), query.end());
+            for (auto& b : query) b = b == 'A' ? 'T' : b == 'T' ? 'A' : b == 'C' ? 'G' : 'C';
+        }
+    }
+    check_merged(long_read + "A", true);
+    check_merged(long_read.substr(0, 300) + "N", true);
+    check_merged(std::string(256, 'A'), true);
+#endif
 
     // A whole first mate can skip its initial reverse walk. The second
     // mate's offset changes STAR's condition, so that walk still contributes

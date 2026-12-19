@@ -19,6 +19,16 @@ public:
     // Mapping only; excludes selection, overlap, output, statistics, and RNG consumption.
     virtual Result<std::unique_ptr<StageWorkspace>> createWorkspace(const WorkspaceBudget&) const = 0;
     virtual Status mapSingle(const SingleMappingRead&, StageWorkspace&, CandidateSet& out) const = 0;
+    virtual Status mapSingleTo(const SingleMappingRead& read, StageWorkspace& workspace,
+        ISingleWindowSink& sink, bool& mapped) const {
+        mapped = false;
+        CandidateSet set{};
+        auto status = mapSingle(read, workspace, set);
+        if (std::holds_alternative<Failure>(status)) return status;
+        sink.replay(set);
+        mapped = !set.windows.empty();
+        return status;
+    }
 };
 
 struct SingleCandidateMappingConfig {
