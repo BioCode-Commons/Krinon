@@ -17,6 +17,9 @@ struct SamAttributes {
     std::string separators="/";
     std::vector<std::string> input_tags{"All"};
     bool input_alignment=false;
+    enum class ReferenceFilter { None, Only, Any };
+    ReferenceFilter filter=ReferenceFilter::None;
+    std::size_t first_added=0;
     bool bam=false, number=false, strand=false, fastx=false, custom=false, manifest=false;
     std::vector<std::string> groups,group_ids,comments;
     std::string hd,pg;
@@ -28,6 +31,7 @@ public:
     AttributeWriter(const SamAttributes&,ReferenceView);
     void apply(FragmentId,std::vector<SamRecord>&) const;
 private:
+    void filterReferences(std::vector<SamRecord>&) const;
     const SamAttributes& settings_;
     ReferenceView ref_;
     std::unordered_map<std::string_view,std::uint64_t> starts_;

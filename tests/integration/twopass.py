@@ -94,3 +94,22 @@ with tempfile.TemporaryDirectory() as tmp:
     assert align("h.", "--genomeDir", "edge") == align("i.", "--genomeDir", "edges._STARgenome")
     (root / "reversed.tab").write_text("chr1\t12\t11\t0\n")
     run(*args, "--sjdbFileChrStartEnd", "reversed.tab", "--sjdbOverhang", 99, ok=False)
+
+    # Duplicate part of chr1 and add one independent chromosome. Filtering
+    # changes the emitted alignments, leaving the persisted index untouched.
+    novel="".join(random.Random(49).choices("ACGT",k=2048))
+    (root/"added.fa").write_text(">copy\n"+g[:1000]+"\n>extra\n"+novel+"\n")
+    samples=[g[100:200],g[3000:3100],novel[300:400],"N"*100]
+    (root/"panel.fq").write_text("".join(f"@p{i}\n{s}\n+\n{'I'*100}\n" for i,s in enumerate(samples)))
+    panel=["--genomeFastaFiles","added.fa","--readFilesIn","panel.fq"]
+    extended=align("panel.",*panel)
+    assert len(extended)==5
+    assert extended==align("panel2.",*panel,"--twopassMode","Basic")
+    any_added=align("any.",*panel,"--outSAMfilter","KeepAllAddedReferences")
+    assert [r.split("\t")[2] for r in any_added]==["copy","extra","*"]
+    assert "\tNH:i:1\tHI:i:1\t" in any_added[0] and int(any_added[0].split()[1])==0
+    only_added=align("only.",*panel,"--outSAMfilter","KeepOnlyAddedReferences")
+    assert only_added==any_added[1:]
+    run(*args,"--genomeFastaFiles","genome.fa",ok=False)
+    run(*args,"--outSAMfilter","KeepAllAddedReferences",ok=False)
+    assert original == {f.name:f.read_bytes() for f in index.iterdir() if f.is_file()}

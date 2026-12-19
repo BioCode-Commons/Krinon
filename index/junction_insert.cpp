@@ -21,14 +21,16 @@ constexpr Byte padding = static_cast<Byte>(BaseCode::GenomePadding);
 // or reverse strand of a novel junction. Move old and new positions into
 // the four-segment physical layout used by the seed finder.
 struct Remap {
-    U64 start, old_size, new_size, stride;
+    U64 start, old_size, new_size, stride, real, extra;
     std::vector<U32> old_ids, added_ids;
     Remap(const GenomeReferenceData& old, const GenomeReferenceData& next)
         : start(2*old.storage().forward.size()+40), old_size(old.synthetic().size()),
-          new_size(next.synthetic().size()), stride(2*next.sjdbOverhang()+1) {
+          new_size(next.synthetic().size()), stride(2*next.sjdbOverhang()+1),
+          real(old.storage().forward.size()),extra(next.storage().forward.size()-real) {
         if (old_size && old.sjdbOverhang()!=next.sjdbOverhang())
             throw std::invalid_argument("cannot change existing junction overhang");
-        if (2*new_size>UINT32_MAX) throw std::length_error("junction sequence exceeds 32-bit offsets");
+        if (2*(new_size+extra)+2>UINT32_MAX)
+            throw std::length_error("inserted sequence exceeds 32-bit offsets");
         auto previous=old.junctions();
         for (const auto& j : next.junctions()) {
             const auto id = j.id.value;
@@ -44,20 +46,29 @@ struct Remap {
         if (!previous.empty()) throw std::invalid_argument("junction insertion cannot remove old junctions");
     }
     U64 remapOld(U64 p) const {
-        if (p<start) return p;
+        // Forward coordinates are stable. A longer forward sequence moves
+        // the old reverse complement and both annotated segments.
+        if (p<start) return p+(p>=real ? 2*extra : 0);
         const bool reverse=p>=start+old_size+20;
         const auto offset=reverse ? start+2*old_size+19-p : p-start;
         const U64 mapped=old_ids[offset/stride]*stride+offset%stride;
-        return reverse ? start+2*new_size+19-mapped : start+mapped;
+        return start+2*extra+(reverse ? 2*new_size+19-mapped : mapped);
     }
     U32 remapNew(U64 p) const {
         const auto size=added_ids.size()*stride;
+        if (p>2*size) return 2*new_size+p-2*size-1;
         const bool reverse=p>=size;
         const auto offset=reverse ? size*2-1-p : p;
         const auto mapped=added_ids[offset/stride]*stride+offset%stride;
         return reverse ? 2*new_size-1-mapped : mapped;
     }
-    U64 physical(U32 p) const { return start+p+(p>=new_size ? 20 : 0); }
+    U64 physical(U32 p) const {
+        if (p>=2*new_size) {
+            const U64 x=p-2*new_size;
+            return real+x+(x>=extra ? 20 : 0);
+        }
+        return start+2*extra+p+(p>=new_size ? 20 : 0);
+    }
 };
 
 // SA-IS uses zero for its sentinel. Shift the alphabet by one, then undo
@@ -74,14 +85,32 @@ std::vector<Byte> newText(const Remap& ids, const GenomeReferenceData& next) {
         }
     }
     text.push_back(padding+1); // terminate the last reverse-strand suffix
+    if (ids.extra) {
+        const auto offset=text.size();
+        text.resize(offset+2*ids.extra+1,padding+1);
+        for (U64 i=0;i<ids.extra;++i) {
+            const Byte v=Byte(next.storage().forward[ids.real+i]);
+            text[offset+i]=v+1;
+            text[offset+2*ids.extra-1-i]=(v<4 ? 3-v : v)+1;
+        }
+    }
     return text;
 }
 
-std::vector<U32> orderNew(std::vector<Byte>& text, unsigned threads) {
+std::vector<U32> orderNew(std::vector<Byte>& text, U64 referenceStart, unsigned threads) {
     auto sorted=buildSuffixArraySais64(text,threads);
     for (auto& v : text) --v;
-    // Ignore starts at N and spacer characters. The relative order of
-    // suffixes equal up to a spacer is ascending original text position.
+    // STAR inserts chromosomes before junctions. Retain the full suffix
+    // order for appended chromosomes and use position to break junction ties.
+    const U64 reverseStart=referenceStart+(text.size()-referenceStart)/2;
+    const auto resolve=[referenceStart,reverseStart](auto first,auto last) {
+        if (referenceStart!=reverseStart) {
+            auto sj=std::stable_partition(first,last,[referenceStart](U32 p){return p>=referenceStart;});
+            std::stable_partition(first,sj,[reverseStart](U32 p){return p<reverseStart;});
+            first=sj;
+        }
+        std::sort(first,last);
+    };
     // SA-IS puts the sentinel first and all non-canonical starts last.
     auto end=sorted.size();
     while (end>1 && text[sorted[end-1]]>=4) --end;
@@ -97,7 +126,7 @@ std::vector<U32> orderNew(std::vector<Byte>& text, unsigned threads) {
             if (text[a+k]!=text[b+k]) break;
             ++last;
         }
-        if (last>first+1) std::sort(order.begin()+first,order.begin()+last);
+        if (last>first+1) resolve(order.begin()+first,order.begin()+last);
         first=last;
     }
 #else
@@ -123,7 +152,7 @@ std::vector<U32> orderNew(std::vector<Byte>& text, unsigned threads) {
         if (same[i] || !same[i+1]) continue;
         auto last=i+2;
         while (same[last]) ++last;
-        std::sort(order.begin()+i,order.begin()+last);
+        resolve(order.begin()+i,order.begin()+last);
     }
 #endif
     return order;
@@ -147,6 +176,8 @@ struct BaseSearch {
     unsigned depth;
     std::span<const BaseCode> genome;
     U64 real, sj;
+    const Byte* referenceStart;
+    const Byte* reverseStart;
     bool greater(const Byte* query, U64 pos, unsigned skip) const {
         const bool reverse=(pos>=real && pos<2*real+20) || pos>=2*real+sj+60;
         const U64 offset=pos<real ? pos : pos<2*real+20 ? 2*real+19-pos :
@@ -156,7 +187,14 @@ struct BaseSearch {
                 padding : Byte(genome[reverse ? offset-i : offset+i]);
             if (reverse && base<4) base=3-base;
             if (base!=query[i]) return base>query[i];
-            if (base==padding) return false; // old suffixes precede equal new ones
+            if (base==padding) {
+                // New junctions follow existing suffixes. New chromosomes
+                // sit between the original genome and annotated junctions
+                // in forward order, and in the opposite order on the RC.
+                if (query<referenceStart) return false;
+                if (query<reverseStart) return pos>=real;
+                return reverse && pos<2*real+20;
+            }
         }
     }
     U64 upper(const Byte* query, Prefix code) const {
@@ -276,17 +314,19 @@ PackedSuffixArray mergePositions(const Remap& ids, const PackedSuffixArray& base
 
 SearchIndexLease insertJunctions(const SuffixArrayIndex& index, const GenomeReferenceData& old,
         std::shared_ptr<const GenomeReferenceData> next, IndexGeneration generation, unsigned threads) {
-    if (old.storage().forward.size()!=next->storage().forward.size() ||
+    if (old.storage().forward.size()>next->storage().forward.size() ||
         !std::equal(old.storage().forward.begin(),old.storage().forward.end(),next->storage().forward.begin()))
-        throw std::invalid_argument("junction insertion requires an unchanged genome");
+        throw std::invalid_argument("index extension must preserve existing chromosome sequences");
     if (index.prefixIndex().bytes().empty())
         throw std::invalid_argument("junction insertion requires the base prefix table");
     const Remap ids(old,*next);
-    const U64 real=old.storage().forward.size(), total=real+ids.new_size, physical=2*total+80;
-    const BaseSearch base{index.suffixArray(),index.prefixIndex(),index.prefixBases(),
-                          old.starGenome(),real,ids.old_size};
+    const U64 real=ids.real, total=real+ids.extra+ids.new_size, physical=2*total+80;
     auto text=newText(ids,*next);
-    auto order=orderNew(text,threads);
+    const auto firstReference=2*ids.added_ids.size()*ids.stride+1;
+    const BaseSearch base{index.suffixArray(),index.prefixIndex(),index.prefixBases(),
+                          old.starGenome(),real,ids.old_size,text.data()+firstReference,
+                          text.data()+firstReference+ids.extra};
+    auto order=orderNew(text,firstReference,threads);
     std::vector<Prefix> codes;
     codes.reserve(order.size());
     for (auto p : order) codes.emplace_back(text.data()+p,base.depth);

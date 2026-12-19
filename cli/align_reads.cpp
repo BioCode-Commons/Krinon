@@ -136,6 +136,19 @@ int runAlignReads(int argc, char** argv) {
                 const auto mode=value();
                 if (mode!="None" && mode!="Basic") throw std::invalid_argument("invalid --twopassMode");
                 junctions.two_pass=mode=="Basic";
+            } else if (flag=="--genomeFastaFiles") {
+                junctions.fasta.clear();
+                do {
+                    const auto file=value();
+                    if (file!="-") junctions.fasta.emplace_back(file);
+                } while (i<argc && !std::string_view(argv[i]).starts_with("--"));
+            } else if (flag=="--outSAMfilter") {
+                const auto filter=value();
+                using Filter=krinon::star2711b::SamAttributes::ReferenceFilter;
+                if (filter=="None") attributes.filter=Filter::None;
+                else if (filter=="KeepAllAddedReferences") attributes.filter=Filter::Any;
+                else if (filter=="KeepOnlyAddedReferences") attributes.filter=Filter::Only;
+                else throw std::invalid_argument("invalid --outSAMfilter");
             } else if (flag == "--sjdbFileChrStartEnd") {
                 annotation.sjdbFileChrStartEnd.clear();
                 do {
@@ -279,6 +292,10 @@ int runAlignReads(int argc, char** argv) {
             throw std::invalid_argument("BySJout requires --outSJtype Standard and --outSAMorder Paired");
         if (align.sj.novel && profile)
             throw std::invalid_argument("--profile-stages requires --outFilterType Normal");
+        if (attributes.filter!=krinon::star2711b::SamAttributes::ReferenceFilter::None) {
+            if (junctions.fasta.empty()) throw std::invalid_argument("--outSAMfilter requires --genomeFastaFiles");
+            attributes.custom=true;
+        }
         input.prepare(readFilesIn,attributes,junctions.two_pass);
         if (readFilesIn.empty()) throw std::invalid_argument("--readFilesIn is required");
         auto& source=input.reads.alignment;

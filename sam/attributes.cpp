@@ -118,8 +118,37 @@ AttributeWriter::AttributeWriter(const SamAttributes& settings,ReferenceView ref
     }
 }
 
+// Quantification and junction collection use the full alignment set.
+// Only the emitted SAM/BAM records are renumbered after filtering.
+void AttributeWriter::filterReferences(std::vector<SamRecord>& records) const {
+    if (records.empty() || records.front().flag&4) return;
+    const auto boundary=ref_.metadata->chromosomes.at(settings_.first_added).start.value;
+    const auto original=[&](const SamRecord& r) { return !(r.flag&4) && starts_.at(r.rname)<boundary; };
+    if (settings_.filter==SamAttributes::ReferenceFilter::Only) {
+        if (std::any_of(records.begin(),records.end(),original)) records.clear();
+        return;
+    }
+    std::erase_if(records,original);
+    unsigned hits=0;
+    std::uint64_t previous=UINT64_MAX;
+    for (auto& r : records) if (!(r.flag&4)) {
+        if (previous!=r.alignment_ordinal) {
+            previous=r.alignment_ordinal;
+            ++hits;
+        }
+        r.alignment_ordinal=hits-1;
+        r.flag=(r.flag&~0x100u)|(hits==1 ? 0 : 0x100);
+    }
+    if (!hits) { records.clear(); return; }
+    for (auto& r : records) if (!(r.flag&4)) {
+        r.mapq=hits>=5 ? 0 : hits>=3 ? 1 : hits==2 ? 3 : 255;
+        for (auto& f : r.tags) if (f.tag==std::array{'N','H'}) f.encoded_value=std::to_string(hits);
+    }
+}
+
 void AttributeWriter::apply(FragmentId id,std::vector<SamRecord>& records) const {
     const auto& s=settings_;
+    if (s.filter!=SamAttributes::ReferenceFilter::None) filterReferences(records);
     const auto rg=s.group_ids.empty() ? nullptr : &s.group_ids.at(s.group_ids.size()==1 ? 0 : id.file_group);
     if (s.max_hits!=UINT64_MAX) std::erase_if(records,[&](const auto& r) {
         return !(r.flag&4) && r.alignment_ordinal>=s.max_hits;

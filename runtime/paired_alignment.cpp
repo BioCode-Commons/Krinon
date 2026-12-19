@@ -72,6 +72,7 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& request_options) {
         SuffixArrayIndexBackend backend({}, insert || merge || options.mapping_backends.seed != "krinon");
         SearchIndexRequest request{"krinon-sa",options.genome_dir/"index.sa",{}};
         auto index = checked(backend.load(request, reference));
+        options.attributes.first_added=reference->storage().metadata.chromosomes.size();
         if (insert) insertRuntimeJunctions(options.junctions,
             options.outFileNamePrefix.value_or(options.output_sam.string()+".")+"_STARgenome/",
             options.threads,reference,index);

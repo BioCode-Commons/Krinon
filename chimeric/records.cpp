@@ -47,6 +47,7 @@ Records::Records(const Config& config,ReferenceView ref,const SamAttributes& att
     : config_(config),reference_(ref),attributes_(attributes),sam_(std::move(sam)) {
     sam_.unmapped_within=false;
     attributes_.max_hits=UINT64_MAX;
+    attributes_.filter=SamAttributes::ReferenceFilter::None;
     if (config_.separate) {
         file_.exceptions(std::ios::badbit|std::ios::failbit);
         file_.open(prefix+"Chimeric.out.sam");

@@ -87,6 +87,7 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
         SearchIndexRequest request{"krinon-sa",options.genome_dir/"index.sa",{}};
         initialization_started=Clock::now();
         auto index = checked(backend.load(request, reference));
+        options.attributes.first_added=reference->storage().metadata.chromosomes.size();
         if (insert) insertRuntimeJunctions(options.junctions,
             options.outFileNamePrefix.value_or(options.output_sam.string()+".")+"_STARgenome/",
             options.threads,reference,index);

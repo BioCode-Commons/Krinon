@@ -18,9 +18,11 @@ struct JunctionOptions {
     AnnotationConfig annotation{{}, "", "exon", "transcript_id", "gene_id",
         {"gene_name"}, {"gene_type", "gene_biotype"}, {}, 0, 1000000, "Basic"};
 
-    bool insert() const {
+    std::vector<std::filesystem::path> fasta;
+    bool annotate() const {
         return discoveries || annotation.sjdbGTFfile || !annotation.sjdbFileChrStartEnd.empty();
     }
+    bool insert() const { return !fasta.empty() || annotate(); }
 };
 
 void insertRuntimeJunctions(const JunctionOptions&, const std::filesystem::path& out,

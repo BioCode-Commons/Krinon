@@ -4,8 +4,8 @@
 
 namespace krinon::star2711b::detail {
 
-// Merge only new synthetic suffixes, keeping the base genome and its
-// persisted index immutable. Existing junction sequences must be preserved.
+// Merge suffixes from appended chromosomes and new splice junctions. The
+// persisted base index remains immutable. Existing junction sequences must be preserved.
 SearchIndexLease insertJunctions(const SuffixArrayIndex&, const GenomeReferenceData&,
     std::shared_ptr<const GenomeReferenceData>, IndexGeneration, unsigned threads);
 

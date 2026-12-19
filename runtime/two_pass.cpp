@@ -8,6 +8,7 @@
 #include "../reference/synthetic_junction.hpp"
 
 #include <iostream>
+#include <unordered_set>
 #include <stdexcept>
 
 namespace krinon::star2711b {
@@ -17,11 +18,50 @@ template<class T> T take(Result<T> result) {
     return std::get<T>(std::move(result));
 }
 
+std::shared_ptr<const GenomeReferenceData> appendChromosomes(const GenomeReferenceData& base,
+                                                             const GenomeStorage& extra) {
+    auto storage=std::make_shared<GenomeStorage>(base.storage());
+    auto& metadata=storage->metadata;
+    std::unordered_set<std::string> names;
+    for (const auto& chr : metadata.chromosomes) names.insert(chr.name);
+    for (auto chr : extra.metadata.chromosomes) {
+        if (!names.insert(chr.name).second) throw std::invalid_argument("duplicate reference name: "+chr.name);
+        chr.id.value=metadata.chromosomes.size();
+        chr.start.value+=storage->forward.size();
+        metadata.chromosomes.push_back(std::move(chr));
+    }
+    auto sequence=std::make_shared<std::vector<BaseCode>>();
+    sequence->reserve(storage->forward.size()+extra.forward.size());
+    sequence->insert(sequence->end(),storage->forward.begin(),storage->forward.end());
+    sequence->insert(sequence->end(),extra.forward.begin(),extra.forward.end());
+    storage->sequence_storage=sequence;
+    storage->forward=*sequence;
+    metadata.real_genome_end.value=sequence->size();
+    return std::make_shared<const GenomeReferenceData>(storage,
+        std::vector<SjdbEntry>(base.junctions().begin(),base.junctions().end()),
+        std::vector<BaseCode>(base.synthetic().begin(),base.synthetic().end()),base.sjdbOverhang());
+}
+
 } // namespace
 
 void insertRuntimeJunctions(const JunctionOptions& options, const std::filesystem::path& out,
         unsigned threads, std::shared_ptr<const GenomeReferenceData>& reference, SearchIndexLease& index) {
+    const bool append=!options.fasta.empty();
+    if (append) {
+        const auto& storage=reference->storage();
+        auto extra=take(readGenomeFasta(options.fasta,storage.chromosome_bin_bits));
+        reference=appendChromosomes(*reference,*extra);
+    }
+    const auto update=[&](std::shared_ptr<const GenomeReferenceData> updated) {
+        BackendOptions opts{"",0,{{"runThreadN",{},{std::to_string(threads)},"derived"}}};
+        index=take(SuffixArrayIndexBackend{}.updateAnnotations(index,updated,opts));
+        reference=std::move(updated);
+    };
     auto config=options.annotation;
+    if (append && !options.annotate() && config.sjdbInsertSave!="All") {
+        update(reference);
+        return;
+    }
     const auto old=reference->junctions();
     if (!old.empty() && config.sjdbOverhang && config.sjdbOverhang!=reference->sjdbOverhang())
         throw std::invalid_argument("--sjdbOverhang conflicts with the saved junction index");
@@ -63,10 +103,8 @@ void insertRuntimeJunctions(const JunctionOptions& options, const std::filesyste
         auto sequence=makeSyntheticJunctionSequence(db.entries,reference->storage().forward,db.overhang,metadata.chromosomes);
         auto updated=std::make_shared<const GenomeReferenceData>(reference->storageLease(),
             std::move(db.entries),std::move(sequence),db.overhang);
-        BackendOptions opts{"",0,{{"runThreadN",{},{std::to_string(threads)},"derived"}}};
-        index=take(backend.updateAnnotations(index,updated,opts));
-        reference=std::move(updated);
-    }
+        update(std::move(updated));
+    } else if (append) update(reference);
     take(writeJunctionDatabaseTables(reference->view(),out));
     if (config.sjdbInsertSave=="All") {
         take(saveGenomeReference(*reference,out));
