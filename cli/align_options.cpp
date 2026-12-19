@@ -53,7 +53,19 @@ bool parseAlignOption(AlignConfig& cfg,std::string_view flag,int argc,char** arg
     else if (flag=="--chimMultimapNmax") number(cfg.chim.multiple);
     else if (flag=="--chimMultimapScoreRange") number(cfg.chim.range);
     else if (flag=="--chimNonchimScoreDropMin") number(cfg.chim.nonchim_drop);
-    else if (flag=="--chimOutType") choice({"Junctions"});
+    else if (flag=="--chimOutType") {
+        auto& c=cfg.chim;
+        c.junctions=c.separate=c.within=false;
+        do {
+            const auto word=next();
+            if (word=="Junctions") c.junctions=true;
+            else if (word=="SeparateSAMold") c.separate=true;
+            else if (word=="WithinBAM") c.within=true;
+            else if (word=="HardClip" || word=="SoftClip") c.hard_clip=word=="HardClip";
+            else invalid();
+        } while (more());
+        if (!c.junctions && !c.within && !c.separate) invalid();
+    }
     else if (flag=="--chimFilter") cfg.chim.ban_n=choice({"banGenomicN","None"})=="banGenomicN";
     else if (flag=="--chimOutJunctionFormat") {
         cfg.chim.summary=false;

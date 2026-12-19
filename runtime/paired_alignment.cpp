@@ -66,7 +66,8 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& request_options) {
         const auto job_started = std::chrono::system_clock::now();
         auto reference=checked(loadGenomeReference(options.genome_dir));
         const bool merge = options.overlap.peOverlapNbasesMin != 0;
-        if (merge && options.align.chim.minimum && !options.align.chim.multiple)
+        if (merge && options.align.chim.minimum && !options.align.chim.multiple &&
+            (options.align.chim.junctions || options.align.chim.separate))
             throw std::invalid_argument("merged reads require --chimMultimapNmax > 0 for Junctions");
         SuffixArrayIndexBackend backend({}, insert || merge || options.mapping_backends.seed != "krinon");
         SearchIndexRequest request{"krinon-sa",options.genome_dir/"index.sa",{}};
@@ -89,6 +90,7 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& request_options) {
         const auto& storage = reference->storage();
         std::unique_ptr<chimeric::Detector> chim;
         if (auto settings=options.align.chim;settings.minimum) {
+            settings.outer_template=output_options.outer_template;
             settings.solo=options.quant.solo.enabled;
             settings.intron_max=options.align.stitch.common.alignIntronMax;
             settings.mate_gap_max=options.align.stitch.alignMatesGapMax;
@@ -172,6 +174,8 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& request_options) {
         const BaselineIdentity baseline{"2.7.11b", {}, {}, {}, {}, {}};
         const auto sam_header = checked(encodeSamHeader(
             *reference->view().metadata, sam, baseline));
+        if (chim) chim->openRecords(reference->view(),options.attributes,defaultStarSamConfig(),
+            options.outFileNamePrefix.value_or(options.output_sam.string()+"."),sam_header);
         InputSpec input_spec{Layout::PE, {}, {}, {}};
         input_spec.groups.push_back(InputGroup{{options.mate1_fastq, options.mate2_fastq}});
         input_spec.readMapNumber = options.read_limit;

@@ -107,6 +107,7 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
         const auto& storage = reference->storage();
         std::unique_ptr<chimeric::Detector> chim;
         if (auto settings=options.align.chim;settings.minimum) {
+            settings.outer_template=output_options.outer_template;
             settings.solo=options.quant.solo.enabled;
             settings.intron_max=options.align.stitch.common.alignIntronMax;
             settings.mate_gap_max=options.align.stitch.alignMatesGapMax;
@@ -171,6 +172,8 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
         const BaselineIdentity baseline{"2.7.11b", {}, {}, {}, {}, {}};
         const auto sam_header = checked(encodeSamHeader(
             *reference->view().metadata, sam, baseline));
+        if (chim) chim->openRecords(reference->view(),options.attributes,defaultStarSamConfig(),
+            options.outFileNamePrefix.value_or(options.output_sam.string()+"."),sam_header);
         report.pipeline_setup_seconds = elapsed(initialization_started);
         if (!profile) {
             InputSpec input_spec{Layout::SE, {}, {}, {}};

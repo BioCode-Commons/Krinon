@@ -1,6 +1,6 @@
 #pragma once
 
-#include "junction.hpp"
+#include "records.hpp"
 #include "../sam/model.hpp"
 #include "../reference/view.hpp"
 
@@ -14,10 +14,13 @@ class Detector {
 public:
     Detector(Config,const ScoreConfig&,std::span<const BaseCode>,const ReferenceMetadata&,
              const std::string& prefix,std::vector<std::string> groups);
+    void openRecords(ReferenceView,const SamAttributes&,SamConfig,const std::string& prefix,
+                     std::span<const std::byte> header);
     bool detect(const MappingRead&,std::string_view name,const CandidateSet&,const SelectionResult&,
-                const FilterDecision&,FragmentId,ProjectedOutput&,unsigned paired_length=0);
+                const FilterDecision&,FragmentId,ProjectedOutput&,const RecordInput&,unsigned paired_length=0);
     void finish(const std::string& command);
 private:
+    std::optional<Records> records_;
     Config config_;
     ScoreConfig score_;
     std::span<const BaseCode> genome_;

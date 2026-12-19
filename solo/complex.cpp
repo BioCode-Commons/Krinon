@@ -137,7 +137,7 @@ Match ComplexBarcodes::Part::lookup(std::string_view bases,BarcodeMatch mode) co
     return tied || found==UINT32_MAX ? Match{} : Match{found,0,Single};
 }
 
-Match ComplexBarcodes::extract(const BarcodeRead& read,BarcodeParts* tags) {
+Match ComplexBarcodes::extract(const BarcodeRead& read,BarcodeParts* tags,bool count) {
     const std::string_view seq=read.sequence,qual=read.quality;
     Match m;
     m.q30=std::count_if(qual.begin(),qual.end(),[](unsigned char q){return q>=63;});
@@ -176,7 +176,7 @@ Match ComplexBarcodes::extract(const BarcodeRead& read,BarcodeParts* tags) {
         m.cell+=stride*found.cell;
         stride*=part.labels.size();
     }
-    if (m.status==Exact && !seen_.empty())
+    if (count && m.status==Exact && !seen_.empty())
         std::atomic_ref(seen_[m.cell]).store(1,std::memory_order_relaxed);
     return m;
 }

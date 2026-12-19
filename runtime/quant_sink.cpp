@@ -35,6 +35,10 @@ public:
     bool concurrentWrites() const noexcept override { return sink_->concurrentWrites(); }
     Status begin(std::span<const std::byte> header) override { return sink_->begin(header); }
     Status append(OutputBatch& batch, FragmentId id, ProjectedOutput& projected) override {
+        if (projected.disposition.chimeric) {
+            if (projected.barcode_writer && solo_) solo_->barcodeOnly(batch.barcodes,projected,id.ordinal);
+            return sink_->append(batch,id,projected);
+        }
         if (counts_) counts_->add(projected.records);
         if (transcripts_) transcripts_->append(batch.transcript_data,projected.records,batch.worker);
         if (solo_) solo_->add(batch.barcodes,projected,{batch.file_group,id.ordinal});

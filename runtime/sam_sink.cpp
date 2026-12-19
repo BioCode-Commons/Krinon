@@ -68,7 +68,7 @@ public:
                 if (header.front()=='@') { out+="+\n"; out+=raw.quality; out+='\n'; }
             }
         }
-        if (tags_) tags_->apply({batch.file_group,id.ordinal},projected.records);
+        if (tags_ && !projected.disposition.chimeric) tags_->apply({batch.file_group,id.ordinal},projected.records);
         if (!batch.originals.tags.empty()) {
             const auto& fields=batch.originals.tags.at(id.ordinal-batch.originals.first);
             // STAR's text writer uses the output index within a mapped hit,

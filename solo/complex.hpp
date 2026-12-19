@@ -10,7 +10,7 @@ namespace krinon::star2711b::solo {
 class ComplexBarcodes {
 public:
     explicit ComplexBarcodes(const SoloOptions&);
-    Match extract(const BarcodeRead&,BarcodeParts*);
+    Match extract(const BarcodeRead&,BarcodeParts*,bool count=true);
     std::size_t size() const { return size_; }
     unsigned umiLength() const { return length_.load(std::memory_order_relaxed); }
     bool accept(std::uint64_t cell) const { return seen_.empty() || seen_[cell]; }

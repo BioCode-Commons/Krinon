@@ -108,8 +108,8 @@ Match Barcodes::match(std::string_view cb,std::string_view quality,bool final) c
     return {index,0,n>1 ? Multiple : Single,0,n};
 }
 
-Match Barcodes::extract(const BarcodeRead& read,BarcodeParts* parts) {
-    if (complex_) return complex_->extract(read,parts);
+Match Barcodes::extract(const BarcodeRead& read,BarcodeParts* parts,bool count) {
+    if (complex_) return complex_->extract(read,parts,count);
     if (opt_.read_length && read.sequence.size()!=opt_.read_length)
         throw std::runtime_error("barcode FASTQ length differs from --soloBarcodeReadLength");
     const auto end=std::max(opt_.cb_start+opt_.cb_len,opt_.umi_start+opt_.umi_len)-1;
@@ -117,7 +117,7 @@ Match Barcodes::extract(const BarcodeRead& read,BarcodeParts* parts) {
         auto padded=read;
         padded.sequence.resize(end,'N');
         padded.quality.resize(end,'H');
-        return extract(padded,parts);
+        return extract(padded,parts,count);
     }
     const std::string_view bases=read.sequence, quality=read.quality;
     const auto cb=bases.substr(opt_.cb_start-1,opt_.cb_len), umi=bases.substr(opt_.umi_start-1,opt_.umi_len);
@@ -131,6 +131,7 @@ Match Barcodes::extract(const BarcodeRead& read,BarcodeParts* parts) {
     const auto high=[](unsigned char q){return q>=63;};
     Match m;
     std::uint64_t packed;
+    if (!count) return {};
     if (opt_.tag_only) return match(cb,cq,false);
     if (packBarcode(umi,packed)!=-1) m.status=Numi;
     else if (((packed^(packed>>2)) & ((std::uint64_t{1}<<(2*(opt_.umi_len-1)))-1))==0) m.status=Homopolymer;

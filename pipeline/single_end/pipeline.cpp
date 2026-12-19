@@ -59,11 +59,16 @@ Result<FragmentEffects> finalizeEffects(const PreparedSingleRead& read,
     auto output = projector.projectSingle(read, candidates, selection,
         decision, reference, config.sam, config.select, config.stitch, workspace);
     if (const auto* failure = std::get_if<Failure>(&output)) return *failure;
+    bool found=false;
+    if (config.chim) found=config.chim->detect(
+        mapping,read.output_name,candidates,selection,decision,read.original.id,std::get<ProjectedOutput>(output),
+        {&read,nullptr,&projector,nullptr,workspace});
     auto statistics = deriveStatistics(mapping, candidates, selection,
         decision, std::get<ProjectedOutput>(output).disposition);
     if (const auto* failure = std::get_if<Failure>(&statistics)) return *failure;
-    if (config.chim) std::get<StatsDelta>(statistics).chimeric=config.chim->detect(
-        mapping,read.output_name,candidates,selection,decision,read.original.id,std::get<ProjectedOutput>(output));
+    std::get<StatsDelta>(statistics).chimeric=found;
+    if (std::get<ProjectedOutput>(output).disposition.chimeric)
+        std::get<FragmentJunctions>(junctions).ordered.clear();
     const std::array<std::string_view, 1> qualities{read.quality_for_output};
     return FragmentEffects{read.original.id,
         std::get<FragmentJunctions>(std::move(junctions)),

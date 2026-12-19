@@ -28,6 +28,8 @@ static int dispatch(int argc, char** argv) {
                      "Cell filtering: --runMode soloCellFiltering RAW_DIR OUTPUT_PREFIX --soloCellFilter TopCells N|CellRanger2.2|EmptyDrops_CR.\n"
                      "Quantification: --quantMode GeneCounts TranscriptomeSAM, --soloType SmartSeq, CB_UMI_Complex or CB_UMI_Simple --soloCBwhitelist FILE [--soloFeatures Gene GeneFull GeneFull_ExonOverIntron GeneFull_Ex50pAS SJ Velocyto].\n"
                      "Splice junctions: --twopassMode Basic [--twopass1readsN N], --sjdbFileChrStartEnd FILE..., --sjdbGTFfile GTF, --sjdbOverhang N.\n"
+                     "Detect chimeras with --chimSegmentMin N --chimMultimapNmax N --chimOutType Junctions|SeparateSAMold|WithinBAM [SoftClip|HardClip]\n"
+                     "Use --varVCFfile FILE with vA and vG tags and --waspOutputMode SAMtag for vW.\n"
                      "Sort: --outBAMsortingThreadN N --outBAMsortingBinsN N --limitBAMsortRAM BYTES --outTmpDir DIR.\n"
                      "For consecutive name-paired alignments use --readFilesType SAM PE or BAM PE, with SE for single reads.\n"
                      "Input: comma-separated FASTQ lists and --readMapNumber N (default -1, all fragments).\n"

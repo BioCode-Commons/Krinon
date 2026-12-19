@@ -43,3 +43,20 @@ with tempfile.TemporaryDirectory() as tmp:
             if m:
                 assert hit[-2:] == [cb, umis[i]], hit
     run(*common, "--readFilesIn", "input", "input", "--peOverlapNbasesMin", 10, ok=False)
+
+
+    run("--chimSegmentMin", 12, "--chimOutType", "SeparateSAMold", "--readFilesIn", "input")
+    rows = [x.split("\t") for x in (root / "Chimeric.out.sam").read_text().splitlines()
+            if not x.startswith("@")]
+    assert len(rows) == 4 and {x[0] for x in rows} == {"q0", "q2"}
+    assert {int(x[1]) for x in rows} == {0, 256}
+    import gzip
+    for clip in ["SoftClip", "HardClip"]:
+        run("--outSAMtype", "BAM", "SortedByCoordinate", "Unsorted", "--chimSegmentMin", 12,
+            "--chimOutType", "WithinBAM", clip, "--chimMultimapNmax", 5, "--readFilesIn", "input")
+        for name in ["Aligned.sortedByCoord.out.bam", "Aligned.out.bam"]:
+            records = gzip.decompress((root / name).read_bytes())
+            assert records.count(b"SAZ") == 4
+            suffix = b"H" if clip == "HardClip" else b"S"
+            assert b"SAZa," + str(pos-73).encode() + b",+,74M76" + suffix + b",255,0;" in records
+    run("--chimSegmentMin", 12, "--chimOutType", "WithinBAM", "--readFilesIn", "input", ok=False)

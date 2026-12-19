@@ -25,8 +25,10 @@ struct Bases {
     }
 };
 
-int rescore(const Search& s,const Arm& arm) {
-    const auto& r=s.read.encoded[arm.source->original_read_orientation==Orientation::Forward ? 0 : 2];
+} // namespace
+
+int scoreArm(const Search& s,const MappingRead& read,const Arm& arm,std::uint64_t* mismatches) {
+    const auto& r=read.encoded[arm.source->original_read_orientation==Orientation::Forward ? 0 : 2];
     const auto& p=s.scoring;
     std::int64_t score=0;
     for (std::size_t i=0;i<arm.size();++i) {
@@ -36,7 +38,10 @@ int rescore(const Search& s,const Arm& arm) {
             return -1000000;
         for (std::uint64_t j=0;j<b.length;++j) {
             const auto a=r[x+j],g=s.genome[y+j];
-            if (a<BaseCode::N && g<BaseCode::N) score+=a==g ? 1 : -1;
+            if (a<BaseCode::N && g<BaseCode::N) {
+                score+=a==g ? 1 : -1;
+                if (mismatches && a!=g) ++*mismatches;
+            }
         }
         if (!i) continue;
         const auto& boundary=arm.source->boundaries[i-1];
@@ -60,6 +65,7 @@ int rescore(const Search& s,const Arm& arm) {
     return static_cast<int>(score);
 }
 
+namespace {
 // Compare the two genomic extensions in read order. The running difference
 // is the gain from assigning the scanned prefix to the first segment.
 bool split(const Search& search,Junction& j,unsigned strand) {
@@ -153,7 +159,9 @@ bool Search::join(Segment x,Segment y,int score,Junction& j) const {
             std::uint64_t(distance)<=limit) return false;
         j.score=score;
     } else {
-        j.score=rescore(*this,a)+rescore(*this,b)+(j.motif ? 0 : config.noncanonical);
+        j.arm_scores[0]=scoreArm(*this,read,a,&j.mismatches[0]);
+        j.arm_scores[1]=scoreArm(*this,read,b,&j.mismatches[1]);
+        j.score=j.arm_scores[0]+j.arm_scores[1]+(j.motif ? 0 : config.noncanonical);
     }
     return true;
 }

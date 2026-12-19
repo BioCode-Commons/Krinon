@@ -14,6 +14,7 @@ public:
               const GeneIndex&,unsigned threads);
     ~Processor();
     void add(const BarcodeBatch&,ProjectedOutput&,FragmentId);
+    void barcodeOnly(const BarcodeBatch&,ProjectedOutput&,std::uint64_t ordinal);
     void appendCorrected(std::uint64_t ordinal,std::string& bytes) const;
     void addQuality(const BarcodeBatch&);
     void write(const std::string& prefix,const StatsDelta&,std::span<const std::byte> table);

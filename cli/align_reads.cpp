@@ -306,6 +306,12 @@ int runAlignReads(int argc, char** argv) {
             throw std::invalid_argument("--outStd requires the selected output to be enabled");
         if (output.stdout_mode==O::Sorted && bam_jobs.signal.format)
             throw std::invalid_argument("signal generation needs a sorted BAM on disk");
+        if (const auto& c=align.chim;c.minimum) {
+            if (c.within && !output.bam_sorted && !output.bam_unsorted)
+                throw std::invalid_argument("WithinBAM requires BAM output");
+            if (c.separate && c.multiple)
+                throw std::invalid_argument("SeparateSAMold requires --chimMultimapNmax 0");
+        }
         if (!output.sam && outSAMorder == "PairedKeepInputOrder")
             throw std::invalid_argument("PairedKeepInputOrder requires SAM output");
         std::vector<std::array<std::filesystem::path, 2>> groups;
@@ -323,6 +329,11 @@ int runAlignReads(int argc, char** argv) {
                 start = end + 1;
             }
             if (index != groups.size()) throw std::invalid_argument("unequal mate file lists");
+        }
+        if (align.chim.minimum && align.chim.within &&
+            std::find(attributes.tags.begin(),attributes.tags.end(),"NM")==attributes.tags.end()) {
+            attributes.tags.push_back("NM");
+            attributes.custom=true;
         }
         krinon::star2711b::finishSamOptions(attributes,output,groups.size(),quant.solo);
         if (quant.solo.smart) {

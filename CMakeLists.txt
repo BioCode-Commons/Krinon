@@ -73,8 +73,9 @@ add_library(krinon_stitching STATIC stitching/single_stitch.cpp stitching/paired
     stitching/stitch_segments.cpp stitching/stitch_window.cpp
     stitching/krinon_stitch.cpp stitching/krinon_transition.cpp stitching/krinon_bound.cpp)
 target_link_libraries(krinon_stitching PUBLIC krinon_reference)
-add_library(krinon_chimeric STATIC chimeric/junction.cpp chimeric/search.cpp chimeric/detector.cpp)
-target_link_libraries(krinon_chimeric PUBLIC krinon_contracts)
+add_library(krinon_chimeric STATIC chimeric/junction.cpp chimeric/search.cpp chimeric/detector.cpp
+    chimeric/records.cpp chimeric/segments.cpp)
+target_link_libraries(krinon_chimeric PUBLIC krinon_contracts krinon_sam)
 add_library(krinon_selection STATIC selection/star_select.cpp)
 target_link_libraries(krinon_selection PUBLIC krinon_contracts)
 

@@ -24,6 +24,9 @@ Result<StatsDelta> deriveStatistics(const MappingRead& read,
     case UnmappedReason::TooManyMismatches: ++delta.unmapped_mismatch; break;
     case UnmappedReason::TooManyLoci: ++delta.unmapped_multi; break;
     }
+    // STAR counts the filter reason before chimeric detection. WithinBAM
+    // skips only the later ordinary alignment and unmapped output counters.
+    if (disposition.chimeric) return delta;
     if (disposition.count_as_unmapped_all) ++delta.unmapped_all;
 
     if (decision.mapping == MappingClass::Multiple) {

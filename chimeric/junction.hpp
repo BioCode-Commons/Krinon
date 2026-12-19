@@ -30,6 +30,8 @@ struct Junction {
     std::int64_t donor,acceptor;
     unsigned left_repeat=0,right_repeat=0;
     int motif=-1,score=0;
+    std::array<int,2> arm_scores{};
+    std::array<std::uint64_t,2> mismatches{};
 };
 
 struct Search {
@@ -46,5 +48,7 @@ struct Search {
     bool unique(Junction&) const;
     std::vector<Junction> multiple() const;
 };
+
+int scoreArm(const Search&,const MappingRead&,const Arm&,std::uint64_t* mismatches=nullptr);
 
 } // namespace krinon::star2711b::chimeric

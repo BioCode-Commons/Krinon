@@ -362,6 +362,12 @@ void Processor::add(const BarcodeBatch& batch,ProjectedOutput& output,FragmentId
         impl_->addSmart(batch.smart.at(offset),output.records,id.file_group,output.projected_pair);
     } else impl_->add(batch.reads.at(offset),output.records,id.ordinal,output.projected_pair,output.barcode_writer.get());
 }
+void Processor::barcodeOnly(const BarcodeBatch& batch,ProjectedOutput& output,std::uint64_t ordinal) {
+    BarcodeParts parts;
+    if (!impl_->smart)
+        impl_->barcodes.extract(batch.reads.at(ordinal-batch.first),&parts,false);
+    (*output.barcode_writer)(parts.cb,parts.umi);
+}
 void Processor::appendCorrected(std::uint64_t ordinal,std::string& bytes) const {
     impl_->tags.append(ordinal,impl_->barcodes,impl_->options.umi_len,bytes);
 }

@@ -164,12 +164,12 @@ private:
         decision = std::get<FilterDecision>(std::move(filtered));
         projected_pair=overlap.replaced;
         return finalizeEffects(read, result, *stages.sam,
-            projected_pair && observed ? &*observed : nullptr);
+            projected_pair && observed ? &*observed : nullptr,overlap.mate_starts_in_merged);
     }
 
     Result<FragmentEffects> finalizeEffects(const PreparedReadPair& read,
         const PairSelection& result, StageWorkspace& sam,
-        const ChimericCandidates* observed=nullptr) const {
+        const ChimericCandidates* observed=nullptr,std::array<std::uint64_t,2> starts={}) const {
         const auto& mapping = read.mapping.view();
         const auto& [candidates, selection, decision, projected_pair] = result;
         auto junctions = collectJunctions(mapping, candidates, selection,
@@ -186,17 +186,22 @@ private:
             config_.stitch, sam);
         if (const auto* failure = std::get_if<Failure>(&output)) return *failure;
         std::get<ProjectedOutput>(output).projected_pair=projected_pair;
-        auto statistics = deriveStatistics(mapping, candidates, selection,
-            decision, std::get<ProjectedOutput>(output).disposition);
-        if (const auto* failure = std::get_if<Failure>(&statistics)) return *failure;
+        bool found=false;
         if (config_.chim) {
             const bool merged=observed && observed->candidates.candidates.size()>=2;
-            std::get<StatsDelta>(statistics).chimeric=config_.chim->detect(
+            found=config_.chim->detect(
                 merged ? observed->merged : mapping,read.output_name,
                 observed ? observed->candidates : candidates,selection,decision,
                 read.original.id,std::get<ProjectedOutput>(output),
+                {nullptr,&read,nullptr,bundle_.sam.get(),sam,starts},
                 projected_pair ? mapping.budget.biological_bases : 0);
         }
+        auto statistics = deriveStatistics(mapping, candidates, selection,
+            decision, std::get<ProjectedOutput>(output).disposition);
+        if (const auto* failure = std::get_if<Failure>(&statistics)) return *failure;
+        std::get<StatsDelta>(statistics).chimeric=found;
+        if (std::get<ProjectedOutput>(output).disposition.chimeric)
+            std::get<FragmentJunctions>(junctions).ordered.clear();
         const std::array<std::string_view, 2> qualities{
             read.quality_for_output[0], read.quality_for_output[1]};
         return FragmentEffects{read.original.id,

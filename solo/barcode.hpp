@@ -27,7 +27,7 @@ class Barcodes {
 public:
     explicit Barcodes(const SoloOptions&);
     ~Barcodes();
-    Match extract(const BarcodeRead&,BarcodeParts* parts=nullptr);
+    Match extract(const BarcodeRead&,BarcodeParts* parts=nullptr,bool count=true);
     unsigned umiLength() const;
     bool accept(std::uint64_t cell) const;
     std::uint64_t resolve(std::string_view cb,std::string_view quality) const;

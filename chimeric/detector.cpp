@@ -43,9 +43,10 @@ std::string cigar(const Arm& arm,const MappingRead& read) {
 
 Detector::Detector(Config config,const ScoreConfig& score,std::span<const BaseCode> genome,
                    const ReferenceMetadata& ref,const std::string& prefix,std::vector<std::string> groups)
-    : config_(config),score_(score),genome_(genome),ref_(ref),groups_(std::move(groups)),
-      junctions_(prefix+"Chimeric.out.junction") {
+    : config_(config),score_(score),genome_(genome),ref_(ref),groups_(std::move(groups)) {
+    if (!config.junctions) return;
     junctions_.exceptions(std::ios::badbit|std::ios::failbit);
+    junctions_.open(prefix+"Chimeric.out.junction");
     if (config.multiple)
         junctions_ << "chr_donorA\tbrkpt_donorA\tstrand_donorA\tchr_acceptorB\tbrkpt_acceptorB\tstrand_acceptorB"
                       "\tjunction_type\trepeat_left_lenA\trepeat_right_lenB\tread_name\tstart_alnA\tcigar_alnA"
@@ -53,9 +54,15 @@ Detector::Detector(Config config,const ScoreConfig& score,std::span<const BaseCo
                       "\tthis_chim_aln_score\tbestall_chim_aln_score\tPEmerged_bool\treadgrp\n";
 }
 
+void Detector::openRecords(ReferenceView view,const SamAttributes& attributes,SamConfig sam,
+                           const std::string& prefix,std::span<const std::byte> header) {
+    if (config_.within || config_.separate)
+        records_.emplace(config_,view,attributes,std::move(sam),prefix).header(header);
+}
+
 bool Detector::detect(const MappingRead& read,std::string_view name,const CandidateSet& candidates,
                       const SelectionResult& selection,const FilterDecision& decision,FragmentId id,ProjectedOutput& output,
-                      unsigned paired_length) {
+                      const RecordInput& input,unsigned paired_length) {
     const bool merged=paired_length!=0;
     if (config_.summary) {
         reads_.fetch_add(1,std::memory_order_relaxed);
@@ -83,6 +90,12 @@ bool Detector::detect(const MappingRead& read,std::string_view name,const Candid
         hits={&single,1};
     }
     const auto top=std::max_element(hits.begin(),hits.end(),[](auto& a,auto& b){return a.score<b.score;});
+    if (records_) records_->write(search,input,hits,*top,output,merged);
+    if (config_.within && config_.summary) {
+        if (decision.mapping==MappingClass::Unique) unique_.fetch_sub(1,std::memory_order_relaxed);
+        if (decision.mapping==MappingClass::Multiple) multi_.fetch_sub(1,std::memory_order_relaxed);
+    }
+    if (!config_.junctions) return true;
     std::ostringstream lines;
     for (const auto& hit : hits) {
         const auto& a=ref_.chromosomes.at(hit.left.source->chromosome.value);
@@ -117,6 +130,8 @@ bool Detector::detect(const MappingRead& read,std::string_view name,const Candid
 }
 
 void Detector::finish(const std::string& command) {
+    if (records_) records_->finish();
+    if (!config_.junctions) return;
     if (config_.summary)
         junctions_ << "# 2.7.11b   " << command << "\n# Nreads " << reads_.load()
                    << "\tNreadsUnique " << unique_.load() << "\tNreadsMulti " << multi_.load() << '\n';

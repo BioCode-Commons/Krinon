@@ -105,7 +105,7 @@ FragmentComputer withVariants(const SamAttributes& opt,const ReferenceMetadata& 
         auto* effects=std::get_if<FragmentEffects>(&result);
         // STAR's merged-to-pair projection transfers alignment blocks but
         // does not transfer the single-end variant arrays.
-        if (!effects || effects->deferred || effects->output.projected_pair) return result;
+        if (!effects || effects->deferred || effects->output.disposition.chimeric || effects->output.projected_pair) return result;
         auto records=std::span(effects->output.records);
         unsigned status=0;
         for (std::size_t i=0,j=0;i<records.size();i=j) {

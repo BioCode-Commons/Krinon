@@ -40,6 +40,7 @@ struct OutputDisposition {
     std::array<bool, 2> mate_mapped;
     int legacy_unmap_type_after_output; // Includes one-mate-mapped PE state 4.
     bool count_as_unmapped_all;
+    bool chimeric=false; // WithinBAM replaced the ordinary alignment.
 };
 // A junction record can require raw barcode fields that are only available
 // when this fragment reaches the single-cell processor.
