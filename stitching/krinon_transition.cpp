@@ -22,6 +22,11 @@ std::uint64_t HistoryPool::append(std::uint64_t parent, const Segment& segment) 
     }
     auto hash = hashSegment(segment);
     mix(hash, parent);
+    // A common exon can close many consecutive parent paths in a dense
+    // junction window. Spread those ids across the table before probing;
+    // equality still compares both the parent and the complete segment.
+    hash *= 0x9e3779b97f4a7c15ULL;
+    hash ^= hash >> 32;
     auto position = hash & (slots.size() - 1);
     while (slots[position].generation == generation) {
         const auto id = slots[position].node;

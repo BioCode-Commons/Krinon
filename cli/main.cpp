@@ -13,6 +13,7 @@ int main(int argc, char** argv) {
                      "Also accepts: genomeGenerate, build-index.\n"
                      "Align reads: [--runMode alignReads] --genomeDir DIR --readFilesIn MATE1.fastq [MATE2.fastq] --runThreadN N --outFileNamePrefix PREFIX\n"
                      "Output: --outSAMtype SAM|None|BAM [Unsorted] [SortedByCoordinate]; --outBAMcompression -1..9; --outSAMmode Full|NoQS|None; --outSAMunmapped None|Within; --outSAMorder Paired|PairedKeepInputOrder.\n"
+                     "Splice junctions: --twopassMode Basic [--twopass1readsN N], --sjdbFileChrStartEnd FILE..., --sjdbGTFfile GTF, --sjdbOverhang N.\n"
                      "Sort: --outBAMsortingThreadN N --outBAMsortingBinsN N --limitBAMsortRAM BYTES --outTmpDir DIR.\n"
                      "Input: comma-separated FASTQ lists and --readMapNumber N (default -1, all fragments).\n"
                      "Krinon options: --io-backend pread (mmap|buffered are aliases), --profile-stages (single-end), --profile-runtime.\n"

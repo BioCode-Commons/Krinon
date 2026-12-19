@@ -3,6 +3,7 @@
 #include "../annotation/junction_database.hpp"
 #include "../reference/synthetic_junction.hpp"
 #include "../annotation/gtf_loader.hpp"
+#include "../annotation/junction_file.hpp"
 #include "../common/file_identity.hpp"
 
 #include <charconv>
@@ -69,11 +70,8 @@ Result<ReferenceReady> GenomeReferenceService::applyAnnotations(
     const auto concrete = std::dynamic_pointer_cast<const GenomeReferenceData>(base);
     if (!concrete) return serviceError(ErrorKind::Config, Stage::Reference,
                                        "annotations require a Krinon reference");
-    if (!request.annotation.sjdbFileChrStartEnd.empty())
-        return serviceError(ErrorKind::Config, Stage::Sjdb,
-                            "sjdbFileChrStartEnd is not implemented for this backend");
-    if (!request.annotation.sjdbGTFfile)
-        return serviceError(ErrorKind::Config, Stage::Gtf, "no GTF annotation was supplied");
+    if (!request.annotation.sjdbGTFfile && request.annotation.sjdbFileChrStartEnd.empty())
+        return serviceError(ErrorKind::Config, Stage::Gtf, "no annotation was supplied");
     GtfAnnotationLoader loader;
     auto catalog_result = loader.load(request.annotation, concrete->view());
     if (std::holds_alternative<Failure>(catalog_result))
@@ -87,6 +85,10 @@ Result<ReferenceReady> GenomeReferenceService::applyAnnotations(
     auto status = writer.writeLegacyTables(catalog, proposals,
         concrete->storage().metadata, request.output_directory);
     if (std::holds_alternative<Failure>(status)) return std::get<Failure>(std::move(status));
+    try {
+        for (const auto& path : request.annotation.sjdbFileChrStartEnd)
+            readJunctions(proposals, concrete->storage().metadata, path, 10);
+    } catch (const std::exception& ex) { return serviceError(ErrorKind::Input, Stage::Sjdb, ex.what()); }
     GenomeJunctionPreparer preparer;
     auto prepared_result = preparer.prepare(proposals, concrete->view(), request.annotation);
     if (std::holds_alternative<Failure>(prepared_result))

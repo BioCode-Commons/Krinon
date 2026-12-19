@@ -26,6 +26,8 @@ public:
     StarPrefixIndex(std::uint32_t bases, std::uint64_t genome_length,
         const PackedSuffixArray&, const GenomeReferenceData&,
         std::span<const PrefixRange> legacy);
+    static StarPrefixIndex fromPacked(std::uint32_t bases, std::uint64_t genome_length,
+        PackedSuffixArray entries);
     static StarPrefixIndex fromBytes(std::uint32_t bases, std::uint64_t genome_length,
         std::vector<std::uint8_t> bytes);
     static StarPrefixIndex fromView(std::uint32_t bases, std::uint64_t genome_length,

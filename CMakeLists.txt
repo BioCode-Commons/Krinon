@@ -48,7 +48,7 @@ target_link_libraries(krinon_timing PUBLIC krinon_contracts)
 
 add_library(krinon_reference STATIC reference/genome.cpp reference/synthetic_junction.cpp)
 target_link_libraries(krinon_reference PUBLIC krinon_utils Threads::Threads)
-add_library(krinon_annotation STATIC annotation/gtf_loader.cpp
+add_library(krinon_annotation STATIC annotation/gtf_loader.cpp annotation/junction_file.cpp
     annotation/table_writer.cpp annotation/junction_database.cpp)
 target_link_libraries(krinon_annotation PUBLIC krinon_contracts)
 add_library(krinon_reference_service STATIC runtime/reference_service.cpp)
@@ -60,7 +60,7 @@ target_link_libraries(krinon_genomegenerate PUBLIC krinon_contracts krinon_libsa
 if(OpenMP_CXX_FOUND)
     target_link_libraries(krinon_genomegenerate PUBLIC OpenMP::OpenMP_CXX)
 endif()
-add_library(krinon_sa_index STATIC index/suffix_array_index.cpp
+add_library(krinon_sa_index STATIC index/suffix_array_index.cpp index/junction_insert.cpp
     index/packed_suffix_array.cpp index/star_prefix.cpp index/physical_sequence.cpp index/extension.cpp index/krinon_extension.cpp)
 target_link_libraries(krinon_sa_index PUBLIC krinon_reference krinon_genomegenerate)
 
@@ -111,10 +111,12 @@ target_link_libraries(krinon_defaults PUBLIC krinon_contracts)
 # Keep the established product entry libraries and command-line interfaces.
 add_library(krinon_backend_selection STATIC runtime/mapping_backends.cpp)
 target_link_libraries(krinon_backend_selection PUBLIC krinon_seed krinon_window krinon_stitching)
+add_library(krinon_junction_insert STATIC runtime/two_pass.cpp)
+target_link_libraries(krinon_junction_insert PUBLIC krinon_annotation krinon_sa_index)
 add_library(krinon_se STATIC runtime/single_runner.cpp runtime/single_alignment.cpp)
-target_link_libraries(krinon_se PUBLIC krinon_backend_selection krinon_single_pipeline krinon_defaults krinon_parallel)
+target_link_libraries(krinon_se PUBLIC krinon_junction_insert krinon_backend_selection krinon_single_pipeline krinon_defaults krinon_parallel)
 add_library(krinon_pe STATIC runtime/paired_runner.cpp runtime/paired_alignment.cpp)
-target_link_libraries(krinon_pe PUBLIC krinon_backend_selection krinon_paired_pipeline krinon_defaults krinon_parallel)
+target_link_libraries(krinon_pe PUBLIC krinon_junction_insert krinon_backend_selection krinon_paired_pipeline krinon_defaults krinon_parallel)
 add_library(krinon_runtime STATIC runtime/planner.cpp)
 target_link_libraries(krinon_runtime PUBLIC krinon_se krinon_pe krinon_reference_service)
 

@@ -112,6 +112,15 @@ StarPrefixIndex::StarPrefixIndex(std::uint32_t bases, std::uint64_t genome_lengt
         for (auto i=starts_[level]+next[level];i<starts_[level+1];++i)
             entries_.set(i,sa.size()|absent_mask_);
 }
+StarPrefixIndex StarPrefixIndex::fromPacked(std::uint32_t bases, std::uint64_t genome_length,
+        PackedSuffixArray entries) {
+    StarPrefixIndex result;
+    result.layout(bases,genome_length);
+    if (entries.bitWidth()!=width(genome_length) || entries.size()!=entryCount(bases))
+        throw std::invalid_argument("invalid packed prefix directory");
+    result.entries_=std::move(entries);
+    return result;
+}
 StarPrefixIndex StarPrefixIndex::fromBytes(std::uint32_t bases,
     std::uint64_t genome_length,
     std::vector<std::uint8_t> bytes) {

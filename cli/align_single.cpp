@@ -58,7 +58,7 @@ int runAlignSingleSam(const krinon::star2711b::SingleSamOptions& options,
         std::cerr << "alignSingleSam: " << failure->message << '\n';
         return 1;
     }
-    std::cerr << "mapping_backends seed=" << options.mapping_backends.seed
+    std::cerr << "mapping_backends seed=" << (options.junctions.two_pass || options.junctions.insert() ? "star" : options.mapping_backends.seed)
               << " window=" << options.mapping_backends.window
               << " stitch=" << options.mapping_backends.stitch << '\n';
     const auto& report = std::get<SingleSamReport>(result);

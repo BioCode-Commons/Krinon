@@ -74,6 +74,15 @@ int runGenomeGenerate(int argc, char** argv, int first_option) {
                     build.fasta_files.emplace_back(argv[i++]);
                 if (start == i) throw std::invalid_argument("--genomeFastaFiles needs a path");
             } else if (option == "--genomeDir") build.output_directory = value();
+            else if (option == "--sjdbFileChrStartEnd") {
+                annotation.sjdbFileChrStartEnd.clear();
+                do {
+                    const auto path=value();
+                    if (path!="-") annotation.sjdbFileChrStartEnd.emplace_back(path);
+                } while (i<argc && !std::string_view(argv[i]).starts_with("--"));
+            }
+            else if (option == "--limitSjdbInsertNsj")
+                annotation.limitSjdbInsertNsj=unsignedOption(value(),option,1,UINT32_MAX);
             else if (option == "--sjdbGTFfile") {
                 const auto path = value();
                 if (path == "-") annotation.sjdbGTFfile.reset();
@@ -117,7 +126,8 @@ int runGenomeGenerate(int argc, char** argv, int first_option) {
         GenomeReferenceService references;
         auto ready = take(references.buildBase(build));
         mark("FASTA/reference");
-        if (annotation.sjdbGTFfile)
+        const bool annotated=annotation.sjdbGTFfile || !annotation.sjdbFileChrStartEnd.empty();
+        if (annotated)
             ready = take(references.applyAnnotations(ready.lease,
                 ReferenceAnnotationRequest{annotation, build.output_directory}));
         mark("GTF/SJDB");
@@ -154,7 +164,7 @@ int runGenomeGenerate(int argc, char** argv, int first_option) {
                  << suffix_index->suffixArray().packedBytes().size() << '\n'
                  << "genomeChrBinNbits\t" << chromosome_bits << '\n'
                  << "genomeSAindexNbases\t" << prefix_bases << '\n'
-                 << "sjdbOverhang\t" << (annotation.sjdbGTFfile ? annotation.sjdbOverhang : 0) << '\n'
+                 << "sjdbOverhang\t" << (annotated ? annotation.sjdbOverhang : 0) << '\n'
                  << "referenceSemanticId\t" << concrete->semanticId() << '\n'
                  << "referenceSha256\t" << loaded_reference.files.front().sha256 << '\n'
                  << "indexSha256\t" << loaded_index->identity().artifact_sha256 << '\n';

@@ -20,6 +20,8 @@ int runAlignReads(int argc, char** argv) {
         krinon::star2711b::OverlapConfig overlap{};
         krinon::star2711b::OutputOptions output;
         std::optional<std::uint64_t> limit;
+        krinon::star2711b::JunctionOptions junctions;
+        auto& annotation=junctions.annotation;
         bool disable_output = false;
         bool explicit_backends = false;
         bool within = false, profile = false, runtime_profile = false;
@@ -39,14 +41,53 @@ int runAlignReads(int argc, char** argv) {
                     readFilesIn.emplace_back(argv[i++]);
                 if (readFilesIn.empty() || readFilesIn.size() > 2)
                     throw std::invalid_argument("--readFilesIn requires one or two FASTQ paths");
-            } else if (flag == "--readMapNumber") {
+            } else if (flag == "--twopassMode") {
+                const auto mode=value();
+                if (mode!="None" && mode!="Basic") throw std::invalid_argument("invalid --twopassMode");
+                junctions.two_pass=mode=="Basic";
+            } else if (flag == "--sjdbFileChrStartEnd") {
+                annotation.sjdbFileChrStartEnd.clear();
+                do {
+                    const auto path=value();
+                    if (path!="-") annotation.sjdbFileChrStartEnd.emplace_back(path);
+                } while (i<argc && !std::string_view(argv[i]).starts_with("--"));
+            } else if (flag == "--sjdbGTFfile") {
+                const auto path=value();
+                if (path=="-") annotation.sjdbGTFfile.reset();
+                else annotation.sjdbGTFfile=path;
+            } else if (flag == "--sjdbGTFchrPrefix") {
+                const auto prefix=value();
+                annotation.sjdbGTFchrPrefix=prefix=="-" ? "" : prefix;
+            } else if (flag == "--sjdbGTFfeatureExon") annotation.sjdbGTFfeatureExon=value();
+            else if (flag == "--sjdbGTFtagExonParentGene") annotation.sjdbGTFtagExonParentGene=value();
+            else if (flag == "--sjdbGTFtagExonParentTranscript") annotation.sjdbGTFtagExonParentTranscript=value();
+            else if (flag == "--sjdbGTFtagExonParentGeneName" || flag == "--sjdbGTFtagExonParentGeneType") {
+                auto& tags=flag=="--sjdbGTFtagExonParentGeneName" ?
+                    annotation.sjdbGTFtagExonParentGeneName : annotation.sjdbGTFtagExonParentGeneType;
+                tags.clear();
+                do { tags.emplace_back(value()); } while (i<argc && !std::string_view(argv[i]).starts_with("--"));
+            } else if (flag == "--sjdbInsertSave") {
+                annotation.sjdbInsertSave=value();
+                if (annotation.sjdbInsertSave!="Basic" && annotation.sjdbInsertSave!="All")
+                    throw std::invalid_argument("invalid --sjdbInsertSave");
+            } else if (flag == "--readMapNumber" || flag == "--twopass1readsN" ||
+                       flag == "--sjdbOverhang" || flag == "--limitSjdbInsertNsj") {
                 const auto token = value();
-                if (token == "-1") { limit.reset(); continue; }
+                if (token == "-1" && (flag == "--readMapNumber" || flag == "--twopass1readsN")) {
+                    (flag=="--readMapNumber" ? limit : junctions.pass1_limit).reset();
+                    continue;
+                }
                 std::uint64_t n = 0;
                 auto [end, ec] = std::from_chars(token.data(), token.data() + token.size(), n);
                 if (ec != std::errc{} || end != token.end() || !n)
-                    throw std::invalid_argument("invalid --readMapNumber");
-                limit = n;
+                    throw std::invalid_argument("invalid " + std::string(flag));
+                if (flag=="--twopass1readsN") junctions.pass1_limit=n;
+                else if (flag=="--sjdbOverhang") {
+                    if (n>100000) throw std::invalid_argument("excessive --sjdbOverhang");
+                    annotation.sjdbOverhang=n;
+                }
+                else if (flag=="--limitSjdbInsertNsj") annotation.limitSjdbInsertNsj=n;
+                else limit=n;
             } else if (flag == "--outFileNamePrefix") outFileNamePrefix = value();
             else if (flag == "--runThreadN" || flag == "--threads") {
                 const auto token = value();
@@ -126,6 +167,8 @@ int runAlignReads(int argc, char** argv) {
         if (readFilesIn.empty()) throw std::invalid_argument("--readFilesIn is required");
         if (profile && readFilesIn.size() == 2)
             throw std::invalid_argument("--profile-stages currently supports single-end reads only");
+        if (junctions.pass1_limit && !junctions.two_pass)
+            throw std::invalid_argument("--twopass1readsN requires --twopassMode Basic");
         if (disable_output) output.sam = output.bam_sorted = output.bam_unsorted = false;
         if (!output.sam && outSAMorder == "PairedKeepInputOrder")
             throw std::invalid_argument("PairedKeepInputOrder requires SAM output");
@@ -160,11 +203,11 @@ int runAlignReads(int argc, char** argv) {
         if (readFilesIn.size() == 1) {
             return runAlignSingleSam(SingleSamOptions{genomeDir, first[0], sam,
                 std::move(command), profile, runThreadN, backend, outFileNamePrefix, within,
-                outSAMorder, mapping_backends, output, limit, std::move(groups)}, runtime_profile);
+                outSAMorder, mapping_backends, output, limit, std::move(groups), junctions}, runtime_profile);
         }
         return runAlignPairedSam(PairedSamOptions{genomeDir, first[0], first[1],
             sam, std::move(command), runThreadN, backend, outFileNamePrefix, within,
-            outSAMorder, mapping_backends, overlap, output, limit, std::move(groups)}, runtime_profile);
+            outSAMorder, mapping_backends, overlap, output, limit, std::move(groups), junctions}, runtime_profile);
     } catch (const std::exception& error) {
         std::cerr << "alignReads: " << error.what() << '\n';
         return 2;

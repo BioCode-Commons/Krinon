@@ -47,8 +47,15 @@ void checked(Status value) {
 
 } // namespace
 
-Result<SingleSamReport> runSingleSam(const SingleSamOptions& options) {
+Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
     try {
+        auto options=request_options;
+        if (options.junctions.two_pass) return runTwoPass(options, runSingleSam);
+        const bool insert=options.junctions.insert();
+        // The saved Krinon extension encodes the old ranks. Use the built-in
+        // exact suffix search on updated ranks, retaining the other backends.
+        if (insert) options.mapping_backends.seed="star";
+
         if (options.threads == 0 || options.threads > 256)
             throw std::runtime_error("invalid worker count");
         if (options.outSAMorder != "Paired" && options.outSAMorder != "PairedKeepInputOrder")
@@ -71,6 +78,9 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& options) {
         SearchIndexRequest request{"krinon-sa",options.genome_dir/"index.sa",{}};
         initialization_started=Clock::now();
         auto index = checked(backend.load(request, reference));
+        if (insert) insertRuntimeJunctions(options.junctions,
+            options.outFileNamePrefix.value_or(options.output_sam.string()+".")+"_STARgenome/",
+            options.threads,reference,index);
         report.index_load_seconds = elapsed(initialization_started);
         const SeedDeliveryContract delivery{SeedContract::Star2711bEquivalent,
             HitOrder::Star2711b, true, true, true, 1,

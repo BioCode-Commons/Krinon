@@ -1,4 +1,5 @@
 #include "suffix_array_index.hpp"
+#include "junction_insert.hpp"
 #include "mapped_index_file.hpp"
 #include "sais.hpp"
 #include "wide_suffix_array.hpp"
@@ -191,7 +192,7 @@ SuffixArrayIndex::SuffixArrayIndex(SearchIndexIdentity identity, ReferenceLease 
 }
 
 SearchIndexCapabilities SuffixArrayIndex::capabilities() const {
-    return SearchIndexCapabilities{{"krinon-sa-exact-v2"}, false};
+    return SearchIndexCapabilities{{"krinon-sa-exact-v2"}, !prefix_index_.bytes().empty()};
 }
 
 SuffixArrayIndexBackend::SuffixArrayIndexBackend(SuffixArrayBuilderLease builder, bool load_prefix)
@@ -462,9 +463,19 @@ Status SuffixArrayIndexBackend::save(const ISearchIndex& source,
 }
 
 Result<SearchIndexLease> SuffixArrayIndexBackend::updateAnnotations(
-    SearchIndexLease, ReferenceLease, const BackendOptions&) {
-    return indexError(ErrorKind::Config,
-        "suffix array backend requires a full rebuild for annotation updates");
+    SearchIndexLease previous, ReferenceLease updated, const BackendOptions& options) {
+    auto base=std::dynamic_pointer_cast<const SuffixArrayIndex>(previous);
+    auto next=std::dynamic_pointer_cast<const GenomeReferenceData>(updated);
+    if (!base || !next) return indexError(ErrorKind::Config,"invalid junction insertion inputs");
+    auto old=std::dynamic_pointer_cast<const GenomeReferenceData>(base->reference_);
+    if (!old) return indexError(ErrorKind::Config,"missing original reference");
+    if (old->semanticId()==next->semanticId()) return previous;
+    const auto parsed=buildParameters(options);
+    if (const auto* e=std::get_if<Failure>(&parsed)) return *e;
+    try {
+        return detail::insertJunctions(*base,*old,next,IndexGeneration{next_index_generation.fetch_add(1)},
+            std::max(1,std::get<BuildParameters>(parsed).runThreadN));
+    } catch (const std::exception& e) { return indexError(ErrorKind::Index,e.what()); }
 }
 
 } // namespace krinon::star2711b

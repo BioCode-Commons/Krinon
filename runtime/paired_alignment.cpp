@@ -38,9 +38,16 @@ void checked(Status value) {
 
 } // namespace
 
-Result<PairedSamReport> runPairedSam(const PairedSamOptions& options) {
+Result<PairedSamReport> runPairedSam(const PairedSamOptions& request_options) {
     const auto initialization_started=std::chrono::steady_clock::now();
     try {
+        auto options=request_options;
+        if (options.junctions.two_pass) return runTwoPass(options, runPairedSam);
+        const bool insert=options.junctions.insert();
+        // The saved Krinon extension encodes the old ranks. Use the built-in
+        // exact suffix search on updated ranks, retaining the other backends.
+        if (insert) options.mapping_backends.seed="star";
+
         if (options.outSAMorder != "Paired" && options.outSAMorder != "PairedKeepInputOrder")
             throw std::runtime_error("unknown SAM order");
         auto output_options = options.output;
@@ -54,6 +61,9 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& options) {
         SuffixArrayIndexBackend backend({}, merge || options.mapping_backends.seed != "krinon");
         SearchIndexRequest request{"krinon-sa",options.genome_dir/"index.sa",{}};
         auto index = checked(backend.load(request, reference));
+        if (insert) insertRuntimeJunctions(options.junctions,
+            options.outFileNamePrefix.value_or(options.output_sam.string()+".")+"_STARgenome/",
+            options.threads,reference,index);
         const SeedDeliveryContract delivery{SeedContract::Star2711bEquivalent,
             HitOrder::Star2711b, true, true, true, 1,
             std::string(star_seed_search_domain)};
