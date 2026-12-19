@@ -2,6 +2,7 @@
 #include "../../reference/genome.hpp"
 #include "../../index/suffix_array_index.hpp"
 #include "../../index/extension.hpp"
+#include "../../index/junction_search.hpp"
 #include "../../common/binary.hpp"
 #include "../../common/file_identity.hpp"
 #include "../../common/sha256.hpp"
@@ -137,6 +138,23 @@ int main() {
                 index->suffixArray().size()*sizeof(std::uint32_t) ||
             !std::ranges::equal(index->suffixArray(), built_index->suffixArray()))
             throw std::runtime_error("packed SA reload or compression differs");
+        // Regenerate all search fields from the prefix table and compare
+        // every bucket, including empty prefixes and the ranks next to N.
+        auto fast=JunctionSearchTables::build(loaded,loaded_reference.lease,4);
+        auto table=std::static_pointer_cast<const KrinonSearchExtension>(fast.extensions[0]);
+        KrinonExtensionBackend builder(table->config());
+        auto expected=std::static_pointer_cast<const KrinonSearchExtension>(
+            checked(builder.build({},loaded,loaded_reference.lease)));
+        if (!std::ranges::equal(table->lcp(),expected->lcp()))
+            throw std::runtime_error("runtime LCP table differs");
+        for (std::size_t i=0;i<(1ULL<<(2*table->config().kmer_bases));++i) {
+            const auto a=table->entry(i), b=expected->entry(i);
+            if (a.prefix!=b.prefix || a.begin!=b.begin || a.count!=b.count)
+                throw std::runtime_error("runtime search bucket differs at "+std::to_string(i));
+            for (unsigned j=0;j<table->config().samples_per_bucket;++j)
+                if (table->sample(i,j)!=expected->sample(i,j))
+                    throw std::runtime_error("runtime search sample differs");
+        }
         // The sidecar is optional build provenance, never a load-time check.
         {
             std::ofstream bad_checksum(request.artifact.string()+".sha256");

@@ -12,6 +12,7 @@ struct SeedConfig {
     std::uint64_t seedSplitMin, seedMapMin;
     std::uint64_t maxNsplit; // Legacy internal limit; minLmap appears only in stale comments.
     std::uint64_t outFilterMatchNmin; // Used by seed-stage early termination.
+    bool ordered_multihits=false; // Preserve SA visitation after junction insertion.
 };
 
 } // namespace krinon::star2711b

@@ -2,6 +2,8 @@
 #include "../reads/fastq_prepare.hpp"
 #include "paired_alignment.hpp"
 #include "../seed_search/star_search.hpp"
+#include "../seed_search/krinon_search.hpp"
+#include "../index/junction_search.hpp"
 #include "../window/star_window.hpp"
 #include "../stitching/paired_stitch.hpp"
 #include "../stitching/krinon_stitch.hpp"
@@ -46,9 +48,10 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& request_options) {
         auto options=request_options;
         if (options.junctions.two_pass) return runTwoPass(options, runPairedSam);
         const bool insert=options.junctions.insert();
-        // The saved Krinon extension encodes the old ranks. Use the built-in
-        // exact suffix search on updated ranks, retaining the other backends.
+        // A persistent search extension cannot be reused after a rank change.
+#ifdef KRINON_KEEP_STAR_INSERT_SEARCH
         if (insert) options.mapping_backends.seed="star";
+#endif
 
         if (options.outSAMorder != "Paired" && options.outSAMorder != "PairedKeepInputOrder")
             throw std::runtime_error("unknown SAM order");
@@ -60,7 +63,7 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& request_options) {
         const auto job_started = std::chrono::system_clock::now();
         auto reference=checked(loadGenomeReference(options.genome_dir));
         const bool merge = options.overlap.peOverlapNbasesMin != 0;
-        SuffixArrayIndexBackend backend({}, merge || options.mapping_backends.seed != "krinon");
+        SuffixArrayIndexBackend backend({}, insert || merge || options.mapping_backends.seed != "krinon");
         SearchIndexRequest request{"krinon-sa",options.genome_dir/"index.sa",{}};
         auto index = checked(backend.load(request, reference));
         if (insert) insertRuntimeJunctions(options.junctions,
@@ -69,10 +72,13 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& request_options) {
         const SeedDeliveryContract delivery{SeedContract::Star2711bEquivalent,
             HitOrder::Star2711b, true, true, true, 1,
             std::string(star_seed_search_domain)};
-        const auto seed_config = options.align.seeds;
+        auto seed_config = options.align.seeds;
+        seed_config.ordered_multihits = insert;
         auto seed_plan = std::make_shared<SeedSearchPlan>(
             SeedSearchPlan{delivery, {}, seed_config, {}});
-        auto finder = checked(bindSeedBackend(options.mapping_backends.seed, options.genome_dir, index, reference, seed_plan));
+        auto finder = checked(insert && options.mapping_backends.seed=="krinon" ?
+            makeKrinonSeedFinder(JunctionSearchTables::build(index,reference,options.threads),seed_plan) :
+            bindSeedBackend(options.mapping_backends.seed, options.genome_dir, index, reference, seed_plan));
         auto builder = checked(bindWindowBackend(options.mapping_backends.window, reference));
         auto stitcher = checked(bindPairedStitchBackend(options.mapping_backends.stitch, reference));
         const auto& storage = reference->storage();

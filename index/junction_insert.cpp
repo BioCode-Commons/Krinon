@@ -82,9 +82,12 @@ std::vector<U32> orderNew(std::vector<Byte>& text, unsigned threads) {
     for (auto& v : text) --v;
     // Ignore starts at N and spacer characters. The relative order of
     // suffixes equal up to a spacer is ascending original text position.
-    std::vector<U32> order;
-    order.reserve(text.size());
-    for (auto p : sorted) if (p<text.size() && text[p]<4) order.push_back(p);
+    // SA-IS puts the sentinel first and all non-canonical starts last.
+    auto end=sorted.size();
+    while (end>1 && text[sorted[end-1]]>=4) --end;
+    std::vector<U32> order(sorted.begin()+1,sorted.begin()+end);
+    sorted={}; sorted.shrink_to_fit();
+#ifdef KRINON_KEEP_SERIAL_JUNCTION_TIES
     for (std::size_t first=0; first<order.size();) {
         auto last=first+1;
         while (last<order.size()) {
@@ -97,6 +100,32 @@ std::vector<U32> orderNew(std::vector<Byte>& text, unsigned threads) {
         if (last>first+1) std::sort(order.begin()+first,order.begin()+last);
         first=last;
     }
+#else
+    // Sorting complete suffixes can interleave otherwise identical junctions.
+    // Compare only suffixes of identical length up to the nearest spacer.
+    // Mark every boundary before sorting disjoint runs, including those that
+    // cross worker partitions. Lengths are independent of suffix-array rank.
+    std::vector<U32> length(text.size());
+    for (std::size_t p=text.size()-1;p>0;--p)
+        if (text[p-1]!=padding) length[p-1]=length[p]+1;
+    std::vector<Byte> same(order.size()+1);
+#ifdef _OPENMP
+    #pragma omp parallel for num_threads(threads) schedule(static)
+#endif
+    for (std::int64_t i=1;i<std::int64_t(order.size());++i) {
+        const auto a=order[i-1], b=order[i];
+        same[i]=length[a]==length[b] && std::memcmp(text.data()+a,text.data()+b,length[a])==0;
+    }
+#ifdef _OPENMP
+    #pragma omp parallel for num_threads(threads) schedule(dynamic,65536)
+#endif
+    for (std::int64_t i=0;i<std::int64_t(order.size());++i) {
+        if (same[i] || !same[i+1]) continue;
+        auto last=i+2;
+        while (same[last]) ++last;
+        std::sort(order.begin()+i,order.begin()+last);
+    }
+#endif
     return order;
 }
 

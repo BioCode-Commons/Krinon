@@ -587,11 +587,18 @@ Status KrinonSeedSearch::searchKernel(const MappingRead& read, SuffixSeedSearchR
                             prefixes_ready[source] = true;
                         }
                         // A completed tail is the opposite query's prefix.
-                        // Keep its native SA interval and source direction.
+                        // A reflected interval has the same coordinates, but the
+                        // opposite suffix order can change window truncation.
+                        // Only delivered multi-hits need another lookup.
                         const auto& prefix = out.prefixes[source][start];
                         const auto offset = direction ? first : first + initial;
-                        if (!store(out, {prefix.length, {prefix.begin, prefix.end}},
-                                   offset, source, split.mate, piece_limit))
+                        const auto count = prefix.end - prefix.begin;
+                        const bool ordered = config_.ordered_multihits && count > 1 &&
+                            count <= config_.seedMultimapNmax;
+                        const auto match = ordered ?
+                            longest(sequence.subspan(origin + initial, size - initial)) :
+                            Match{prefix.length, {prefix.begin, prefix.end}};
+                        if (!store(out, match, offset, ordered ? direction : source, split.mate, piece_limit))
                             return Failure{ErrorKind::Capacity, Stage::Seed, read.fragment, 1,
                                            "seedPerReadNmax exceeded"};
                     } else {

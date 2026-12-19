@@ -100,6 +100,7 @@ public:
     }
     std::uint64_t suffixCount() const noexcept { return lcp_.size() - 1; }
 private:
+    friend class JunctionSearchTables;
     friend class KrinonExtensionBackend;
     IndexExtensionIdentity identity_;
     KrinonExtensionConfig config_;
