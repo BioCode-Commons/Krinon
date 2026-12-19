@@ -25,14 +25,19 @@ char letter(BaseCode x) {
     return x<BaseCode::N ? "ACGT"[static_cast<unsigned>(x)] : 'N';
 }
 
-unsigned intron(ReferenceView ref,std::uint64_t begin,std::uint64_t end) {
+} // namespace
+
+unsigned intronCode(ReferenceView ref,std::uint64_t begin,std::uint64_t end,const SjdbEntry** entry) {
     const auto sj=ref.junctions.entries;
     const auto key=std::pair{begin,end};
     auto it=std::lower_bound(sj.begin(),sj.end(),key,[](const auto& x,const auto& pair){
         return std::pair{x.lookup_intron.begin.value,x.lookup_intron.end.value}<pair;
     });
-    if (it!=sj.end() && it->lookup_intron.begin.value==begin && it->lookup_intron.end.value==end)
+    if (it!=sj.end() && it->lookup_intron.begin.value==begin && it->lookup_intron.end.value==end) {
+        if (entry) *entry=&*it;
         return 20+unsigned(it->motif);
+    }
+    if (entry) *entry=nullptr;
     if (end-begin<4) return 0;
     const auto left=pin(ref,begin,2), right=pin(ref,end-2,2);
     const char bases[]={letter(left.bases[0]),letter(left.bases[1]),letter(right.bases[0]),letter(right.bases[1])};
@@ -40,6 +45,8 @@ unsigned intron(ReferenceView ref,std::uint64_t begin,std::uint64_t end) {
     for (unsigned i=0;i<6;++i) if (motifs[i]==std::string_view(bases,4)) return i+1;
     return 0;
 }
+
+namespace {
 
 void describe(Details& d,const SamRecord& r,ReferenceView ref,std::uint64_t origin,
               std::uint64_t read_start,bool distance,bool junctions,bool blocks) {
@@ -85,7 +92,7 @@ void describe(Details& d,const SamRecord& r,ReferenceView ref,std::uint64_t orig
             break;
         case 'N':
             if (junctions) {
-                const auto motif=intron(ref,origin+pos,origin+pos+n);
+                const auto motif=intronCode(ref,origin+pos,origin+pos+n);
                 d.motifs+=","+std::to_string(motif);
                 d.introns+=","+std::to_string(pos+1)+","+std::to_string(pos+n);
                 if (motif%20) d.strands|=motif%2 ? 1 : 2;

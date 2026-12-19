@@ -10,6 +10,7 @@
 
 namespace krinon::star2711b {
 namespace chimeric { class Detector; }
+class OriginalCoordinates;
 
 struct SingleKernelBundle {
     std::shared_ptr<const ISingleCandidateMapper> mapper;
@@ -25,6 +26,7 @@ struct SinglePipelineConfig {
     SingleStitchConfig stitch;
     CompatibilityLimits limits;
     chimeric::Detector* chim=nullptr;
+    const OriginalCoordinates* coordinates=nullptr;
 };
 
 class ISingleReadPipeline : public IStageKernel {

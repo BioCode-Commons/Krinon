@@ -44,7 +44,8 @@ void addQuantification(std::unique_ptr<IOutputSink>& sink, const Options& option
                        ReferenceView reference) {
     if (!options.quant.enabled()) return;
     const auto prefix=options.outFileNamePrefix.value_or(options.output_sam.string()+".");
-    const auto annotation=options.junctions.annotation.sjdbGTFfile ?
+    const auto annotation=options.align.original ? options.genome_dir/"OriginalGenome" :
+        options.junctions.annotation.sjdbGTFfile ?
         std::filesystem::path(prefix+"_STARgenome") : options.genome_dir;
     sink=attachQuantification(std::move(sink),options.quant,reference,annotation,prefix,options.threads);
 }

@@ -12,6 +12,7 @@
 
 namespace krinon::star2711b {
 namespace chimeric { class Detector; }
+class OriginalCoordinates;
 
 struct PairedKernelBundle {
     std::shared_ptr<const IPairedCandidateMapper> mapper;
@@ -31,6 +32,7 @@ struct PairedPipelineConfig {
     ScoreConfig score;
     CompatibilityLimits limits;
     chimeric::Detector* chim=nullptr;
+    const OriginalCoordinates* coordinates=nullptr;
 };
 
 class IPairedReadPipeline : public IStageKernel {

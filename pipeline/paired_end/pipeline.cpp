@@ -1,4 +1,5 @@
 #include "pipeline.hpp"
+#include "../../sam/original_coordinates.hpp"
 #include "chimeric_candidates.hpp"
 #include "../../chimeric/detector.hpp"
 #include "../../statistics/interface.hpp"
@@ -171,7 +172,15 @@ private:
         const PairSelection& result, StageWorkspace& sam,
         const ChimericCandidates* observed=nullptr,std::array<std::uint64_t,2> starts={}) const {
         const auto& mapping = read.mapping.view();
-        const auto& [candidates, selection, decision, projected_pair] = result;
+        std::optional<PairSelection> converted;
+        if (config_.coordinates && !result.selection.ordered.empty()) {
+            auto& c=converted.emplace();
+            config_.coordinates->project(result.candidates,result.selection,config_.select,
+                                         c.candidates,c.selection,c.decision);
+            if (result.decision.mapping==MappingClass::Unmapped) c.decision=result.decision;
+            c.projected_pair=result.projected_pair;
+        }
+        const auto& [candidates, selection, decision, projected_pair] = converted ? *converted : result;
         auto junctions = collectJunctions(mapping, candidates, selection,
                                            decision, config_.sj);
         if (const auto* failure = std::get_if<Failure>(&junctions)) return *failure;
@@ -182,7 +191,8 @@ private:
                 {},{},{},std::move(deferred)};
         }
         auto output = bundle_.sam->projectPair(read, candidates, selection,
-            decision, reference_->view(), config_.sam, config_.select,
+            decision, config_.coordinates ? config_.coordinates->reference() : reference_->view(),
+            config_.sam, config_.select,
             config_.stitch, sam);
         if (const auto* failure = std::get_if<Failure>(&output)) return *failure;
         std::get<ProjectedOutput>(output).projected_pair=projected_pair;

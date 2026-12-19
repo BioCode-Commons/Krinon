@@ -26,6 +26,10 @@ struct SamAttributes {
     void header(SamConfig&) const;
 };
 
+// STAR jM values use 20 + motif for an annotated intron.
+unsigned intronCode(ReferenceView, std::uint64_t begin, std::uint64_t end,
+                    const SjdbEntry** entry=nullptr);
+
 class AttributeWriter {
 public:
     AttributeWriter(const SamAttributes&,ReferenceView);

@@ -1,4 +1,5 @@
 #include "defaults.hpp"
+#include "reporting_reference.hpp"
 #include "variant_mapping.hpp"
 #include "../chimeric/detector.hpp"
 #include "../reads/fastq_prepare.hpp"
@@ -155,6 +156,9 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
         SinglePipelineConfig pipeline_config{selection, filter, sj_config,
             sam, stitch_config, limits};
         pipeline_config.chim=chim.get();
+        ReportingReference reporting(*reference,options.genome_dir,options.align.original,
+                                     options.align.stitch.common.alignIntronMin);
+        pipeline_config.coordinates=reporting.coordinates();
         const auto* reuse = std::getenv("KRINON_SE_MEMO");
         const bool memoize = !sj_config.novel && selection.outMultimapperOrder=="Old_2.4" && krinon && !profile && (!reuse || std::string_view(reuse) == "1");
         const auto compose = memoize ? composeMemoizedFastqPipeline : composeSinglePipeline;
@@ -173,7 +177,7 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
         sam.command_line_user = sam.command_line_full;
         const BaselineIdentity baseline{"2.7.11b", {}, {}, {}, {}, {}};
         const auto sam_header = checked(encodeSamHeader(
-            *reference->view().metadata, sam, baseline));
+            *reporting.view().metadata, sam, baseline));
         if (chim) chim->openRecords(reference->view(),options.attributes,defaultStarSamConfig(),
             options.outFileNamePrefix.value_or(options.output_sam.string()+"."),sam_header);
         report.pipeline_setup_seconds = elapsed(initialization_started);
@@ -194,10 +198,10 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
             const auto mapping_started = std::chrono::system_clock::now();
             auto sink = checked(openAlignmentSink(
                 OutputFiles{options.output_sam, job_started, mapping_started, options.outFileNamePrefix, sj_config.enabled},
-                output_options, *reference->view().metadata, options.threads));
-            addSamOptions(sink,options.attributes,reference->view(),
+                output_options, *reporting.view().metadata, options.threads));
+            addSamOptions(sink,options.attributes,reporting.view(),
                 options.outFileNamePrefix.value_or(options.output_sam.string()+"."),1);
-            addQuantification(sink, options, reference->view());
+            addQuantification(sink, options, reporting.view());
             const auto coarse_started=Clock::now();
             // Release the index with the last worker, before the coordinate sorter starts.
             mapper.reset(); finder.reset(); index.reset();
@@ -223,7 +227,7 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
             auto compute=withVariants(options.attributes,*reference->view().metadata,workspace,
                 build(std::move(pipeline)),std::move(retry_workspace),std::move(retry));
             auto aligned = checked(runParallelAlignment(*source, *sink, sam_header,
-                sj_config, *reference->view().metadata, options.threads, 1ULL<<20,
+                sj_config, *reporting.view().metadata, options.threads, 1ULL<<20,
                 std::move(workspace),std::move(compute),options.align.random_seed));
             if (chim) chim->finish(options.command_line);
             report.reads=aligned.fragments; report.records=aligned.sam_records;
@@ -246,10 +250,10 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
         const auto mapping_started = std::chrono::system_clock::now();
         auto sink = checked(openAlignmentSink(
             OutputFiles{options.output_sam, job_started, mapping_started, options.outFileNamePrefix, sj_config.enabled},
-            output_options, *reference->view().metadata, options.threads));
-        addSamOptions(sink,options.attributes,reference->view(),
+            output_options, *reporting.view().metadata, options.threads));
+        addSamOptions(sink,options.attributes,reporting.view(),
             options.outFileNamePrefix.value_or(options.output_sam.string()+"."),1);
-        addQuantification(sink, options, reference->view());
+        addQuantification(sink, options, reporting.view());
         const auto mapping_wall_started = Clock::now();
         checked(sink->begin(sam_header));
         const bool concurrent_output = sink->concurrentWrites();

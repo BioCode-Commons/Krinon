@@ -41,6 +41,7 @@ int runAlignReads(int argc, char** argv) {
         auto load=GenomeLoad::NoSharedMemory;
         auto& annotation=junctions.annotation;
         bool disable_output = false;
+        bool original_sam=false,original_quant=false,original_sj=false;
         bool explicit_backends = false;
         bool within = false, profile = false, runtime_profile = false;
         for (int i = 1; i < argc;) {
@@ -112,7 +113,14 @@ int runAlignReads(int argc, char** argv) {
                 align.random_seed=quant.transcripts.random_seed=std::uint32_t(seed);
             } else if (flag=="--genomeLoad") load=krinon::star2711b::parseGenomeLoad(value());
             else if (flag=="--genomeTransformOutput") {
-                if (value()!="None") throw std::invalid_argument("only transformed coordinates are supported");
+                do {
+                    const auto mode=value();
+                    if (mode=="SAM") original_sam=true;
+                    else if (mode=="Quant") original_quant=true;
+                    else if (mode=="SJ") original_sj=true;
+                    else if (mode=="None") break;
+                    else throw std::invalid_argument("invalid --genomeTransformOutput");
+                } while (i<argc && !std::string_view(argv[i]).starts_with("--"));
             } else if (flag=="--genomeType") {
                 if (value()!="Full") throw std::invalid_argument("alignReads requires --genomeType Full");
             } else if (flag == "--genomeDir") genomeDir = value();
@@ -370,6 +378,14 @@ int runAlignReads(int argc, char** argv) {
         if (junctions.pass1_limit && !junctions.two_pass)
             throw std::invalid_argument("--twopass1readsN requires --twopassMode Basic");
         if (disable_output) output.sam = output.bam_sorted = output.bam_unsorted = false;
+        align.original=original_sam || original_quant || original_sj;
+        if (align.original) {
+            if ((output.enabled() && !original_sam) || (quant.enabled() && !original_quant))
+                throw std::invalid_argument("--genomeTransformOutput requires one coordinate system for all active outputs");
+            if (profile || align.chim.minimum || !attributes.vcf.empty() || align.sj.novel ||
+                quant.solo.enabled || junctions.insert())
+                throw std::invalid_argument("original coordinates require a fixed reference without Solo, chimeras, variants, BySJout or stage profiling");
+        }
         if (output_buffer && output.enabled()) {
             // Reserve enough space for every fragment even if all of them
             // reach the user-specified single-read upper bound.

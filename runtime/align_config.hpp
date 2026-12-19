@@ -16,6 +16,7 @@ namespace krinon::star2711b {
 struct AlignConfig {
     std::uint32_t random_seed=777;
     bool share_index=false;
+    bool original=false;
     chimeric::Config chim;
     SeedConfig seeds=defaultStarSeedConfig();
     PairedStitchConfig stitch=defaultStarPairedStitchConfig();

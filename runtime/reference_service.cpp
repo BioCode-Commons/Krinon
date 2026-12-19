@@ -72,6 +72,11 @@ Result<ReferenceReady> GenomeReferenceService::applyAnnotations(
                                        "annotations require a Krinon reference");
     if (!request.transform.enabled() && !request.annotation.sjdbGTFfile && request.annotation.sjdbFileChrStartEnd.empty())
         return serviceError(ErrorKind::Config, Stage::Gtf, "no annotation was supplied");
+    if (request.transform.copies && request.annotation.sjdbGTFfile) {
+        // Build the original annotation while the unchanged reference is still resident.
+        auto original=applyAnnotations(base,{request.annotation,request.output_directory/"OriginalGenome"});
+        if (auto* error=std::get_if<Failure>(&original)) return *error;
+    }
     GtfAnnotationLoader loader;
     auto catalog_result = loader.load(request.annotation, concrete->view());
     if (std::holds_alternative<Failure>(catalog_result))

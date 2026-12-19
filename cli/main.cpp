@@ -14,6 +14,7 @@ static int dispatch(int argc, char** argv) {
                      "Usage: krinon-refactored --runMode genomeGenerate --genomeFastaFiles FILE... --genomeDir DIR [--sjdbGTFfile FILE --sjdbOverhang N] [--genomeChrBinNbits N] [--genomeSAindexNbases N] [--runThreadN N] [--profileGenomeGenerate]\n"
                      "Index options include --genomeSuffixLengthMax N, --limitGenomeGenerateRAM BYTES and --genomeType Full|Transcriptome.\n"
                      "Use --genomeTransformType Haploid|Diploid with --genomeTransformVCF FILE for transformed coordinates.\n"
+                     "Restore original coordinates with --genomeTransformOutput SAM SJ Quant. All outputs share one reference.\n"
                      "Share index file pages with --genomeLoad LoadAndKeep|LoadAndRemove or prefetch/release with LoadAndExit|Remove.\n"
                      "Add references with --genomeFastaFiles FILE... [--outSAMfilter KeepAllAddedReferences|KeepOnlyAddedReferences].\n"
                      "Set worker payload limits with --limitIObufferSize IN OUT and --limitOutSAMoneReadBytes N.\n"

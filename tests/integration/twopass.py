@@ -150,6 +150,22 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "chr1_h1\t2003\t6002\t+" in rows and "chr1_h2\t1999\t5998\t+" in rows
     run(*build,"--genomeDir","hap",*change,"Haploid")
     assert (root/"hap/chrNameLength.txt").read_text()=="chr1\t12000\n"
+    report=["--genomeTransformOutput","SAM","SJ","Quant","--quantMode","GeneCounts"]
+    for name in ("dip","hap"):
+        prefix=name+"."
+        rows=align(prefix,"--genomeDir",name,*report)
+        assert len(rows)==len(reads) and all(row.split()[2]=="chr1" for row in rows)
+        assert all("NH:i:1" in row and "4000N" in row for row in rows)
+        assert (root/(prefix+"SJ.out.tab")).read_text().split()[:7]==["chr1","2001","6000","1","1","1","6"]
+        assert "p\t6\t5\t1" in (root/(prefix+"ReadsPerGene.out.tab")).read_text()
+        assert rows==align(prefix+"two.","--genomeDir",name,*report,"--twopassMode","Basic")
+    # Both the inserted sequence and the missing original bases cross one alignment block.
+    seqs=[g[50:101]+"CG"+g[101:148],g[450:501]+g[503:552]]
+    (root/"changes.fq").write_text("".join(f"@r{i}\n{s}\n+\n{'I'*100}\n" for i,s in enumerate(seqs)))
+    mapped=align("indel.","--genomeDir","hap","--readFilesIn","changes.fq","--genomeTransformOutput","SAM")
+    assert [line.split()[5] for line in mapped]==["51M2I47M","51M2D49M"]
+    run(*args,"--genomeDir","dip","--genomeTransformOutput","Quant",ok=False)
+    run(*args,"--genomeTransformOutput","SAM",ok=False)
     run(*build,"--genomeDir","tx","--genomeType","Transcriptome")
     minus=(g[400:420]+g[600:620]).translate(str.maketrans("ACGT","TGCA"))[::-1]
     assert (root/"tx/transcriptSequences.fasta").read_text().splitlines()==[

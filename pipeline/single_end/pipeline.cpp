@@ -1,4 +1,5 @@
 #include "pipeline.hpp"
+#include "../../sam/original_coordinates.hpp"
 #include "../../chimeric/detector.hpp"
 #include "selection_memo.hpp"
 #include <chrono>
@@ -43,11 +44,22 @@ private:
 };
 
 Result<FragmentEffects> finalizeEffects(const PreparedSingleRead& read,
-    const CandidateSet& candidates, const SelectionResult& selection,
-    const FilterDecision& decision, const ReferenceView& reference,
+    const CandidateSet& raw, const SelectionResult& hits,
+    const FilterDecision& filtered, const ReferenceView& source,
     const SinglePipelineConfig& config, const ISingleSamProjector& projector,
     StageWorkspace& workspace, bool collect_quality) {
     const auto& mapping = read.mapping.view();
+    struct Converted { CandidateSet candidates; SelectionResult selection; FilterDecision decision; };
+    std::optional<Converted> converted;
+    if (config.coordinates && !hits.ordered.empty()) {
+        auto& c=converted.emplace();
+        config.coordinates->project(raw,hits,config.select,c.candidates,c.selection,c.decision);
+        if (filtered.mapping==MappingClass::Unmapped) c.decision=filtered;
+    }
+    const auto& candidates=converted ? converted->candidates : raw;
+    const auto& selection=converted ? converted->selection : hits;
+    const auto& decision=converted ? converted->decision : filtered;
+    const auto reference=config.coordinates ? config.coordinates->reference() : source;
     auto junctions = collectJunctions(mapping, candidates, selection, decision, config.sj);
     if (const auto* failure = std::get_if<Failure>(&junctions)) return *failure;
     if (std::get<FragmentJunctions>(junctions).defer) {

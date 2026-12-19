@@ -38,6 +38,7 @@ auto runTwoPass(Options pass, Run run) -> decltype(run(pass)) {
     auto first = pass;
     first.output = {};
     first.quant = {};
+    first.align.original = false;
     first.align.sj.enabled = true;
     first.align.sj.novel.reset();
     first.align.stitch.common.novel.reset();
