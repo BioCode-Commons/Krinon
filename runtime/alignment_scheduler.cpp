@@ -118,7 +118,7 @@ Result<ParallelAlignReport> runParallelAlignment(
                 try {
                     auto workspace = unwrap(workspace_factory());
                     LegacyRandomState random{};
-                    random.engine.seed(777);
+                    random.engine.seed(777*(id+1));
                     while (!stopped.load(std::memory_order_relaxed)) {
                         std::optional<ReadBatch> task;
                         if (parallel_input) task = unwrap(source.next(target_bytes));

@@ -91,12 +91,14 @@ public:
 Status writeRunSummary(const OutputFiles& files, std::span<const std::byte> sj_table,
                        const WorkerStatistics& stats) {
     const auto finished = std::chrono::system_clock::now();
-    std::ofstream sj(files.outFileNamePrefix.value_or(files.sam.string()+".")+"SJ.out.tab", std::ios::binary);
-    if (!sj) return ioFailure("cannot open SJ output");
-    sj.write(reinterpret_cast<const char*>(sj_table.data()),
-             static_cast<std::streamsize>(sj_table.size()));
-    sj.close();
-    if (!sj) return ioFailure("failed to write SJ table");
+    if (files.write_junctions) {
+        std::ofstream sj(files.outFileNamePrefix.value_or(files.sam.string()+".")+"SJ.out.tab", std::ios::binary);
+        if (!sj) return ioFailure("cannot open SJ output");
+        sj.write(reinterpret_cast<const char*>(sj_table.data()),
+                 static_cast<std::streamsize>(sj_table.size()));
+        sj.close();
+        if (!sj) return ioFailure("failed to write SJ table");
+    }
     std::ofstream log(files.outFileNamePrefix.value_or(files.sam.string()+".")+"Log.final.out");
     if (!log) return ioFailure("cannot open statistics output");
     log << formatStarFinalStatistics(stats.totals, files.job_started,

@@ -30,6 +30,22 @@ with tempfile.TemporaryDirectory() as tmp:
                 if not row.startswith("@")]
 
     plain = align("a.")
+    assert plain == align("nosj.", "--outSJtype", "None")
+    assert not (root/"nosj.SJ.out.tab").exists()
+    assert plain == align("unique.", "--outSJfilterReads", "Unique",
+                          "--outSJfilterCountUniqueMin", -1, 5, 5, 5,
+                          "--outSJfilterCountTotalMin", -1, 5, 5, 5)
+    assert not (root/"unique.SJ.out.tab").read_bytes()
+    blocked = align("short.", "--alignIntronMax", 2500, "--seedMapMin", 6)
+    assert all("4000N" not in r for r in blocked)
+    strict = align("strict.", "--outFilterScoreMin", 200)
+    assert all(int(row.split("\t")[1]) & 4 for row in strict)
+    scored = align("score.", "--scoreGap", -3)
+    score = lambda r: int(r.split("AS:i:")[1].split()[0])
+    assert score(scored[0]) == score(plain[0])-3
+    for bad in (["--outFilterMismatchNoverReadLmax","nan"],["--outFilterMultimapNmax",0],
+                ["--alignEndsType","other"],["--outSJfilterOverhangMin",0,0,0]):
+        run(*args, *bad, ok=False)
     two = align("b.", "--twopassMode", "Basic", "--twopass1readsN", 4,
                 "--sjdbOverhang", 99, "--sjdbInsertSave", "All")
     assert len(two) == 6

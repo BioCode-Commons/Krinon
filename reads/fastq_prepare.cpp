@@ -25,7 +25,7 @@ BaseCode encode(char base) {
 } // namespace
 
 PreparedSingleRead prepareSingleFastq(std::string header, std::string sequence,
-                           std::string quality, std::uint64_t ordinal) {
+                           std::string quality, std::uint64_t ordinal, MismatchBudget limits) {
     const auto name_end = header.find_first_of(" \t");
     auto name = header.substr(1, name_end == std::string::npos ?
                                    std::string::npos : name_end-1);
@@ -41,8 +41,7 @@ PreparedSingleRead prepareSingleFastq(std::string header, std::string sequence,
         read.encoded[1].push_back(code < 4 ? static_cast<BaseCode>(code^3) : base);
     }
     read.encoded[2].assign(read.encoded[1].rbegin(), read.encoded[1].rend());
-    read.budget = ReadBudget{std::min<std::uint64_t>(10,
-        std::uint64_t(sequence.size()*0.3)), sequence.size(), sequence.size(),
+    read.budget = ReadBudget{limits.forLength(sequence.size()), sequence.size(), sequence.size(),
         sequence.size()};
     const auto filter=readFilter(header,name_end);
     RawMate raw{std::move(header), std::move(sequence), quality, {}};
@@ -56,7 +55,7 @@ PreparedSingleRead prepareSingleFastq(std::string header, std::string sequence,
 PreparedReadPair preparePairedFastq(std::string header1, std::string sequence1,
                          std::string quality1, std::string header2,
                          std::string sequence2,
-                         std::string quality2, std::uint64_t ordinal) {
+                         std::string quality2, std::uint64_t ordinal, MismatchBudget limits) {
     const auto name_end = header1.find_first_of(" \t");
     auto name = header1.substr(1, name_end == std::string::npos ?
                                    std::string::npos : name_end-1);
@@ -84,8 +83,7 @@ PreparedReadPair preparePairedFastq(std::string header1, std::string sequence1,
     }
     read.encoded[2].assign(read.encoded[1].rbegin(), read.encoded[1].rend());
     const auto biological = sequence1.size()+sequence2.size();
-    read.budget = ReadBudget{std::min<std::uint64_t>(10,
-        std::uint64_t(biological*0.3)), read.encoded[0].size(), biological,
+    read.budget = ReadBudget{limits.forLength(biological), read.encoded[0].size(), biological,
         biological};
     const auto filter=readFilter(header1,name_end);
     RawReadPair original{read.fragment, FastxFormat::Fastq,

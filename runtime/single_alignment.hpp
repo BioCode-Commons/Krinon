@@ -7,6 +7,7 @@
 #include "../common/types.hpp"
 #include "mapping_backends.hpp"
 #include "two_pass.hpp"
+#include "align_config.hpp"
 #include "quant_config.hpp"
 #include "../sam/attributes.hpp"
 #include "../reads/input_config.hpp"
@@ -36,6 +37,7 @@ struct SingleSamOptions {
     QuantOptions quant{};
     SamAttributes attributes{};
     ReadOptions reads{};
+    AlignConfig align{};
 };
 
 struct SingleSamReport {

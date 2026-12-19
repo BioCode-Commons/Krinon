@@ -1,4 +1,5 @@
 #include "align_reads.hpp"
+#include "align_options.hpp"
 #include "solo.hpp"
 #include "sam_options.hpp"
 #include "input_options.hpp"
@@ -27,6 +28,7 @@ int runAlignReads(int argc, char** argv) {
         krinon::star2711b::QuantOptions quant;
         krinon::star2711b::SamAttributes attributes;
         krinon::star2711b::InputOptions input;
+        krinon::star2711b::AlignConfig align;
         auto& annotation=junctions.annotation;
         bool disable_output = false;
         bool explicit_backends = false;
@@ -194,10 +196,14 @@ int runAlignReads(int argc, char** argv) {
                     throw std::invalid_argument("--io-backend supports pread (mmap and buffered are compatibility aliases)");
             } else if (flag == "--profile-stages") profile = true;
             else if (flag == "--profile-runtime") runtime_profile = true;
+            else if (krinon::star2711b::parseAlignOption(align,flag,argc,argv,i)) continue;
             else if (flag.starts_with("--outSAM") || flag=="--outReadsUnmapped" || flag=="--readNameSeparator")
                 krinon::star2711b::parseSamOption(attributes,flag,argc,argv,i);
             else throw std::invalid_argument("unsupported alignment option: " + std::string(flag));
         }
+        // Promote the highest-scoring hits before applying the output
+        // limit. Keep all hits available to counting and transcript projection.
+        if (attributes.max_hits!=UINT64_MAX) align.selection.outSAMmultNmax=UINT64_MAX;
         input.prepare(readFilesIn,attributes,junctions.two_pass);
         if (readFilesIn.empty()) throw std::invalid_argument("--readFilesIn is required");
         krinon::star2711b::prepareSolo(quant.solo,readFilesIn);
@@ -240,11 +246,11 @@ int runAlignReads(int argc, char** argv) {
         if (readFilesIn.size() == 1) {
             return runAlignSingleSam(SingleSamOptions{genomeDir, first[0], sam,
                 std::move(command), profile, runThreadN, backend, outFileNamePrefix, within,
-                outSAMorder, mapping_backends, output, limit, std::move(groups), junctions, quant, attributes, input.reads}, runtime_profile);
+                outSAMorder, mapping_backends, output, limit, std::move(groups), junctions, quant, attributes, input.reads, align}, runtime_profile);
         }
         return runAlignPairedSam(PairedSamOptions{genomeDir, first[0], first[1],
             sam, std::move(command), runThreadN, backend, outFileNamePrefix, within,
-            outSAMorder, mapping_backends, overlap, output, limit, std::move(groups), junctions, quant, attributes, input.reads}, runtime_profile);
+            outSAMorder, mapping_backends, overlap, output, limit, std::move(groups), junctions, quant, attributes, input.reads, align}, runtime_profile);
     } catch (const std::exception& error) {
         std::cerr << "alignReads: " << error.what() << '\n';
         return 2;

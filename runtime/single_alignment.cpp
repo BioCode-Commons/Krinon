@@ -87,7 +87,7 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
         const SeedDeliveryContract delivery{SeedContract::Star2711bEquivalent,
             HitOrder::Star2711b, true, true, true, 1,
             std::string(star_seed_search_domain)};
-        const auto seed_config = defaultStarSeedConfig();
+        const auto seed_config = options.align.seeds;
         auto seed_plan = std::make_shared<SeedSearchPlan>(
             SeedSearchPlan{delivery, {}, seed_config, {}});
         initialization_started = Clock::now();
@@ -97,14 +97,11 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
         auto builder = checked(bindWindowBackend(options.mapping_backends.window, reference));
         auto stitcher = checked(bindSingleStitchBackend(options.mapping_backends.stitch, reference));
         const auto& storage = reference->storage();
-        const auto win_bits = std::min<std::uint32_t>(16, storage.chromosome_bin_bits);
-        const WindowConfig window_config{50, win_bits,
-            storage.chromosome_bin_bits-win_bits,
-            (storage.forward.size()+reference->synthetic().size())/(1ULL<<win_bits)+1,
-            9, 4, 50, 10, 10000, 0, 0};
-        auto stitch_config = defaultStarSingleStitchConfig();
+        const auto window_config=options.align.window(storage.chromosome_bin_bits,
+            storage.forward.size()+reference->synthetic().size());
+        auto stitch_config = options.align.single();
         if (options.attributes.strand) stitch_config.common.outSAMstrandField="intronMotif";
-        const auto score = defaultStarScoreConfig();
+        const auto score = options.align.score;
         const CompatibilityLimits limits{650, 1024, 20, 10000, 255};
         const WorkspaceBudget budget{std::numeric_limits<std::uint64_t>::max(), 128};
         const SingleCandidateMappingConfig candidate_config{
@@ -112,7 +109,7 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
         auto mapper = checked(composeSingleCandidateMapper(reference, finder,
             builder, stitcher, candidate_config));
         auto selector = makeStarAlignmentSelector();
-        const auto selection = defaultStarSelectionConfig();
+        const auto selection = options.align.selection;
         const auto* requested = std::getenv("KRINON_SE_CANDIDATE");
         const std::string_view candidate_mode = requested ? requested :
             (krinon ? "anchor-pair" : "legacy");
@@ -126,17 +123,18 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
                     candidate_config, selection, true));
             else std::fprintf(stderr, "candidate requested=anchor-pair actual=legacy reason=profile_or_threads\n");
         }
-        const auto filter = defaultStarReadFilterConfig();
+        const auto filter = options.align.filter;
+        const MismatchBudget mismatches{filter.outFilterMismatchNmax,filter.outFilterMismatchNoverReadLmax};
         auto sam = defaultStarSamConfig();
         sam.unmapped_within = options.outSAMunmappedWithin;
         sam.outSAMorder = options.outSAMorder;
         sam.enabled = output_options.enabled() || options.quant.enabled() || options.attributes.fastx;
         auto projector = makeStarSingleSamProjector();
-        const auto sj_config = defaultStarSjOutputConfig();
+        const auto sj_config = options.align.sj;
         const SinglePipelineConfig pipeline_config{selection, filter, sj_config,
             sam, stitch_config, limits};
         const auto* reuse = std::getenv("KRINON_SE_MEMO");
-        const bool memoize = krinon && !profile && (!reuse || std::string_view(reuse) == "1");
+        const bool memoize = selection.outMultimapperOrder=="Old_2.4" && krinon && !profile && (!reuse || std::string_view(reuse) == "1");
         const auto compose = memoize ? composeMemoizedFastqPipeline : composeSinglePipeline;
         if (memoize) std::fprintf(stderr, "KRINON_SE_MEMO enabled=1 payload_mib=2048\n");
         auto pipeline = checked(compose(reference,
@@ -164,7 +162,7 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
             auto source = checked(input_backend.open(input_spec));
             const auto mapping_started = std::chrono::system_clock::now();
             auto sink = checked(openAlignmentSink(
-                OutputFiles{options.output_sam, job_started, mapping_started, options.outFileNamePrefix},
+                OutputFiles{options.output_sam, job_started, mapping_started, options.outFileNamePrefix, sj_config.enabled},
                 output_options, *reference->view().metadata, options.threads));
             addSamOptions(sink,options.attributes,reference->view(),
                 options.outFileNamePrefix.value_or(options.output_sam.string()+"."),1);
@@ -176,13 +174,13 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
             auto aligned = checked(runParallelAlignment(*source, *sink, sam_header,
                 sj_config, *reference->view().metadata, options.threads, 1ULL<<20,
                 std::move(workspace),
-                [pipeline=std::move(pipeline)](RawFragment&& raw, StageWorkspace& workspace,
+                [pipeline=std::move(pipeline),mismatches](RawFragment&& raw, StageWorkspace& workspace,
                            LegacyRandomState& rng) -> Result<FragmentEffects> {
                     // The local FASTQ source was opened with Layout::SE: it constructs
                     // exactly mate 0 with quality after validating each external record.
                     auto& mate = *raw.mates[0];
                     auto read = prepareSingleFastq(std::move(mate.header), std::move(mate.sequence),
-                                        std::move(*mate.quality), raw.id.ordinal);
+                                        std::move(*mate.quality), raw.id.ordinal, mismatches);
                     return pipeline->computeSingle(std::move(read), workspace, rng);
                 }));
             report.reads=aligned.fragments; report.records=aligned.sam_records;
@@ -204,7 +202,7 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
         auto source = checked(input_backend.open(input_spec));
         const auto mapping_started = std::chrono::system_clock::now();
         auto sink = checked(openAlignmentSink(
-            OutputFiles{options.output_sam, job_started, mapping_started, options.outFileNamePrefix},
+            OutputFiles{options.output_sam, job_started, mapping_started, options.outFileNamePrefix, sj_config.enabled},
             output_options, *reference->view().metadata, options.threads));
         addSamOptions(sink,options.attributes,reference->view(),
             options.outFileNamePrefix.value_or(options.output_sam.string()+"."),1);
@@ -245,7 +243,7 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
                         auto sam_workspace =
                             checked(projector->createWorkspace(sam, limits, budget));
                         LegacyRandomState random{};
-                        random.engine.seed(777);
+                        random.engine.seed(777*(worker+1));
                         auto& timing = timings[worker].values;
                         SeedBatch seeds{};
                         WindowBatch windows{};
@@ -284,7 +282,7 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
                                 auto& mate = *raw.mates[0];
                                 const auto preparing = Clock::now();
                                 auto read = prepareSingleFastq(std::move(mate.header), std::move(mate.sequence),
-                                                    std::move(*mate.quality), raw.id.ordinal);
+                                                    std::move(*mate.quality), raw.id.ordinal, mismatches);
                                 timing.prepare_seconds += elapsed(preparing);
                                 CandidateSet candidates{};
                                 auto started = Clock::now();

@@ -69,23 +69,20 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& request_options) {
         const SeedDeliveryContract delivery{SeedContract::Star2711bEquivalent,
             HitOrder::Star2711b, true, true, true, 1,
             std::string(star_seed_search_domain)};
-        const auto seed_config = defaultStarSeedConfig();
+        const auto seed_config = options.align.seeds;
         auto seed_plan = std::make_shared<SeedSearchPlan>(
             SeedSearchPlan{delivery, {}, seed_config, {}});
         auto finder = checked(bindSeedBackend(options.mapping_backends.seed, options.genome_dir, index, reference, seed_plan));
         auto builder = checked(bindWindowBackend(options.mapping_backends.window, reference));
         auto stitcher = checked(bindPairedStitchBackend(options.mapping_backends.stitch, reference));
         const auto& storage = reference->storage();
-        const auto win_bits = std::min<std::uint32_t>(16, storage.chromosome_bin_bits);
-        const WindowConfig window_config{50, win_bits,
-            storage.chromosome_bin_bits-win_bits,
-            (storage.forward.size()+reference->synthetic().size())/(1ULL<<win_bits)+1,
-            9, 4, 50, 10, 10000, 0, 0};
-        auto stitch_config = defaultStarPairedStitchConfig();
+        const auto window_config=options.align.window(storage.chromosome_bin_bits,
+            storage.forward.size()+reference->synthetic().size());
+        auto stitch_config = options.align.stitch;
         if (options.attributes.strand) stitch_config.common.outSAMstrandField="intronMotif";
         // The SAM pipeline consumes only the final selection and its best score.
         stitch_config.selected_alignments_only = options.mapping_backends.stitch == "krinon";
-        const auto score = defaultStarScoreConfig();
+        const auto score = options.align.score;
         const CompatibilityLimits limits{650, 1024, 20, 10000, 255};
         const WorkspaceBudget budget{std::numeric_limits<std::uint64_t>::max(), 128};
         const PairedCandidateMappingConfig candidate_config{
@@ -105,7 +102,7 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& request_options) {
 #endif
             // A weak single-read window can become the best pair after rescoring
             // both copies of the overlap. Keep STAR's window retention here.
-            auto merged_config=defaultStarSingleStitchConfig();
+            auto merged_config=options.align.single();
             if (options.attributes.strand) merged_config.common.outSAMstrandField="intronMotif";
             auto single_stitch = checked(
 #ifndef KRINON_KEEP_STAR_MERGED_STITCH
@@ -118,19 +115,20 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& request_options) {
             overlap = checked(makeStarPairedOverlapRefiner(reference));
         }
         auto selector = makeStarAlignmentSelector();
-        const auto selection = defaultStarSelectionConfig();
-        const auto filter = defaultStarReadFilterConfig();
+        const auto selection = options.align.selection;
+        const auto filter = options.align.filter;
+        const MismatchBudget mismatches{filter.outFilterMismatchNmax,filter.outFilterMismatchNoverReadLmax};
         auto sam = defaultStarSamConfig();
         sam.unmapped_within = options.outSAMunmappedWithin;
         sam.outSAMorder = options.outSAMorder;
         sam.enabled = output_options.enabled() || options.quant.enabled() || options.attributes.fastx;
         PairedSamConfig paired_sam{sam, false, output_options.bam_sorted || output_options.bam_unsorted};
         auto projector = makeStarPairedSamProjector();
-        const auto sj_config = defaultStarSjOutputConfig();
+        const auto sj_config = options.align.sj;
         const PairedPipelineConfig pipeline_config{selection, filter, sj_config,
             paired_sam, stitch_config, options.overlap, score, limits};
         const auto* reuse = std::getenv("KRINON_PE_MEMO");
-        const bool memoize = options.mapping_backends.allKrinon() &&
+        const bool memoize = selection.outMultimapperOrder=="Old_2.4" && options.mapping_backends.allKrinon() &&
             (!reuse || std::string_view(reuse) == "1");
         const auto compose = memoize ? composeMemoizedPairedFastqPipeline : composePairedPipeline;
         auto pipeline = checked(compose(reference,
@@ -157,7 +155,7 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& request_options) {
         auto source = checked(input_backend.open(input_spec));
         const auto mapping_started = std::chrono::system_clock::now();
         auto sink = checked(openAlignmentSink(
-            OutputFiles{options.output_sam, job_started, mapping_started, options.outFileNamePrefix},
+            OutputFiles{options.output_sam, job_started, mapping_started, options.outFileNamePrefix, sj_config.enabled},
             output_options, *reference->view().metadata, options.threads));
         addSamOptions(sink,options.attributes,reference->view(),
             options.outFileNamePrefix.value_or(options.output_sam.string()+"."),2);
@@ -169,7 +167,7 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& request_options) {
         auto report = checked(runParallelAlignment(*source, *sink, sam_header,
             sj_config, *reference->view().metadata, options.threads, 1ULL<<20,
             std::move(workspace),
-            [pipeline=std::move(pipeline)](RawFragment&& raw, StageWorkspace& workspace,
+            [pipeline=std::move(pipeline),mismatches](RawFragment&& raw, StageWorkspace& workspace,
                        LegacyRandomState& rng) -> Result<FragmentEffects> {
                 if (raw.layout != Layout::PE || !raw.mates[0] || !raw.mates[1])
                     return Failure{ErrorKind::Input, Stage::Input, raw.id, 1,
@@ -178,7 +176,7 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& request_options) {
                 auto& second = *raw.mates[1];
                 auto read = preparePairedFastq(std::move(first.header), std::move(first.sequence),
                     std::move(*first.quality), std::move(second.header), std::move(second.sequence),
-                    std::move(*second.quality), raw.id.ordinal);
+                    std::move(*second.quality), raw.id.ordinal, mismatches);
                 return pipeline->computePair(std::move(read), workspace, rng);
             }));
         return PairedSamReport{report.fragments,report.sam_records,

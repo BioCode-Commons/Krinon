@@ -65,6 +65,7 @@ struct OutputFiles {
     std::filesystem::path sam;
     std::chrono::system_clock::time_point job_started, mapping_started;
     std::optional<std::string> outFileNamePrefix;
+    bool write_junctions=true;
 };
 class IOutputSinkBackend {
 public:
