@@ -1,4 +1,5 @@
 #include "defaults.hpp"
+#include "variant_mapping.hpp"
 #include "../reads/fastq_prepare.hpp"
 #include "paired_alignment.hpp"
 #include "../seed_search/star_search.hpp"
@@ -143,6 +144,13 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& request_options) {
         auto pipeline = checked(compose(reference,
             PairedKernelBundle{mapper, merged_mapper, overlap, selector, projector},
             pipeline_config));
+        std::shared_ptr<const IPairedReadPipeline> remap;
+        if (options.attributes.wasp && merge) {
+            auto ordinary=pipeline_config;
+            ordinary.overlap.peOverlapNbasesMin=0;
+            remap=checked(composePairedPipeline(reference,
+                PairedKernelBundle{mapper,{},{},selector,projector},ordinary));
+        }
         options.attributes.header(sam);
         sam.command_line_full = options.command_line;
         sam.command_line_user = sam.command_line_full;
@@ -173,10 +181,8 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& request_options) {
         // Release the index with the last worker, before the coordinate sorter starts.
         mapper.reset(); finder.reset(); index.reset(); merged_mapper.reset();
         WorkspaceFactory workspace = [pipeline, budget] { return pipeline->createWorkspace(budget); };
-        auto report = checked(runParallelAlignment(*source, *sink, sam_header,
-            sj_config, *reference->view().metadata, options.threads, 1ULL<<20,
-            std::move(workspace),
-            [pipeline=std::move(pipeline),preparation](RawFragment&& raw, StageWorkspace& workspace,
+        const auto build=[preparation](std::shared_ptr<const IPairedReadPipeline> pipeline) {
+            return [pipeline,preparation](RawFragment&& raw, StageWorkspace& workspace,
                        LegacyRandomState& rng) -> Result<FragmentEffects> {
                 if (raw.layout != Layout::PE || !raw.mates[0] || !raw.mates[1])
                     return Failure{ErrorKind::Input, Stage::Input, raw.id, 1,
@@ -187,7 +193,19 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& request_options) {
                     std::move(*first.quality), std::move(second.header), std::move(second.sequence),
                     std::move(*second.quality), raw.id.ordinal, preparation);
                 return pipeline->computePair(std::move(read), workspace, rng);
-            },options.align.random_seed));
+            };
+        };
+        WorkspaceFactory retry_workspace;
+        FragmentComputer retry;
+        if (remap) {
+            retry_workspace=[remap,budget]{return remap->createWorkspace(budget);};
+            retry=build(std::move(remap));
+        }
+        auto compute=withVariants(options.attributes,*reference->view().metadata,workspace,
+            build(std::move(pipeline)),std::move(retry_workspace),std::move(retry));
+        auto report = checked(runParallelAlignment(*source, *sink, sam_header,
+            sj_config, *reference->view().metadata, options.threads, 1ULL<<20,
+            std::move(workspace),std::move(compute),options.align.random_seed));
         return PairedSamReport{report.fragments,report.sam_records,
             std::chrono::duration<double>(coarse_started-initialization_started).count(),
             std::chrono::duration<double>(std::chrono::steady_clock::now()-coarse_started).count()};

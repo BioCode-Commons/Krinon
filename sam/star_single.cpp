@@ -189,6 +189,7 @@ public:
         for (std::size_t i = 0; i < write_count; ++i) {
             const auto& selection = selected.ordered[i];
             const auto& candidate = candidates.candidates[selection.candidate.value];
+            if (candidates.best && candidates.best->value==selection.candidate.value) output.best_ordinal=i;
             SamRecord record{};
             record.fragment = read.original.id;
             record.mate = MateId::First;

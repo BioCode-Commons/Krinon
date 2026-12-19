@@ -38,6 +38,8 @@ auto runTwoPass(Options pass, Run run) -> decltype(run(pass)) {
     first.align.sj.novel.reset();
     first.align.stitch.common.novel.reset();
     first.attributes.fastx = false;
+    first.attributes.vcf.clear();
+    first.attributes.wasp=false;
     first.output.sam = false;
     first.outSAMorder = "Paired";
     first.outSAMunmappedWithin = false;

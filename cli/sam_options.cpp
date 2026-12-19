@@ -92,6 +92,11 @@ void parseSamOption(SamAttributes& a,std::string_view flag,int argc,char** argv,
 void finishSamOptions(SamAttributes& a,const OutputOptions& output,std::size_t files,SoloOptions& solo) {
     const bool bam=output.bam_unsorted || output.bam_sorted;
     a.bam=bam;
+    if (a.wasp) {
+        if (!bam || a.vcf.empty()) throw std::invalid_argument("WASP requires --varVCFfile and BAM output");
+        a.custom=true;
+        if (std::find(a.tags.begin(),a.tags.end(),"vW")==a.tags.end()) a.tags.push_back("vW");
+    }
     if (!a.custom) return;
     if (a.groups.size()>1 && a.groups.size()!=files)
         throw std::invalid_argument("provide one read group per FASTQ group");
@@ -112,6 +117,10 @@ void finishSamOptions(SamAttributes& a,const OutputOptions& output,std::size_t f
                 solo.raw_tags.push_back(s);
                 solo.match_tag|=s=="sM";
             }
+        }
+        else if (s=="vG" || s=="vA" || s=="vW") {
+            if (!bam || a.vcf.empty()) throw std::invalid_argument(s+" requires BAM and --varVCFfile");
+            if (s=="vW" && !a.wasp) throw std::invalid_argument("vW requires --waspOutputMode SAMtag");
         }
         else if (s=="ch" || s=="rB" || s=="cN") {
             if (!bam) throw std::invalid_argument("BAM output required for "+s);

@@ -12,6 +12,8 @@ struct SamAttributes {
     std::vector<std::string> tags{"NH","HI","AS","nM"};
     std::uint32_t hi_start=1,unique_mapq=255,flag_and=65535,flag_or=0;
     std::uint64_t max_hits=UINT64_MAX;
+    std::string vcf;
+    bool wasp=false;
     std::string separators="/";
     std::vector<std::string> input_tags{"All"};
     bool input_alignment=false;

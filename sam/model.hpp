@@ -42,6 +42,7 @@ struct ProjectedOutput {
     std::vector<SamRecord> records;
     std::vector<UnmappedFastxRecord> unmapped;
     OutputDisposition disposition;
+    std::uint32_t best_ordinal=0; // The best alignment need not be the first or the primary.
     bool projected_pair=false; // Quantification needs the origin of the selected records.
 };
 

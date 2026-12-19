@@ -122,6 +122,7 @@ public:
         for (std::size_t ordinal = 0; ordinal < count; ++ordinal) {
             const auto& selected = selection.ordered[ordinal];
             const auto& c = candidates.candidates[selected.candidate.value];
+            if (&c==best) out.best_ordinal=ordinal;
             const auto gap = std::find_if(c.boundaries.begin(), c.boundaries.end(),
                 [](const AlignmentBoundary& b) {
                     return b.kind == BoundaryKind::MateGap;

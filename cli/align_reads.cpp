@@ -60,6 +60,13 @@ int runAlignReads(int argc, char** argv) {
                 else if (mode=="BAM_SortedByCoordinate") output.stdout_mode=O::Sorted;
                 else if (mode=="BAM_Quant") output.stdout_mode=O::Quant;
                 else throw std::invalid_argument("invalid --outStd");
+            } else if (flag=="--varVCFfile") {
+                attributes.vcf=value();
+                if (attributes.vcf=="-") attributes.vcf.clear();
+            } else if (flag=="--waspOutputMode") {
+                const auto mode=value();
+                if (mode!="SAMtag" && mode!="None") throw std::invalid_argument("invalid --waspOutputMode");
+                attributes.wasp=mode=="SAMtag";
             } else if (flag=="--outSAMtlen") {
                 const auto mode=value();
                 output.outer_template=quant.transcripts.outer_template=mode=="2";

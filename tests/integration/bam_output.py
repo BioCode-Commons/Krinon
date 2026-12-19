@@ -69,6 +69,23 @@ with tempfile.TemporaryDirectory() as tmp:
     run("off.", "--outSAMtype", "None")
     assert not list(root.glob("off.Aligned*"))
     assert (root / "off.SJ.out.tab").read_bytes() == (root / "ordered.SJ.out.tab").read_bytes()
+    # Zero-based vG coordinates, one-based genotype indices, and automatic
+    # vW output. A second locus with eleven variants must take the short path.
+    loci = [150, *range(601, 612)]
+    with (root / "test.vcf").open("w") as f:
+        f.write("#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tSAMPLE\n")
+        for pos in reversed(loci):
+            alt = "C" if g[pos] == "A" else "A"
+            f.write(f"chr1\t{pos+1}\t.\t{g[pos]}\t{alt}\t.\tPASS\t.\tGT\t0/1\n")
+    run("var.", "--outSAMtype", "BAM", "Unsorted", "--varVCFfile", "test.vcf",
+        "--waspOutputMode", "SAMtag", "--outSAMattributes", "vG", "vA")
+    _, variants = decode(root / "var.Aligned.out.bam")
+    mapped = {key[2]: data for key, data in variants if key[0] == 0}
+    assert b"vGBi" + struct.pack("<II", 1, 150) + b"vABc" + struct.pack("<IB", 1, 1) in mapped[1]
+    assert b"vW" + b"i" + struct.pack("<i", 1) in mapped[1] or b"vWC\x01" in mapped[1]
+    assert b"vW" + b"i" + struct.pack("<i", 7) in mapped[902] or b"vWC\x07" in mapped[902]
+    run("badvar.", "--outSAMtype", "BAM", "Unsorted", "--outSAMattributes", "vA", ok=False)
+    run("badwasp.", "--varVCFfile", "test.vcf", "--waspOutputMode", "SAMtag", ok=False)
     scratch = root / "scratch"
     scratch.mkdir()
     sentinel = scratch / "keep"

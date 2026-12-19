@@ -80,7 +80,7 @@ add_library(krinon_bam_input STATIC bam/reader.cpp)
 target_link_libraries(krinon_bam_input PUBLIC krinon_contracts PRIVATE ZLIB::ZLIB Threads::Threads)
 add_library(krinon_input STATIC reads/alignment_input.cpp reads/dispatch.cpp reads/fastq.cpp reads/fastq_prepare.cpp reads/clip.cpp reads/stream.cpp)
 target_link_libraries(krinon_input PUBLIC krinon_contracts)
-add_library(krinon_sam STATIC sam/attributes.cpp sam/encode.cpp sam/star_single.cpp sam/star_paired.cpp)
+add_library(krinon_sam STATIC sam/attributes.cpp sam/variants.cpp sam/encode.cpp sam/star_single.cpp sam/star_paired.cpp)
 target_link_libraries(krinon_sam PUBLIC krinon_contracts)
 add_library(krinon_sj STATIC splice_junction/star_junction.cpp splice_junction/table_writer.cpp)
 target_link_libraries(krinon_sj PUBLIC krinon_contracts)
@@ -110,7 +110,7 @@ add_library(krinon_quantification STATIC quantification/gene_counts.cpp quantifi
     quantification/transcript_velocity.cpp)
 target_link_libraries(krinon_quantification PUBLIC krinon_sam krinon_stats)
 add_library(krinon_parallel STATIC runtime/alignment_scheduler.cpp runtime/deferred_reads.cpp runtime/quant_sink.cpp
-    runtime/transcript_writer.cpp runtime/sam_sink.cpp)
+    runtime/transcript_writer.cpp runtime/sam_sink.cpp runtime/variant_mapping.cpp)
 add_library(krinon_solo STATIC solo/barcode.cpp solo/complex.cpp solo/umi.cpp solo/multimappers.cpp solo/cell_stats.cpp solo/matrix.cpp solo/processor.cpp
     solo/cells.cpp solo/load_matrix.cpp solo/read_tags.cpp solo/junctions.cpp solo/velocity.cpp solo/smartseq.cpp)
 target_link_libraries(krinon_solo PUBLIC krinon_quantification Threads::Threads)

@@ -1,4 +1,5 @@
 #include "defaults.hpp"
+#include "variant_mapping.hpp"
 #include "../reads/fastq_prepare.hpp"
 #include "../splice_junction/table_writer.hpp"
 #include "single_alignment.hpp"
@@ -69,6 +70,8 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
         const auto job_started = std::chrono::system_clock::now();
         const bool krinon = options.mapping_backends.allKrinon();
         const bool profile = options.profile_stages;
+        if (profile && !options.attributes.vcf.empty())
+            throw std::invalid_argument("stage profiling does not support variant output");
         using Clock = std::chrono::steady_clock;
         const auto elapsed = [](Clock::time_point start) {
             return std::chrono::duration<double>(Clock::now()-start).count();
@@ -173,9 +176,7 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
             // Release the index with the last worker, before the coordinate sorter starts.
             mapper.reset(); finder.reset(); index.reset();
             WorkspaceFactory workspace = [pipeline, budget] { return pipeline->createWorkspace(budget); };
-            auto aligned = checked(runParallelAlignment(*source, *sink, sam_header,
-                sj_config, *reference->view().metadata, options.threads, 1ULL<<20,
-                std::move(workspace),
+            auto compute=withVariants(options.attributes,*reference->view().metadata,workspace,
                 [pipeline=std::move(pipeline),preparation](RawFragment&& raw, StageWorkspace& workspace,
                            LegacyRandomState& rng) -> Result<FragmentEffects> {
                     // The local FASTQ source was opened with Layout::SE: it constructs
@@ -184,7 +185,10 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
                     auto read = prepareSingleFastq(std::move(mate.header), std::move(mate.sequence),
                                         std::move(*mate.quality), raw.id.ordinal, preparation);
                     return pipeline->computeSingle(std::move(read), workspace, rng);
-                },options.align.random_seed));
+                });
+            auto aligned = checked(runParallelAlignment(*source, *sink, sam_header,
+                sj_config, *reference->view().metadata, options.threads, 1ULL<<20,
+                std::move(workspace),std::move(compute),options.align.random_seed));
             report.reads=aligned.fragments; report.records=aligned.sam_records;
             report.mapping_wall_seconds=elapsed(coarse_started);
             return report;
