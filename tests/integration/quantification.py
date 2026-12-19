@@ -134,6 +134,14 @@ with tempfile.TemporaryDirectory() as tmp:
     other = gtf.replace('\t+\t', '\t-\t').replace('"g"', '"g2"').replace('"t"', '"u"')
     (root / "both.gtf").write_text(gtf+other)
     write("spliced.fq", [genome[1940:2000]+genome[9000:9040]])
+    write("sjcb.fq", ["ACGTAGTC"])
+    sjargs = ["--readFilesIn", "spliced.fq", "sjcb.fq", *args[3:args.index("--soloFeatures")],
+              "--soloFeatures", "SJ", "--outSAMtype", "None"]
+    run(*sjargs)
+    assert matrix("SJ/raw") == ["1 3 1", "1 1 1"]
+    assert (root / "Solo.out/SJ/raw/features.tsv").read_bytes() == (root / "SJ.out.tab").read_bytes()
+    assert not (root / "Solo.out/SJ/filtered").exists()
+    run(*sjargs, "--outSJtype", "None", ok=False)
     run("--readFilesIn", "spliced.fq", "--outSAMtype", "None", "--quantMode", "TranscriptomeSAM",
         "--sjdbGTFfile", "both.gtf", "--sjdbOverhang", 99)
     with gzip.open(root / "Aligned.toTranscriptome.out.bam", "rb") as stream:

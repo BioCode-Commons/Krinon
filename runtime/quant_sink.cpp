@@ -19,7 +19,7 @@ public:
               const std::filesystem::path& annotation, std::string prefix,
               const QuantOptions& config, unsigned threads)
         : sink_(std::move(sink)),
-          genes_(config.solo.tag_only && !config.gene_counts && !config.transcripts.write() ? GeneIndex{} :
+          genes_(config.solo.features.empty() && !config.gene_counts && !config.transcripts.write() ? GeneIndex{} :
                  GeneIndex(annotation,*view.metadata,config.gene_counts ? GeneIndex::Mode::Exons :
                  config.solo.needsSpans() ? GeneIndex::Mode::GeneSpans : GeneIndex::Mode::Names)), corrected_(config.solo.corrected),
           prefix_(std::move(prefix)) {
@@ -52,7 +52,7 @@ public:
         if (transcripts_) { transcripts_->finish(); transcripts_.reset(); }
         if (counts_) counts_->write(prefix_+"ReadsPerGene.out.tab",stats.totals);
         if (solo_) {
-            solo_->write(prefix_,stats.totals);
+            solo_->write(prefix_,stats.totals,junctions);
             if (corrected_) sink_->setSortedTags([this](std::uint64_t ordinal,std::string& bytes) {
                 solo_->appendCorrected(ordinal,bytes);
             });

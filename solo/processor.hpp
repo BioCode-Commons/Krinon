@@ -16,7 +16,7 @@ public:
     void add(const BarcodeRead&,std::span<SamRecord>,std::uint64_t ordinal);
     void appendCorrected(std::uint64_t ordinal,std::string& bytes) const;
     void addQuality(const BarcodeBatch&);
-    void write(const std::string& prefix,const StatsDelta&);
+    void write(const std::string& prefix,const StatsDelta&,std::span<const std::byte> table);
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

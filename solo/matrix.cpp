@@ -26,11 +26,12 @@ void writeStats(const Path& path,const std::array<std::uint64_t,N>& stats,
 }
 
 void writeMatrix(const Path& dir,const SoloOptions& o,const Barcodes& cb,
-                 std::span<const GeneInfo> genes,std::span<const Column> columns,
+                 FeatureRows rows,std::span<const Column> columns,
                  const Selection* selected=nullptr) {
     std::filesystem::create_directories(dir);
     auto features=openFile(dir/o.names[1]);
-    for (const auto& g : genes) {
+    features << rows.junction_table;
+    for (const auto& g : rows.genes) {
         features << g.id << '\t' << (g.name.empty() ? g.id : g.name);
         if (o.field3!="-") features << '\t' << o.field3;
         features << '\n';
@@ -51,7 +52,7 @@ void writeMatrix(const Path& dir,const SoloOptions& o,const Barcodes& cb,
     labels.close();
     auto out=openFile(dir/o.names[3]);
     out << "%%MatrixMarket matrix coordinate integer general\n%\n"
-        << genes.size() << ' ' << (whitelist ? cb.size() : n) << ' ' << entries << '\n';
+        << rows.size() << ' ' << (whitelist ? cb.size() : n) << ' ' << entries << '\n';
     std::uint64_t index=0;
     for (std::size_t i=0;i<columns.size();++i) {
         if (selected && !selected->keep[i]) continue;
@@ -70,18 +71,18 @@ std::uint64_t median(std::vector<std::uint64_t>& nums) {
 }
 
 void filtered(const Path& dir,std::string_view name,const SoloOptions& opt,const Barcodes& cb,
-              std::span<const GeneInfo> genes,std::span<const Column> columns,
+              FeatureRows rows,std::span<const Column> columns,
               std::uint64_t unique,std::ostream& out) {
-    const auto selected=selectCells(columns,genes.size(),opt.cells);
+    const auto selected=selectCells(columns,rows.size(),opt.cells);
     const auto& totals=selected.totals;
     std::vector<std::uint64_t> reads,detected;
-    std::vector<bool> seen(genes.size());
+    std::vector<bool> seen(rows.size());
     auto sorted=openFile(dir/"UMIperCellSorted.txt");
     for (auto total : totals) if (total) sorted << total << '\n';
     sorted.close();
 
     std::uint64_t all_reads=0,all_umi=0,all_genes=0;
-    if (!columns.empty()) writeMatrix(dir/"filtered",opt,cb,genes,columns,&selected);
+    if (!columns.empty()) writeMatrix(dir/"filtered",opt,cb,rows,columns,&selected);
     for (std::size_t i=0;i<columns.size();++i) {
         if (!selected.keep[i]) continue;
         const auto& col=columns[i];
@@ -114,7 +115,7 @@ void writeBarcodeStats(const Path& path,const BarcodeStats& stats) {
 }
 
 void writeFeature(const Path& dir,std::string_view name,const SoloOptions& opt,const Barcodes& cb,
-                  std::span<const GeneInfo> genes,std::vector<Column>& columns,
+                  FeatureRows rows,std::vector<Column>& columns,
                   FeatureStats stats,const BarcodeStats& bar,const QualityStats& q,const StatsDelta& run) {
     std::sort(columns.begin(),columns.end(),[](const auto& a,const auto& b){return a.cell<b.cell;});
     for (const auto& col : columns) {
@@ -123,7 +124,7 @@ void writeFeature(const Path& dir,std::string_view name,const SoloOptions& opt,c
         stats[Umis]+=col.total;
         stats[Cells]+=(col.total>0);
     }
-    writeMatrix(dir/"raw",opt,cb,genes,columns);
+    writeMatrix(dir/"raw",opt,cb,rows,columns);
     writeStats(dir/"Features.stats",stats,{"noUnmapped","noNoFeature","MultiFeature",
         "subMultiFeatureMultiGenomic","noTooManyWLmatches","noMMtoWLwithoutExact",
         "yesWLmatch","yessubWLmatchExact","yessubWLmatch_UniqueFeature","yesCellBarcodes","yesUMIs"});
@@ -138,8 +139,8 @@ void writeFeature(const Path& dir,std::string_view name,const SoloOptions& opt,c
         << "\nReads Mapped to Genome: Unique," << double(run.mapped_unique)/run.reads
         << "\nReads Mapped to " << name << ": Unique+Multiple " << name << ",NoMulti"
         << "\nReads Mapped to " << name << ": Unique " << name << ',' << double(stats[Unique])/run.reads << '\n';
-    if (opt.cells.mode!=CellFilter::None)
-        filtered(dir,name,opt,cb,genes,columns,stats[Unique],out);
+    if (name!="SJ" && opt.cells.mode!=CellFilter::None)
+        filtered(dir,name,opt,cb,rows,columns,stats[Unique],out);
     out.close();
 }
 

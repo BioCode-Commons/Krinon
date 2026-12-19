@@ -30,6 +30,7 @@ inline constexpr std::array featureNames{"Gene","GeneFull","GeneFull_ExonOverInt
 struct SoloOptions {
     bool enabled = false;
     bool tag_only=false, corrected=false;
+    bool junctions=false, junctions_first=false;
     bool gene_tags=false, match_tag=false;
     std::vector<std::string> raw_tags;
     std::vector<std::filesystem::path> files;

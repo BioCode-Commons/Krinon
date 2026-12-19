@@ -275,6 +275,8 @@ int runAlignReads(int argc, char** argv) {
             source.capture_tags=output.enabled() || attributes.fastx || quant.transcripts.write();
         }
         krinon::star2711b::prepareSolo(quant.solo,readFilesIn,source.enabled);
+        if (quant.solo.enabled && quant.solo.junctions && !align.sj.enabled)
+            throw std::invalid_argument("--soloFeatures SJ requires --outSJtype Standard");
         input.reads.clipping=clip.build(readFilesIn.size());
         if (quant.solo.enabled && quant.solo.barcode_mate) {
             const auto m=quant.solo.barcode_mate-1;
