@@ -3,6 +3,7 @@
 #include "partition.hpp"
 #include "read_tags.hpp"
 #include "velocity.hpp"
+#include "smartseq.hpp"
 #include "../quantification/transcript_index.hpp"
 
 #include <algorithm>
@@ -42,6 +43,7 @@ struct Processor::Impl {
     std::array<Partition<Hit>,partitionCount> extended;
     bool small() const { return !velocity && options.features.size()<=2; }
     std::unique_ptr<Velocity> velocity;
+    std::unique_ptr<SmartSeq> smart;
     Partition<Pending<Hit>> unresolved;
     std::unique_ptr<JunctionCounter> junctions;
     using Result=std::array<std::vector<Column>,featureNames.size()>;
@@ -49,6 +51,7 @@ struct Processor::Impl {
     Impl(const SoloOptions& opt,const std::filesystem::path& dir,const ReferenceMetadata& ref,
          const GeneIndex& index,unsigned n) :
         options(opt),barcodes(options),genes(index),threads(std::clamp(n,1u,8u)) {
+        if (opt.smart) smart=std::make_unique<SmartSeq>();
         if (opt.velocity) velocity=std::make_unique<Velocity>();
         if (opt.junctions) junctions=std::make_unique<JunctionCounter>(ref);
         if (opt.has(GeneFeature::Gene) || opt.has(GeneFeature::ExonFirst) || opt.has(GeneFeature::Ex50pAS))
@@ -82,6 +85,44 @@ struct Processor::Impl {
                 r.tags.push_back({{'G','X'},'Z',unique ? genes.genes()[gene].id : "-"});
                 r.tags.push_back({{'G','N'},'Z',unique ? genes.genes()[gene].name : "-"});
             }
+        }
+    }
+    void addSmart(const SmartRead& read,std::span<const SamRecord> records,std::uint32_t cell,bool projected) {
+        increment(stats[Exact]);
+        bool mapped=false,multi=false;
+        for (const auto& r : records) if (!(r.flag&4)) {
+            mapped=true;
+            multi|=r.alignment_ordinal!=0;
+        }
+        const auto span=mapped && !multi ? extendedSpan(records,read,projected) : 0;
+        if (junctions) junctions->add(options,{cell,0,Exact},{},records,mapped,multi,span);
+        std::optional<int> exonic;
+        for (std::size_t i=0;i<options.features.size();++i) {
+            auto& counts=feature[i];
+            if (!mapped) { increment(counts[Unmapped]); continue; }
+            const auto mode=options.features[i];
+            const auto gene=assignment(mode,records,exonic);
+            if (gene==GeneAssignment::missing) { increment(counts[Missing]); continue; }
+            if (gene==GeneAssignment::ambiguous) {
+                increment(counts[Ambiguous]);
+                if (multi) increment(counts[AmbiguousMulti]);
+                continue;
+            }
+            auto key=span;
+            // For multiple loci assigned to a single gene STAR deduplicates
+            // on the last alignment supporting that gene.
+            if (multi && (options.dedup!=UmiDedup::None || options.dedup_modes.size()>1)) {
+                for (std::size_t end=records.size();end;) {
+                    auto begin=end-1;
+                    while (begin && records[begin-1].alignment_ordinal==records[begin].alignment_ordinal) --begin;
+                    auto hit=records.subspan(begin,end-begin);
+                    std::optional<int> match;
+                    if (assignment(mode,hit,match)==gene) { key=extendedSpan(hit,read,projected); break; }
+                    end=begin;
+                }
+            }
+            increment(counts[ExactMatch]);
+            smart->add(i,{key,cell,std::uint32_t(gene)});
         }
     }
     void add(const BarcodeRead& read,std::span<SamRecord> records,std::uint64_t ordinal,bool projected_pair) {
@@ -207,6 +248,11 @@ struct Processor::Impl {
                     const auto k=next.fetch_add(1);
                     if (k>=compact.size()) break;
                     if (junctions) junctions->count(k,barcodes,options,sj_columns[t]);
+                    if (smart) {
+                        for (std::size_t i=0;i<options.features.size();++i)
+                            smart->count(i,k,options,local[t][i]);
+                        continue;
+                    }
                     if (options.features.empty()) continue;
                     if (small()) process(compact[k],local[t],velocity_columns[t]);
                     else process(extended[k],local[t],velocity_columns[t]);
@@ -247,8 +293,10 @@ Processor::Processor(const SoloOptions& opt,const std::filesystem::path& dir,con
                      const GeneIndex& genes,unsigned threads)
     : impl_(std::make_unique<Impl>(opt,dir,ref,genes,threads)) {}
 Processor::~Processor()=default;
-void Processor::add(const BarcodeRead& read,ProjectedOutput& output,std::uint64_t ordinal) {
-    impl_->add(read,output.records,ordinal,output.projected_pair);
+void Processor::add(const BarcodeBatch& batch,ProjectedOutput& output,FragmentId id) {
+    const auto offset=id.ordinal-batch.first;
+    if (impl_->smart) impl_->addSmart(batch.smart.at(offset),output.records,id.file_group,output.projected_pair);
+    else impl_->add(batch.reads.at(offset),output.records,id.ordinal,output.projected_pair);
 }
 void Processor::appendCorrected(std::uint64_t ordinal,std::string& bytes) const {
     impl_->tags.append(ordinal,impl_->barcodes,impl_->options.umi_len,bytes);

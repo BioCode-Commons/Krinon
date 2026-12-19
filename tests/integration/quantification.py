@@ -101,6 +101,27 @@ with tempfile.TemporaryDirectory() as tmp:
     data = (root / "Solo.out/Velocyto/raw/unspliced.mtx").read_text().splitlines()[2:]
     assert data == ["1 3 1", "1 1 1"], data
     run(*args, "--soloUMIdedup", "Exact")
+    # SmartSeq has no sequence barcode. Repeated reads in one file
+    # collapse by extended endpoints, and the same reads in a second
+    # file must remain a separate column.
+    (root / "manifest").write_text("reads.fq\t-\tfirst\nreads.fq\t-\tsecond\n")
+    smart = ["--readFilesManifest", "manifest", "--soloType", "SmartSeq",
+             "--outSAMtype", "None", "--soloCellFilter", "None", "--runThreadN", 2]
+    run(*smart, ok=False)
+    run(*smart, "--soloUMIdedup", "NoDedup", "Exact")
+    raw = root / "Solo.out/Gene/raw"
+    assert (raw / "barcodes.tsv").read_text().splitlines() == ["first", "second"]
+    for label, count in [("NoDedup", 8), ("Exact", 1)]:
+        assert (raw / f"umiDedup-{label}.mtx").read_text().splitlines()[2:] == [
+            "1 2 2", f"1 1 {count}", f"1 2 {count}"]
+    run(*args, "--soloUMIdedup", "Exact")
+    # Correcting or retaining UMIs must use the same input histogram.
+    run(*args, "--soloUMIdedup", "Exact", "1MM_All", "NoDedup")
+    assert (raw / "umiDedup-Exact.mtx").read_text().splitlines()[3:] == ["1 1 3", "1 3 2"]
+    assert (raw / "umiDedup-1MM_All.mtx").read_text().splitlines()[3:] == ["1 1 2", "1 3 2"]
+    assert (raw / "umiDedup-NoDedup.mtx").read_text().splitlines()[3:] == ["1 1 4", "1 3 2"]
+    run(*args, "--soloUMIdedup", "1MM_CR", "Exact", "--soloUMIfiltering", "MultiGeneUMI_CR", ok=False)
+    run(*args, "--soloUMIdedup", "Exact")
     # Barcode tags are read before filtering the tags to copy to output.
     def sam_row(i, bc):
         pos = 4000 if i == 8 else 1300

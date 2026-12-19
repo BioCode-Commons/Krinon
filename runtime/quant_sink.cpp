@@ -37,7 +37,7 @@ public:
     Status append(OutputBatch& batch, FragmentId id, ProjectedOutput& projected) override {
         if (counts_) counts_->add(projected.records);
         if (transcripts_) transcripts_->append(batch.transcript_data,projected.records,batch.worker);
-        if (solo_) solo_->add(batch.barcodes.reads.at(id.ordinal-batch.barcodes.first),projected,id.ordinal);
+        if (solo_) solo_->add(batch.barcodes,projected,{batch.file_group,id.ordinal});
         return sink_->append(batch,id,projected);
     }
     Status submit(OutputBatch&& batch) override {

@@ -11,6 +11,8 @@ namespace krinon::star2711b {
 
 enum class BarcodeMatch { Exact, Single, Multi, Pseudocount, PseudocountN };
 enum class UmiDedup { Exact, None, All, Directional, DirectionalTools, CellRanger };
+inline constexpr std::array dedupNames{"Exact","NoDedup","1MM_All","1MM_Directional",
+                                      "1MM_Directional_UMItools","1MM_CR"};
 enum class UmiFilter { None, MultiGene, MultiGeneAll, CellRanger };
 
 struct CellFilter {
@@ -29,6 +31,8 @@ inline constexpr std::array featureNames{"Gene","GeneFull","GeneFull_ExonOverInt
 
 struct SoloOptions {
     bool enabled = false;
+    bool smart=false;
+    std::vector<std::string> group_names;
     bool tag_only=false, corrected=false;
     bool junctions=false, velocity=false, gene_first=true;
     bool gene_tags=false, match_tag=false;
@@ -43,6 +47,7 @@ struct SoloOptions {
     bool needsSpans() const { return has(GeneFeature::Full) || has(GeneFeature::ExonFirst); }
     BarcodeMatch match=BarcodeMatch::Multi;
     UmiDedup dedup=UmiDedup::All;
+    std::vector<UmiDedup> dedup_modes;
     UmiFilter filtering=UmiFilter::None;
     CellFilter cells;
     std::array<std::string,4> names{"Solo.out/","features.tsv","barcodes.tsv","matrix.mtx"};

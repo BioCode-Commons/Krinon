@@ -24,8 +24,8 @@ public:
     Match extract(const BarcodeRead&);
     bool accept(std::uint64_t cell) const;
     std::uint64_t resolve(std::string_view cb,std::string_view quality) const;
-    bool known() const { return !list_.empty(); }
-    std::size_t size() const { return list_.size(); }
+    bool known() const { return opt_.smart || !list_.empty(); }
+    std::size_t size() const { return opt_.smart ? opt_.group_names.size() : list_.size(); }
     std::string label(std::uint64_t cell) const;
 private:
     Match match(std::string_view cb,std::string_view quality,bool final) const;

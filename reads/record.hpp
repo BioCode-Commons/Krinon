@@ -17,7 +17,11 @@ inline void convertQuality(std::string& quality,int shift) {
 // this layer preserve the original header unless the caller asks to trim it.
 inline void prepareRecord(ReadBatch& batch,RawFragment& fragment,std::string_view separators,
                           bool capture,bool barcodes,int quality_shift,const BarcodeInput& input) {
-    barcodes=barcodes || input.mate;
+    barcodes=barcodes || input.mate || input.smart;
+    if (input.smart) {
+        if (batch.barcodes.smart.empty()) batch.barcodes.first=fragment.id.ordinal;
+        batch.barcodes.smart.emplace_back().length=fragment.mates[1] ? 1 : 0;
+    }
     auto& name=fragment.mates[0]->header;
     if (!separators.empty()) {
         const auto cut=separators.size()==1 ? name.find(separators.front(),1) : name.find_first_of(separators,1);
@@ -42,6 +46,12 @@ inline void prepareRecord(ReadBatch& batch,RawFragment& fragment,std::string_vie
             // Barcode quality uses raw positions. RNA quality covers only mapped input.
             const auto clip=input.clipping ? input.clipping->mates[m].trim(raw.sequence) : ClipState{};
             const auto bases=raw.sequence.size()-clip.total_5p-clip.total_3p;
+            if (input.smart) {
+                auto& smart=batch.barcodes.smart.back();
+                smart.length+=bases;
+                smart.trim5[m]=clip.total_5p;
+                smart.trim3[m]=clip.total_3p;
+            }
             batch.barcodes.rna_bases+=bases;
             batch.barcodes.rna_q30+=fragment.format==FastxFormat::Fasta ? bases :
                 std::count_if(quality.begin()+clip.total_5p,quality.end()-clip.total_3p,

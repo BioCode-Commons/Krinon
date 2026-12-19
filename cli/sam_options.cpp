@@ -100,7 +100,7 @@ void finishSamOptions(SamAttributes& a,const OutputOptions& output,std::size_t f
         else if (s=="RG" && a.groups.empty()) throw std::invalid_argument("RG requires --outSAMattrRGline");
         else if (s=="CR" || s=="CY" || s=="UR" || s=="UY" || s=="CB" || s=="UB" ||
                  s=="GX" || s=="GN" || s=="sS" || s=="sQ" || s=="sM") {
-            if (!bam || !solo.enabled) throw std::invalid_argument("solo BAM output required for "+s);
+            if (!bam || !solo.enabled || solo.smart) throw std::invalid_argument("solo BAM output required for "+s);
             if (s=="UB" || (s=="CB" && !solo.tag_only)) {
                 if (solo.tag_only || !solo.gene_first || !output.bam_sorted)
                     throw std::invalid_argument("corrected CB/UB require quantification and sorted BAM");

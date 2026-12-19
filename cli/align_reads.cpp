@@ -318,6 +318,13 @@ int runAlignReads(int argc, char** argv) {
             if (index != groups.size()) throw std::invalid_argument("unequal mate file lists");
         }
         krinon::star2711b::finishSamOptions(attributes,output,groups.size(),quant.solo);
+        if (quant.solo.smart) {
+            auto& names=quant.solo.group_names;
+            names=attributes.group_ids;
+            if (names.empty()) throw std::invalid_argument("SmartSeq requires a manifest or read group IDs");
+            if (names.size()==1) names.resize(groups.size(),names.front());
+            if (names.size()!=groups.size()) throw std::invalid_argument("SmartSeq expects one ID per file group");
+        }
         const auto first = groups.front();
         groups.erase(groups.begin());
         std::string command;

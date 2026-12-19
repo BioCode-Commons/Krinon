@@ -61,14 +61,23 @@ void writeMatrix(const Path& dir,const SoloOptions& o,const Barcodes& cb,
             if (selected && !selected->keep[i]) continue;
             const auto& c=columns[i];
             const auto col=whitelist ? c.cell+1 : ++index;
-            for (auto x : c.entries) out << x.gene+1 << ' ' << col << ' ' << value(x) << '\n';
+            for (std::size_t j=0;j<c.entries.size();++j)
+                out << c.entries[j].gene+1 << ' ' << col << ' ' << value(c,j) << '\n';
         }
         out.close();
     };
     if constexpr (std::is_same_v<typename C::value_type,VelocityColumn>) {
         constexpr std::array names{"spliced.mtx","unspliced.mtx","ambiguous.mtx"};
-        for (unsigned k=0;k<3;++k) write(names[k],[k](const auto& x){return x.count[k];});
-    } else write(o.names[3],[](const auto& x){return x.count;});
+        for (unsigned k=0;k<3;++k) write(names[k],[k](const auto& c,auto j){return c.entries[j].count[k];});
+    } else if (o.dedup_modes.size()>1) {
+        for (unsigned k=0;k<(selected ? 1 : o.dedup_modes.size());++k) {
+            const auto label=dedupNames[static_cast<unsigned>(o.dedup_modes[k])];
+            const auto stride=o.dedup_modes.size()-1;
+            write(std::string("umiDedup-")+label+".mtx",[k,stride](const auto& c,auto j) {
+                return k ? c.other[j*stride+k-1] : c.entries[j].count;
+            });
+        }
+    } else write(o.names[3],[](const auto& c,auto j){return c.entries[j].count;});
 }
 
 std::uint64_t median(std::vector<std::uint64_t>& nums) {
@@ -96,11 +105,15 @@ void filtered(const Path& dir,std::string_view name,const SoloOptions& opt,const
         const auto& col=columns[i];
         if (kept) kept->push_back(col.cell);
         reads.push_back(col.reads);
-        detected.push_back(col.entries.size());
+        std::uint64_t positive=0;
+        for (const auto& x : col.entries) if (x.count) {
+            seen[x.gene]=true;
+            ++positive;
+        }
+        detected.push_back(positive);
         all_reads+=col.reads;
         all_umi+=col.total;
-        all_genes+=col.entries.size();
-        for (const auto& x : col.entries) seen[x.gene]=true;
+        all_genes+=positive;
     }
     const auto n=reads.size();
     out << "Estimated Number of Cells," << n
@@ -125,9 +138,10 @@ std::ofstream reportFeature(const Path& dir,std::string_view name,const SoloOpti
     auto out=openFile(dir/"Summary.csv");
     out << "Number of Reads," << run.reads
         << "\nReads With Valid Barcodes," << 1.0-double(invalid)/run.reads
-        << "\nSequencing Saturation," << 1.0-double(stats[Umis])/stats[Unique]
-        << "\nQ30 Bases in CB+UMI," << double(q.barcode_q30)/(run.reads*(opt.cb_len+opt.umi_len))
-        << "\nQ30 Bases in RNA read," << double(q.rna_q30)/q.rna_total
+        << "\nSequencing Saturation," << 1.0-double(stats[Umis])/stats[Unique];
+    if (!opt.smart)
+        out << "\nQ30 Bases in CB+UMI," << double(q.barcode_q30)/(run.reads*(opt.cb_len+opt.umi_len));
+    out << "\nQ30 Bases in RNA read," << double(q.rna_q30)/q.rna_total
         << "\nReads Mapped to Genome: Unique+Multiple," << double(run.mapped_unique+run.mapped_multiple)/run.reads
         << "\nReads Mapped to Genome: Unique," << double(run.mapped_unique)/run.reads
         << "\nReads Mapped to " << name << ": Unique+Multiple " << name << ",NoMulti"
@@ -151,7 +165,7 @@ void writeFeature(const Path& dir,std::string_view name,const SoloOptions& opt,c
         stats[Matched]+=col.reads;
         stats[Unique]+=col.reads;
         stats[Umis]+=col.total;
-        stats[Cells]+=(col.total>0);
+        stats[Cells]+=!col.entries.empty();
     }
     writeMatrix(dir/"raw",opt,cb,rows,columns);
     auto out=reportFeature(dir,name,opt,stats,bar,q,run);

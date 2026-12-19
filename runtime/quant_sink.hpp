@@ -21,7 +21,8 @@ inline void addBarcodeInputs(InputSpec& input, const SoloOptions& solo, const Re
         return;
     }
     input.barcode.clipping=reads.clipping;
-    if (input.alignment.enabled) return;
+    input.barcode.smart=solo.smart;
+    if (solo.smart || input.alignment.enabled) return;
     if (solo.barcode_mate) {
         input.barcode.mate=solo.barcode_mate;
         input.barcode.length=std::max(solo.cb_start+solo.cb_len,solo.umi_start+solo.umi_len)-1;

@@ -1,4 +1,5 @@
 #include "junctions.hpp"
+#include "smartseq.hpp"
 
 #include <charconv>
 
@@ -31,7 +32,7 @@ JunctionCounter::JunctionCounter(const ReferenceMetadata& ref) {
 }
 
 void JunctionCounter::add(const SoloOptions& opt,const Match& m,const BarcodeRead& read,
-                          std::span<const SamRecord> records,bool mapped,bool multi) {
+                          std::span<const SamRecord> records,bool mapped,bool multi,std::uint64_t position) {
     if (!mapped) { increment(stats[Unmapped]); return; }
     if (multi) {
         increment(stats[Ambiguous]);
@@ -46,7 +47,7 @@ void JunctionCounter::add(const SoloOptions& opt,const Match& m,const BarcodeRea
             switch (op.operation) {
             case 'N': {
                 if (op.length>UINT32_MAX) throw std::length_error("junction gap exceeds 32 bits");
-                Hit h{m.cell,chromosomes_.at(r.rname)+pos,std::uint32_t(op.length),m.umi};
+                Hit h{m.cell,chromosomes_.at(r.rname)+pos,opt.smart ? position : m.umi,std::uint32_t(op.length)};
                 if (m.status==Multiple) unresolved_.push({h,read,opt});
                 else {
                     h.cell|=m.status==Exact ? exact : requires_exact;
@@ -95,6 +96,17 @@ void JunctionCounter::prepare(std::span<const std::byte> table,const Barcodes& b
 void JunctionCounter::count(std::size_t partition,const Barcodes& barcodes,const SoloOptions& opt,
                             std::vector<Column>& columns) {
     auto hits=partitions_[partition].take();
+    if (opt.smart) {
+        std::vector<PositionHit> positions;
+        positions.reserve(hits.size());
+        for (const auto& h : hits) {
+            const auto id=row(h);
+            if (id!=UINT32_MAX) positions.push_back({h.umi,std::uint32_t(h.cell),id});
+        }
+        increment(stats[ExactMatch],positions.size());
+        countPositions(positions,opt,columns);
+        return;
+    }
     std::sort(hits.begin(),hits.end(),[](const Hit& a,const Hit& b) {
         return (a.cell&cell_mask)<(b.cell&cell_mask);
     });
@@ -111,7 +123,7 @@ void JunctionCounter::count(std::size_t partition,const Barcodes& barcodes,const
                 continue;
             }
             if (hit.cell&exact) increment(stats[ExactMatch]);
-            molecules.push_back({id,hit.umi,1});
+            molecules.push_back({id,std::uint32_t(hit.umi),1});
         } while (i<hits.size() && (hits[i].cell&cell_mask)==cell);
         if (!molecules.empty()) columns.push_back(countMolecules(cell,molecules,opt));
         // Without a whitelist every barcode observed before SJ filtering

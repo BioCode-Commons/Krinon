@@ -27,6 +27,7 @@ struct ReadOptions {
     std::shared_ptr<const ReadClipping> clipping;
 };
 struct BarcodeInput {
+    bool smart=false;
     unsigned mate=0; // 1-based embedded barcode, 0 for an external file
     std::size_t length=0;
     std::shared_ptr<const ReadClipping> clipping;

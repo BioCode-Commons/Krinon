@@ -22,7 +22,8 @@ void parseSoloOption(SoloOptions& o,std::string_view flag,int argc,char** argv,i
     if (flag=="--soloType") {
         const auto type=next();
         o.tag_only=type=="CB_samTagOut";
-        o.enabled=o.tag_only || type=="CB_UMI_Simple" || type=="Droplet";
+        o.smart=type=="SmartSeq";
+        o.enabled=o.tag_only || o.smart || type=="CB_UMI_Simple" || type=="Droplet";
         if (!o.enabled && type!="None") throw fail();
     } else if (flag=="--soloCBwhitelist") o.whitelist=next();
     else if (flag=="--soloCBstart") number(o.cb_start);
@@ -61,14 +62,16 @@ void parseSoloOption(SoloOptions& o,std::string_view flag,int argc,char** argv,i
         else if (m=="1MM_multi_Nbase_pseudocounts") o.match=BarcodeMatch::PseudocountN;
         else throw fail();
     } else if (flag=="--soloUMIdedup") {
-        const auto m=next();
-        if (m=="Exact") o.dedup=UmiDedup::Exact;
-        else if (m=="NoDedup") o.dedup=UmiDedup::None;
-        else if (m=="1MM_All") o.dedup=UmiDedup::All;
-        else if (m=="1MM_Directional") o.dedup=UmiDedup::Directional;
-        else if (m=="1MM_Directional_UMItools") o.dedup=UmiDedup::DirectionalTools;
-        else if (m=="1MM_CR") o.dedup=UmiDedup::CellRanger;
-        else throw fail();
+        o.dedup_modes.clear();
+        do {
+            const auto it=std::find(dedupNames.begin(),dedupNames.end(),next());
+            if (it==dedupNames.end()) throw fail();
+            const auto mode=static_cast<UmiDedup>(it-dedupNames.begin());
+            if (std::find(o.dedup_modes.begin(),o.dedup_modes.end(),mode)!=o.dedup_modes.end())
+                throw fail();
+            o.dedup_modes.push_back(mode);
+        } while (more());
+        o.dedup=o.dedup_modes.front();
     } else if (flag=="--soloUMIfiltering") {
         const auto m=next();
         if (m=="-") o.filtering=UmiFilter::None;
@@ -142,6 +145,14 @@ void prepareSolo(SoloOptions& o,std::vector<std::string>& files,bool alignment) 
         if (files.size()>2) throw std::invalid_argument("more than two RNA FASTQ files");
         return;
     }
+    if (o.smart) {
+        if (alignment || o.velocity || o.barcode_mate || files.size()>2)
+            throw std::invalid_argument("SmartSeq requires one or two RNA reads without barcode input or Velocyto");
+        const auto supported=[](auto d){return d==UmiDedup::Exact || d==UmiDedup::None;};
+        if (!supported(o.dedup) || !std::all_of(o.dedup_modes.begin(),o.dedup_modes.end(),supported))
+            throw std::invalid_argument("SmartSeq requires --soloUMIdedup Exact or NoDedup");
+        return;
+    }
     if (o.tag_only) {
         if (o.match!=BarcodeMatch::Exact && o.match!=BarcodeMatch::Single)
             throw std::invalid_argument("CB_samTagOut requires --soloCBmatchWLtype Exact or 1MM");
@@ -159,7 +170,7 @@ void prepareSolo(SoloOptions& o,std::vector<std::string>& files,bool alignment) 
         throw std::invalid_argument("provide a barcode FASTQ and --soloCBwhitelist FILE or None");
     if (!o.cb_start || !o.cb_len || o.cb_len>31 || !o.umi_start || !o.umi_len || o.umi_len>16)
         throw std::invalid_argument("invalid barcode or UMI position or length");
-    if (o.filtering==UmiFilter::CellRanger && o.dedup!=UmiDedup::CellRanger)
+    if (o.filtering==UmiFilter::CellRanger && (o.dedup!=UmiDedup::CellRanger || o.dedup_modes.size()>1))
         throw std::invalid_argument("MultiGeneUMI_CR requires --soloUMIdedup 1MM_CR");
     if (o.read_length==1) o.read_length=o.cb_len+o.umi_len;
     const auto end=std::max(std::uint64_t(o.cb_start)+o.cb_len,std::uint64_t(o.umi_start)+o.umi_len)-1;

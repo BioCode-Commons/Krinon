@@ -16,6 +16,7 @@ struct Column {
     std::uint64_t cell;
     std::uint64_t reads=0, total=0;
     std::vector<Entry> entries;
+    std::vector<std::uint32_t> other;
 };
 
 // The key concatenates gene ID and uncorrected UMI.

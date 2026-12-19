@@ -30,7 +30,7 @@ int pack(std::string_view bases,std::uint64_t& value) {
 
 Barcodes::Barcodes(const SoloOptions& opt) : opt_(opt),
     pseudo_(opt.match==BarcodeMatch::Pseudocount || opt.match==BarcodeMatch::PseudocountN) {
-    if (opt.whitelist=="None") return;
+    if (opt.smart || opt.whitelist=="None") return;
     std::ifstream in(opt.whitelist);
     if (!in) throw std::runtime_error("cannot open barcode whitelist "+opt.whitelist.string());
     std::string s;
@@ -50,6 +50,7 @@ Barcodes::Barcodes(const SoloOptions& opt) : opt_(opt),
 }
 
 std::string Barcodes::label(std::uint64_t cell) const {
+    if (opt_.smart) return opt_.group_names.at(cell);
     auto code=known() ? list_.at(cell) : cell;
     std::string label(opt_.cb_len,'A');
     for (auto i=opt_.cb_len;i--;) {
@@ -125,7 +126,7 @@ Match Barcodes::extract(const BarcodeRead& read) {
 }
 
 bool Barcodes::accept(std::uint64_t cell) const {
-    return !known() || counts_[cell]!=0;
+    return opt_.smart || !known() || counts_[cell]!=0;
 }
 
 std::uint64_t Barcodes::resolve(std::string_view cb,std::string_view quality) const {
