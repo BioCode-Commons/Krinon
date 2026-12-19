@@ -49,6 +49,17 @@ with tempfile.TemporaryDirectory() as tmp:
     two = align("b.", "--twopassMode", "Basic", "--twopass1readsN", 4,
                 "--sjdbOverhang", 99, "--sjdbInsertSave", "All")
     assert len(two) == 6
+    def replay(prefix, *extra):
+        return sorted(align(prefix, "--outSAMorder", "Paired", "--outFilterType", "BySJout", *extra))
+    assert replay("held.") == sorted(plain)
+    suppressed = replay("reject.", "--outSJfilterOverhangMin", -1, -1, -1, -1)
+    assert len(suppressed) == len(reads)
+    assert all("4000N" not in row for row in suppressed)
+    assert not (root / "reject.SJ.out.tab").read_bytes()
+    assert replay("annotated.", "--twopassMode", "Basic", "--twopass1readsN", 4,
+                  "--sjdbOverhang", 99) == sorted(two)
+    run(*args, "--outFilterType", "BySJout", ok=False)
+    run(*args, "--outSAMorder", "Paired", "--outFilterType", "BySJout", "--outSJtype", "None", ok=False)
     pass1 = root / "b._STARpass1"
     assert not list(pass1.glob("Aligned*"))
     assert (pass1 / "SJ.out.tab").read_text().split()[:7] == ["chr1","2001","6000","1","1","0","4"]

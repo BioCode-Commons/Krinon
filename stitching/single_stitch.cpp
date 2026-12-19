@@ -46,6 +46,7 @@ stitch_detail::Parameters parametersFor(const SingleStitchConfig& config,
                                          const ScoreConfig& score) {
     stitch_detail::Parameters result;
     const auto& common = config.common;
+    result.novel = common.novel.get();
     result.alignIntronMin = common.alignIntronMin;
     result.alignIntronMax = common.alignIntronMax;
     result.alignSJoverhangMin = common.alignSJoverhangMin;

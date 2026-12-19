@@ -49,6 +49,12 @@ Result<FragmentEffects> finalizeEffects(const PreparedSingleRead& read,
     const auto& mapping = read.mapping.view();
     auto junctions = collectJunctions(mapping, candidates, selection, decision, config.sj);
     if (const auto* failure = std::get_if<Failure>(&junctions)) return *failure;
+    if (std::get<FragmentJunctions>(junctions).defer) {
+        auto deferred=std::make_shared<std::array<RawMate,2>>();
+        (*deferred)[0]=read.original.mate;
+        return FragmentEffects{read.original.id,std::get<FragmentJunctions>(std::move(junctions)),
+            {},{},{},std::move(deferred)};
+    }
     auto output = projector.projectSingle(read, candidates, selection,
         decision, reference, config.sam, config.select, config.stitch, workspace);
     if (const auto* failure = std::get_if<Failure>(&output)) return *failure;

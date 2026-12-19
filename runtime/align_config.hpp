@@ -20,6 +20,9 @@ struct AlignConfig {
     SjOutputConfig sj=defaultStarSjOutputConfig();
     WindowConfig windows{50,16,0,0,9,4,50,10,10000,0,0};
 
+    void startJunctionFilter() {
+        if (sj.novel) stitch.common.novel=sj.novel=std::make_shared<NovelJunctions>();
+    }
     SingleStitchConfig single() const {
         return {stitch.common,stitch.force_end_extension[0],stitch.join_collinear_seeds};
     }

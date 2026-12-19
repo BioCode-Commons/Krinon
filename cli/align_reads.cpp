@@ -204,6 +204,10 @@ int runAlignReads(int argc, char** argv) {
         // Promote the highest-scoring hits before applying the output
         // limit. Keep all hits available to counting and transcript projection.
         if (attributes.max_hits!=UINT64_MAX) align.selection.outSAMmultNmax=UINT64_MAX;
+        if (align.sj.novel && (!align.sj.enabled || outSAMorder=="PairedKeepInputOrder"))
+            throw std::invalid_argument("BySJout requires --outSJtype Standard and --outSAMorder Paired");
+        if (align.sj.novel && profile)
+            throw std::invalid_argument("--profile-stages requires --outFilterType Normal");
         input.prepare(readFilesIn,attributes,junctions.two_pass);
         if (readFilesIn.empty()) throw std::invalid_argument("--readFilesIn is required");
         krinon::star2711b::prepareSolo(quant.solo,readFilesIn);

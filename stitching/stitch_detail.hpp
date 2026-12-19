@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../common/novel_junctions.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -61,10 +63,7 @@ struct Parameters {
     std::string outFilterIntronMotifs = "None", outFilterIntronStrands = "None";
     double outFilterMismatchNoverLmax = 0.3;
     int outFilterMultimapScoreRange = 1;
-    int outFilterBySJoutStage = 0;
-    uint* sjNovelStart = nullptr;
-    uint* sjNovelEnd = nullptr;
-    int sjNovelN = 0;
+    const NovelJunctions* novel = nullptr;
     int scoreGap = 0, scoreGapNoncan = 0, scoreGapGCAG = 0, scoreGapATAC = 0;
     int scoreDelOpen = 0, scoreDelBase = 0, scoreInsOpen = 0, scoreInsBase = 0;
     int scoreStitchSJshift = 0;

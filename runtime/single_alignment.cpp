@@ -53,6 +53,7 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
     try {
         auto options=request_options;
         if (options.junctions.two_pass) return runTwoPass(options, runSingleSam);
+        options.align.startJunctionFilter();
         const bool insert=options.junctions.insert();
         // The saved Krinon extension encodes the old ranks. Use the built-in
         // exact suffix search on updated ranks, retaining the other backends.
@@ -134,7 +135,7 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
         const SinglePipelineConfig pipeline_config{selection, filter, sj_config,
             sam, stitch_config, limits};
         const auto* reuse = std::getenv("KRINON_SE_MEMO");
-        const bool memoize = selection.outMultimapperOrder=="Old_2.4" && krinon && !profile && (!reuse || std::string_view(reuse) == "1");
+        const bool memoize = !sj_config.novel && selection.outMultimapperOrder=="Old_2.4" && krinon && !profile && (!reuse || std::string_view(reuse) == "1");
         const auto compose = memoize ? composeMemoizedFastqPipeline : composeSinglePipeline;
         if (memoize) std::fprintf(stderr, "KRINON_SE_MEMO enabled=1 payload_mib=2048\n");
         auto pipeline = checked(compose(reference,

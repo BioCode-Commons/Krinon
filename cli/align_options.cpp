@@ -38,7 +38,10 @@ bool parseAlignOption(AlignConfig& cfg,std::string_view flag,int argc,char** arg
             if (x<0) x=std::numeric_limits<std::int32_t>::max();
         }
     };
-    if (flag=="--outFilterType") choice({"Normal"});
+    if (flag=="--outFilterType") {
+        j.novel=choice({"Normal","BySJout"})=="BySJout" ? std::make_shared<NovelJunctions>() : nullptr;
+        s.novel=j.novel;
+    }
     else if (flag=="--seedSearchStartLmax") number(cfg.seeds.seedSearchStartLmax,true);
     else if (flag=="--seedSearchStartLmaxOverLread") number(cfg.seeds.seedSearchStartLmaxOverLread,true);
     else if (flag=="--seedSearchLmax") number(cfg.seeds.seedSearchLmax);

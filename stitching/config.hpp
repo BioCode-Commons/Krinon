@@ -1,5 +1,8 @@
 #pragma once
 
+#include "../common/novel_junctions.hpp"
+#include <memory>
+
 #include <array>
 #include <cstdint>
 #include <string>
@@ -21,6 +24,7 @@ struct StitchCommonConfig {
     std::string outFilterIntronMotifs, outFilterIntronStrands, outSAMstrandField;
     double outFilterMismatchNoverLmax;
     Score outFilterMultimapScoreRange; // Also used while retaining window candidates.
+    std::shared_ptr<NovelJunctions> novel;
 };
 struct SingleStitchConfig {
     StitchCommonConfig common;

@@ -167,12 +167,11 @@ void stitchWindowAligns(uint iA, uint nA, int Score, bool WAincl[], uint tR2, ui
             };
         };
 
-        if (P.outFilterBySJoutStage==2) {//junctions have to be present in the filtered set P.sjnovel
+        if (P.novel && P.novel->ready) {
             for (uint iex=0;iex<trA.nExons-1;iex++) {
                 if (trA.canonSJ[iex]>=0 && trA.sjAnnot[iex]==0) {
                     uint jS=trA.exons[iex][EX_G]+trA.exons[iex][EX_L];
-                    uint jE=trA.exons[iex+1][EX_G]-1;
-                    if ( binarySearch2(jS,jE,P.sjNovelStart,P.sjNovelEnd,P.sjNovelN) < 0 ) return;
+                    if (!P.novel->allows(jS,trA.exons[iex+1][EX_G])) return;
                 };
             };
         };

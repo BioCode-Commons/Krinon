@@ -1,5 +1,8 @@
 #pragma once
 
+#include "../common/novel_junctions.hpp"
+#include <memory>
+
 #include <array>
 #include <cstdint>
 #include <vector>
@@ -16,6 +19,7 @@ struct SjOutputConfig {
     std::array<std::int32_t, 4> outSJfilterDistToOtherSJmin;
     std::vector<std::int32_t> outSJfilterIntronMaxVsReadN;
     std::uint64_t limitOutSJoneRead, limitOutSJcollapsed;
+    std::shared_ptr<NovelJunctions> novel;
 };
 
 } // namespace krinon::star2711b

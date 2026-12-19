@@ -24,6 +24,7 @@ struct JunctionObservation {
 struct FragmentJunctions {
     FragmentId fragment;
     std::vector<JunctionObservation> ordered; // First-seen key order; max overhang on duplicates.
+    bool defer=false;
 };
 struct JunctionAggregate {
     JunctionKey key;

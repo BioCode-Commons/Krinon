@@ -46,8 +46,9 @@ Result<FragmentJunctions> collectJunctions(const MappingRead& read,
     const CandidateSet& candidates, const SelectionResult& selected,
     const FilterDecision& decision, const SjOutputConfig& config) {
     FragmentJunctions out{read.fragment, {}};
-    if (!config.enabled || decision.mapping == MappingClass::Unmapped ||
-        (config.unique_reads_only && selected.ordered.size() != 1))
+    const bool collect=config.novel && !config.novel->ready;
+    const bool omit=config.unique_reads_only && selected.ordered.size()!=1;
+    if (!config.enabled || decision.mapping==MappingClass::Unmapped || (omit && !collect))
         return out;
     std::map<Key, std::size_t> seen;
     for (const auto& chosen : selected.ordered) {
@@ -58,6 +59,11 @@ Result<FragmentJunctions> collectJunctions(const MappingRead& read,
         for (std::size_t i = 0; i < candidate.boundaries.size(); ++i) {
             const auto& boundary = candidate.boundaries[i];
             if (boundary.kind != BoundaryKind::Intron) continue;
+            if (collect && !boundary.annotation) {
+                out.defer=true;
+                if (omit) return out;
+            }
+            if (omit) continue;
             if (i+1 >= candidate.blocks.size())
                 return sjError(ErrorKind::Input, "SJ boundary lacks adjacent blocks",
                                read.fragment);
@@ -184,6 +190,12 @@ Result<FinalJunctions> finalizeJunctions(std::span<const WorkerJunctions> worker
               sj.key.gap <= std::uint32_t(
                   config.outSJfilterIntronMaxVsReadN[total-1])));
         if (enough) supported.push_back(sj);
+    }
+    // BySJout applies donor and acceptor spacing once, before replay.
+    // Counts and overhangs are evaluated again after the mapping changes.
+    if (config.novel && config.novel->ready) {
+        out.accepted=std::move(supported);
+        return out;
     }
     std::vector<bool> passed(supported.size(), false);
     for (std::size_t i = 0; i < supported.size(); ++i) {

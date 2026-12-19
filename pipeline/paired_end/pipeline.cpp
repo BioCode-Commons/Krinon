@@ -166,6 +166,12 @@ private:
         auto junctions = collectJunctions(mapping, candidates, selection,
                                            decision, config_.sj);
         if (const auto* failure = std::get_if<Failure>(&junctions)) return *failure;
+        if (std::get<FragmentJunctions>(junctions).defer) {
+            auto deferred=std::make_shared<std::array<RawMate,2>>();
+            *deferred=read.original.mates;
+            return FragmentEffects{read.original.id,std::get<FragmentJunctions>(std::move(junctions)),
+                {},{},{},std::move(deferred)};
+        }
         auto output = bundle_.sam->projectPair(read, candidates, selection,
             decision, reference_->view(), config_.sam, config_.select,
             config_.stitch, sam);

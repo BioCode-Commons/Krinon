@@ -200,6 +200,8 @@ bool checkBlocks(FinishedPath& result, const TransitionEngine& engine, unsigned 
         const auto& next = result.segments[i + 1];
         const auto& boundary = current.following;
         if (boundary.code < 0) continue;
+        if (!boundary.annotation && config.novel &&
+            !config.novel->allows(current.genome+current.length,next.genome)) return false;
         if (boundary.annotation == 1) {
             const bool check_left = i == 0 || result.segments[i - 1].following.code == -3 ||
                 (result.segments[i - 1].following.annotation == 0 && result.segments[i - 1].following.code >= 0);

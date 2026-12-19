@@ -35,6 +35,8 @@ auto runTwoPass(Options pass, Run run) -> decltype(run(pass)) {
     first.output = {};
     first.quant = {};
     first.align.sj.enabled = true;
+    first.align.sj.novel.reset();
+    first.align.stitch.common.novel.reset();
     first.attributes.fastx = false;
     first.output.sam = false;
     first.outSAMorder = "Paired";
