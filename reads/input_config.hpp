@@ -16,7 +16,12 @@ struct InputGroup {
     std::filesystem::path barcode;
 };
 struct ReadClipping;
+struct AlignmentInput {
+    bool enabled=false,paired=false,binary=false,capture_tags=false;
+    std::vector<std::string> sequence,quality;
+};
 struct ReadOptions {
+    AlignmentInput alignment;
     std::vector<std::string> command;
     int quality_shift=0;
     std::shared_ptr<const ReadClipping> clipping;
@@ -35,6 +40,7 @@ struct InputSpec {
     bool capture_originals=false;
     std::string separators; // Direct transport defaults to preserving the full header.
     BarcodeInput barcode;
+    AlignmentInput alignment;
 };
 
 } // namespace krinon::star2711b

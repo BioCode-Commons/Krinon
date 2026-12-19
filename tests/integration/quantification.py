@@ -51,6 +51,20 @@ with tempfile.TemporaryDirectory() as tmp:
     assert matrix("Gene/filtered") == ["1 1 1", "1 1 3"]
     assert matrix("GeneFull/raw") == ["1 3 2", "1 1 4", "1 3 2"]
     assert not (root / "Aligned.out.sam").exists()
+    # Barcode tags are read before filtering the tags to copy to output.
+    def sam_row(i, bc):
+        pos = 4000 if i == 8 else 1300
+        return (f"r{i}\t4\t*\t0\t0\t*\t*\t0\t0\t{genome[pos:pos+100]}\t{'I'*100}"
+                f"\tCR:Z:{bc[:4]}\tUR:Z:{bc[4:]}\tCY:Z:IIII\tUY:Z:HHHH\n")
+
+    (root / "input.sam").write_text("".join(sam_row(i, bc) for i, bc in enumerate(cb)))
+    sam_args = ["--readFilesIn", "input.sam", "--readFilesType", "SAM", "SE",
+                "--soloInputSAMattrBarcodeSeq", "CR", "UR", "--readFilesSAMattrKeep", "None",
+                *args[3:], "--soloUMIdedup", "Exact"]
+    run(*sam_args, "--soloInputSAMattrBarcodeQual", "CY", "UY")
+    assert matrix("Gene/raw") == ["1 3 2", "1 1 3", "1 3 2"]
+    run(*sam_args, "--soloInputSAMattrBarcodeQual", "CY", ok=False)
+    run(*sam_args, "--soloInputSAMattrBarcodeQual", "CY", "XX", ok=False)
     # A barcode in the same FASTQ is read in original coordinates even for
     # a clipped read. The clipped region must be excluded from RNA Q30.
     embedded = ["--readFilesIn", "combined.fq", *args[3:], "--soloBarcodeMate", 1]

@@ -1,6 +1,7 @@
 #include "raw.hpp"
 #include "record.hpp"
 #include "stream.hpp"
+#include "alignment_input.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -475,6 +476,7 @@ namespace {
 class FastqBackend final : public IReadSourceBackend {
 public:
     Result<std::unique_ptr<IReadSource>> open(const InputSpec& spec) const override {
+        if (spec.alignment.enabled) return openAlignmentInput(spec);
         if (requiresStream(spec)) return openStream(spec);
         return openIndexedFastqSource(spec, 1ULL << 20, UINT64_MAX);
     }

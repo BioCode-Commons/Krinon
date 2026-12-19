@@ -13,6 +13,8 @@ struct SamAttributes {
     std::uint32_t hi_start=1,unique_mapq=255,flag_and=65535,flag_or=0;
     std::uint64_t max_hits=UINT64_MAX;
     std::string separators="/";
+    std::vector<std::string> input_tags{"All"};
+    bool input_alignment=false;
     bool bam=false, number=false, strand=false, fastx=false, custom=false, manifest=false;
     std::vector<std::string> groups,group_ids,comments;
     std::string hd,pg;

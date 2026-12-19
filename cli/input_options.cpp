@@ -11,7 +11,16 @@ void InputOptions::parse(std::string_view flag,int argc,char** argv,int& i) {
     const auto more=[&]() { return i<argc && !std::string_view(argv[i]).starts_with("--"); };
     if (!more()) throw std::invalid_argument("missing value for "+std::string(flag));
     const std::string_view value=argv[i++];
-    if (flag=="--readFilesCommand") {
+    if (flag=="--readFilesType") {
+        if (value=="Fastx") return;
+        if ((value!="SAM" && value!="BAM") || !more())
+            throw std::invalid_argument("--readFilesType expects Fastx, SAM SE/PE or BAM SE/PE");
+        const std::string_view layout=argv[i++];
+        if (layout!="SE" && layout!="PE") throw std::invalid_argument("expected SE or PE");
+        reads.alignment.enabled=true;
+        reads.alignment.binary=value=="BAM";
+        reads.alignment.paired=layout=="PE";
+    } else if (flag=="--readFilesCommand") {
         reads.command.clear();
         if (value!="-") reads.command.emplace_back(value);
         while (more()) reads.command.emplace_back(argv[i++]);
@@ -22,7 +31,7 @@ void InputOptions::parse(std::string_view flag,int argc,char** argv,int& i) {
         auto [p,e]=std::from_chars(value.begin(),value.end(),shift);
         if (e!=std::errc{} || p!=value.end()) throw std::invalid_argument("invalid quality offset");
         reads.quality_shift=std::clamp(shift,-255,255);
-    } else if (flag!="--readFilesType" || value!="Fastx")
+    } else
         throw std::invalid_argument("unsupported "+std::string(flag));
 }
 

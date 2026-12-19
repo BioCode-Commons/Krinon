@@ -29,6 +29,7 @@ static int dispatch(int argc, char** argv) {
                      "Quantification: --quantMode GeneCounts TranscriptomeSAM, --soloType CB_UMI_Simple --soloCBwhitelist FILE [--soloFeatures Gene GeneFull].\n"
                      "Splice junctions: --twopassMode Basic [--twopass1readsN N], --sjdbFileChrStartEnd FILE..., --sjdbGTFfile GTF, --sjdbOverhang N.\n"
                      "Sort: --outBAMsortingThreadN N --outBAMsortingBinsN N --limitBAMsortRAM BYTES --outTmpDir DIR.\n"
+                     "For consecutive name-paired alignments use --readFilesType SAM PE or BAM PE, with SE for single reads.\n"
                      "Input: comma-separated FASTQ lists and --readMapNumber N (default -1, all fragments).\n"
                      "Krinon options: --io-backend pread (mmap|buffered are aliases), --profile-stages (single-end), --profile-runtime.\n"
                      "Mapping backends: --seed-backend star|krinon --window-backend star|krinon --stitch-backend star|krinon.\n"

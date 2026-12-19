@@ -14,8 +14,14 @@ std::unique_ptr<IOutputSink> attachQuantification(std::unique_ptr<IOutputSink>,
     const std::string& prefix, unsigned threads);
 
 inline void addBarcodeInputs(InputSpec& input, const SoloOptions& solo, const ReadOptions& reads) {
-    if (!solo.enabled) return;
+    input.alignment=reads.alignment;
+    if (!solo.enabled) {
+        input.alignment.sequence.clear();
+        input.alignment.quality.clear();
+        return;
+    }
     input.barcode.clipping=reads.clipping;
+    if (input.alignment.enabled) return;
     if (solo.barcode_mate) {
         input.barcode.mate=solo.barcode_mate;
         input.barcode.length=std::max(solo.cb_start+solo.cb_len,solo.umi_start+solo.umi_len)-1;

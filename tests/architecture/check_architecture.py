@@ -14,7 +14,7 @@ DEPENDENCIES = {
     "reference": {"common"},
     "annotation": {"common", "reference"},
     "index": {"common", "reference", "third_party"},
-    "reads": {"common"},
+    "reads": {"common", "bam"},
     "seed_search": {"common", "index", "reads", "reference"},
     "window": {"common", "reads", "reference", "seed_search"},
     "stitching": {"common", "reads", "reference", "window"},
@@ -57,6 +57,8 @@ def main() -> int:
                 continue
             targets.add(target)
             source_module, target_module = rel.parts[0], target.relative_to(project).parts[0]
+            if source_module=="reads" and target_module=="bam" and target.name!="reader.hpp":
+                errors.append(f"{rel}: only the independent BAM reader is available to read sources")
             if (source_module in DEPENDENCIES and target_module != source_module
                     and target_module not in DEPENDENCIES[source_module]):
                 errors.append(f"{rel}: forbidden dependency on {target.relative_to(project)}")

@@ -77,6 +77,19 @@ int runAlignReads(int argc, char** argv) {
                     readFilesIn.emplace_back(argv[i++]);
                 if (readFilesIn.empty() || readFilesIn.size() > 3)
                     throw std::invalid_argument("--readFilesIn requires one or two RNA FASTQ paths and an optional barcode FASTQ");
+            } else if (flag=="--readFilesSAMattrKeep" || flag=="--soloInputSAMattrBarcodeSeq" ||
+                       flag=="--soloInputSAMattrBarcodeQual") {
+                auto& tags=flag=="--readFilesSAMattrKeep" ? attributes.input_tags :
+                    flag=="--soloInputSAMattrBarcodeSeq" ? input.reads.alignment.sequence :
+                    input.reads.alignment.quality;
+                tags.clear();
+                do {
+                    auto tag=value();
+                    if (tag=="-" && flag!="--readFilesSAMattrKeep") break;
+                    if (tag.size()!=2 && !(flag=="--readFilesSAMattrKeep" && (tag=="All" || tag=="None")))
+                        throw std::invalid_argument("expected two-character SAM tags");
+                    tags.emplace_back(tag);
+                } while (i<argc && !std::string_view(argv[i]).starts_with("--"));
             } else if (flag.starts_with("--readFiles") || flag=="--outQSconversionAdd") {
                 input.parse(flag,argc,argv,i);
             } else if (flag.starts_with("--clip")) {
@@ -250,7 +263,18 @@ int runAlignReads(int argc, char** argv) {
             throw std::invalid_argument("--profile-stages requires --outFilterType Normal");
         input.prepare(readFilesIn,attributes,junctions.two_pass);
         if (readFilesIn.empty()) throw std::invalid_argument("--readFilesIn is required");
-        krinon::star2711b::prepareSolo(quant.solo,readFilesIn);
+        auto& source=input.reads.alignment;
+        if (source.enabled) {
+            if (readFilesIn.size()!=1) throw std::invalid_argument("provide a single SAM or BAM file list");
+            if (source.binary && !input.reads.command.empty())
+                throw std::invalid_argument("use SAM input for commands that convert BAM to SAM");
+            if (quant.solo.enabled && (source.sequence.empty() || quant.solo.barcode_mate))
+                throw std::invalid_argument("SAM barcodes require --soloInputSAMattrBarcodeSeq");
+            if (source.paired) readFilesIn.push_back(readFilesIn.front());
+            attributes.input_alignment=true;
+            source.capture_tags=output.enabled() || attributes.fastx || quant.transcripts.write();
+        }
+        krinon::star2711b::prepareSolo(quant.solo,readFilesIn,source.enabled);
         input.reads.clipping=clip.build(readFilesIn.size());
         if (quant.solo.enabled && quant.solo.barcode_mate) {
             const auto m=quant.solo.barcode_mate-1;

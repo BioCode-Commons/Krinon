@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <bit>
 #include <climits>
 #include <stdexcept>
 
@@ -58,6 +59,14 @@ void auxiliary(std::string& dst, const SamAuxField& field) {
                                 : (x <= 255 ? 'C' : x <= 65535 ? 'S' : 'I');
         dst += type;
         number(dst, x, type);
+        break;
+    }
+    case 'f': {
+        float value;
+        const auto [end,error]=std::from_chars(text.data(),text.data()+text.size(),value);
+        if (error!=std::errc{} || end!=text.end()) throw std::invalid_argument("invalid BAM float tag");
+        dst+='f';
+        word(dst,std::bit_cast<std::uint32_t>(value));
         break;
     }
     case 'A':

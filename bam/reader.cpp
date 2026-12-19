@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <charconv>
 #include <cstring>
 #include <deque>
 #include <fstream>
@@ -200,6 +201,62 @@ Record::Record(std::string_view raw) :bytes(raw) {
 std::uint32_t Record::cigar(unsigned i) const {
     if (i>=operations) invalid();
     return word(bytes.data()+37+name.size()+4*i);
+}
+
+std::string Record::samTags() const {
+    std::string result;
+    auto rest=auxiliary;
+    auto append=[&](auto value) {
+        char text[48];
+        auto [p,e]=std::to_chars(text,text+sizeof(text),value);
+        if (e!=std::errc{}) invalid();
+        result.append(text,p);
+    };
+    while (!rest.empty()) {
+        if (rest.size()<3) invalid();
+        if (!result.empty()) result+='\t';
+        result.append(rest.data(),2);
+        char type=rest[2];
+        result+=':';
+        result+=std::string_view("cCsSI").find(type)==std::string_view::npos ? type : 'i';
+        result+=':';
+        rest.remove_prefix(3);
+        if (type=='Z' || type=='H') {
+            const auto end=rest.find('\0');
+            if (end==rest.npos) invalid();
+            result+=rest.substr(0,end);
+            rest.remove_prefix(end+1);
+            continue;
+        }
+        const bool array=type=='B';
+        unsigned count=1;
+        if (array) {
+            if (rest.size()<5) invalid();
+            result+=type=rest.front();
+            count=word(rest.data()+1);
+            rest.remove_prefix(5);
+        }
+        const auto n=width(type);
+        if (count>rest.size()/n) invalid();
+        for (unsigned i=0;i<count;++i) {
+            if (array) result+=',';
+            const char* p=rest.data();
+            switch (type) {
+                case 'A': result+=*p; break;
+                case 'c': append(number<std::int8_t>(p)); break;
+                case 'C': append(number<std::uint8_t>(p)); break;
+                case 's': append(number<std::int16_t>(p)); break;
+                case 'S': append(number<std::uint16_t>(p)); break;
+                case 'i': append(number<std::int32_t>(p)); break;
+                case 'I': append(word(p)); break;
+                case 'f': append(number<float>(p)); break;
+                case 'd': append(number<double>(p)); break;
+                default: invalid();
+            }
+            rest.remove_prefix(n);
+        }
+    }
+    return result;
 }
 
 std::optional<std::int64_t> Record::integer(std::string_view tag) const {

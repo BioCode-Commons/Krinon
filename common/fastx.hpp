@@ -14,6 +14,7 @@ struct OriginalReads {
     std::uint64_t first=0;
     std::vector<std::array<Mate,2>> reads;
     std::array<std::string,2> output;
+    std::vector<std::array<std::string,2>> tags; // Original SAM attributes indexed by read and mate.
 };
 
 } // namespace krinon::star2711b

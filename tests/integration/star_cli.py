@@ -49,6 +49,27 @@ with tempfile.TemporaryDirectory(prefix="krinon-star-cli-") as temp:
                         "--genomeFastaFiles", str(fasta), "--genomeSAindexNbases", "3",
                         "--genomeChrBinNbits", "8", "--runThreadN", "2"],
                        cwd=root, check=True, capture_output=True, timeout=60)
+    # Recover original orientations and pair by flag even when the input
+    # is ordered mate 2, mate 1. Re-align the output BAM without samtools.
+    sam_input = root / "query.sam"
+    one = f"q\t77\t*\t0\t0\t*\t*\t0\t0\t{genome[100:200]}\t{'H'*100}\tXI:i:1\tRG:Z:keep\n"
+    two = f"q\t157\t*\t0\t0\t*\t*\t0\t0\t{genome[250:350]}\t{'I'*100}\tXI:i:2\tRG:Z:keep\n"
+    sam_input.write_text("@HD\tVN:1.6\n" + two + one)
+    args = ["--genomeDir", index, "--readFilesType", "SAM", "PE", "--readFilesIn", sam_input]
+    run(*args, "--outSAMtype", "BAM", "Unsorted", "--readFilesSAMattrKeep", "XI", cwd=root)
+    binary_input = root / "Aligned.out.bam"
+    text = run("--genomeDir", index, "--readFilesType", "BAM", "PE",
+               "--readFilesIn", binary_input, "--outStd", "SAM", cwd=root).stdout
+    lines = [x.split("\t") for x in text.splitlines() if not x.startswith("@")]
+    assert [x[3] for x in lines] == ["101", "251"], lines
+    assert all(f"XI:i:{i}" in x and "RG:Z:keep" not in x for i, x in enumerate(lines, 1))
+    sam_input.write_text(one + one)
+    run(*args, ok=False, cwd=root)
+    sam_input.write_text(one + two.replace("q\t", "other\t"))
+    run(*args, ok=False, cwd=root)
+    sam_input.write_text(one)
+    run(*args, ok=False, cwd=root)
+
     # The SAM sequence spans the raw read. Only the insert contributes to mapping.
     clipped = root / "clipped.fq"
     tso = "AAGCAGTGGTATCAACGCAGAGTACATGGG"
@@ -152,6 +173,27 @@ with tempfile.TemporaryDirectory(prefix="krinon-star-cli-") as temp:
         lanes[lane].write_text(
             f"@mapped/{lane+1} {lane+1}:Y:0:ABC\n{seq}\n+\n{'I'*100}\n"
             f"@unmapped/{lane+1} extra\n{'N'*100}\n+\n{'I'*100}\n")
+    # Recover original orientations and pair by flag even when the input
+    # is ordered mate 2, mate 1. Re-align the output BAM without samtools.
+    sam_input = root / "query.sam"
+    one = f"q\t77\t*\t0\t0\t*\t*\t0\t0\t{genome[100:200]}\t{'H'*100}\tXI:i:1\tRG:Z:keep\n"
+    two = f"q\t157\t*\t0\t0\t*\t*\t0\t0\t{genome[250:350]}\t{'I'*100}\tXI:i:2\tRG:Z:keep\n"
+    sam_input.write_text("@HD\tVN:1.6\n" + two + one)
+    args = ["--genomeDir", index, "--readFilesType", "SAM", "PE", "--readFilesIn", sam_input]
+    run(*args, "--outSAMtype", "BAM", "Unsorted", "--readFilesSAMattrKeep", "XI", cwd=root)
+    binary_input = root / "Aligned.out.bam"
+    text = run("--genomeDir", index, "--readFilesType", "BAM", "PE",
+               "--readFilesIn", binary_input, "--outStd", "SAM", cwd=root).stdout
+    lines = [x.split("\t") for x in text.splitlines() if not x.startswith("@")]
+    assert [x[3] for x in lines] == ["101", "251"], lines
+    assert all(f"XI:i:{i}" in x and "RG:Z:keep" not in x for i, x in enumerate(lines, 1))
+    sam_input.write_text(one + one)
+    run(*args, ok=False, cwd=root)
+    sam_input.write_text(one + two.replace("q\t", "other\t"))
+    run(*args, ok=False, cwd=root)
+    sam_input.write_text(one)
+    run(*args, ok=False, cwd=root)
+
     # The SAM sequence spans the raw read. Only the insert contributes to mapping.
     clipped = root / "clipped.fq"
     tso = "AAGCAGTGGTATCAACGCAGAGTACATGGG"
@@ -226,6 +268,27 @@ with tempfile.TemporaryDirectory(prefix="krinon-star-cli-") as temp:
                 seq=genome[offset:offset+100]
                 if mate_number: seq=revcomp(seq)
                 out.write(f"@r{i}/{mate_number+1}\n{seq}\n+\n{'I'*100}\n")
+    # Recover original orientations and pair by flag even when the input
+    # is ordered mate 2, mate 1. Re-align the output BAM without samtools.
+    sam_input = root / "query.sam"
+    one = f"q\t77\t*\t0\t0\t*\t*\t0\t0\t{genome[100:200]}\t{'H'*100}\tXI:i:1\tRG:Z:keep\n"
+    two = f"q\t157\t*\t0\t0\t*\t*\t0\t0\t{genome[250:350]}\t{'I'*100}\tXI:i:2\tRG:Z:keep\n"
+    sam_input.write_text("@HD\tVN:1.6\n" + two + one)
+    args = ["--genomeDir", index, "--readFilesType", "SAM", "PE", "--readFilesIn", sam_input]
+    run(*args, "--outSAMtype", "BAM", "Unsorted", "--readFilesSAMattrKeep", "XI", cwd=root)
+    binary_input = root / "Aligned.out.bam"
+    text = run("--genomeDir", index, "--readFilesType", "BAM", "PE",
+               "--readFilesIn", binary_input, "--outStd", "SAM", cwd=root).stdout
+    lines = [x.split("\t") for x in text.splitlines() if not x.startswith("@")]
+    assert [x[3] for x in lines] == ["101", "251"], lines
+    assert all(f"XI:i:{i}" in x and "RG:Z:keep" not in x for i, x in enumerate(lines, 1))
+    sam_input.write_text(one + one)
+    run(*args, ok=False, cwd=root)
+    sam_input.write_text(one + two.replace("q\t", "other\t"))
+    run(*args, ok=False, cwd=root)
+    sam_input.write_text(one)
+    run(*args, ok=False, cwd=root)
+
     # The SAM sequence spans the raw read. Only the insert contributes to mapping.
     clipped = root / "clipped.fq"
     tso = "AAGCAGTGGTATCAACGCAGAGTACATGGG"

@@ -40,6 +40,7 @@ void DeferredReads::save(const RawFragment& raw,const OutputBatch& batch) {
         write(f,batch.batch);
         write(f,!batch.barcodes.reads.empty());
         write(f,!batch.originals.reads.empty());
+        write(f,!batch.originals.tags.empty());
         write(f,raw.layout);
     }
     write(f,true);
@@ -50,6 +51,10 @@ void DeferredReads::save(const RawFragment& raw,const OutputBatch& batch) {
         put(f,m->header);
         put(f,m->sequence);
         put(f,m->quality.value());
+    }
+    if (!batch.originals.tags.empty()) {
+        const auto& tags=batch.originals.tags.at(raw.id.ordinal-batch.originals.first);
+        for (const auto& s : tags) put(f,s);
     }
     if (!batch.barcodes.reads.empty()) {
         const auto& tag=batch.barcodes.reads.at(raw.id.ordinal-batch.barcodes.first);
@@ -74,6 +79,7 @@ std::optional<ReadBatch> DeferredReads::next() {
     ReadBatch batch{};
     batch.id=read<BatchId>(f);
     const bool barcodes=read<bool>(f),originals=read<bool>(f);
+    const bool tags=read<bool>(f);
     const auto layout=read<Layout>(f);
     while (read<bool>(f)) {
         auto& raw=batch.fragments.emplace_back();
@@ -91,6 +97,10 @@ std::optional<ReadBatch> DeferredReads::next() {
             mate.sequence=get(f);
             mate.quality=get(f);
             if (originals) batch.originals.reads[offset][m]={mate.header,mate.sequence,*mate.quality};
+        }
+        if (tags) {
+            batch.originals.tags.resize(offset+1);
+            for (auto& tag : batch.originals.tags[offset]) tag=get(f);
         }
         // RNA quality totals were already included with the original batch.
         if (barcodes) {

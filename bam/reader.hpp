@@ -21,6 +21,7 @@ public:
     std::uint16_t flags, operations;
     std::uint32_t length;
     std::uint32_t cigar(unsigned index) const;
+    std::string samTags() const;
     std::optional<std::int64_t> integer(std::string_view tag) const;
 };
 
