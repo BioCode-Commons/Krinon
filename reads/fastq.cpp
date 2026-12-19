@@ -1,4 +1,6 @@
 #include "raw.hpp"
+#include "record.hpp"
+#include "stream.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -178,7 +180,7 @@ class ParallelFastqSource final : public IReadSource {
 public:
     ParallelFastqSource(const InputSpec& spec, std::uint64_t target, std::uint64_t limit)
         : layout_(spec.layout), barcode_(!spec.groups.empty() && !spec.groups[0].barcode.empty()),
-          capture_originals_(spec.capture_originals),separators_(spec.separators),
+          capture_originals_(spec.capture_originals),separators_(spec.separators),quality_shift_(spec.quality_shift),
           mates_((spec.layout == Layout::PE ? 2 : 1) + barcode_),
           blocks_per_file_(mates_ == 3 ? 2 * window_blocks / 3 : window_blocks),
           batch_records_(std::clamp<std::uint64_t>(target / (mates_ * 384), 1, 4096)),
@@ -267,28 +269,10 @@ public:
                         auto& a = fragment.mates[0].emplace();
                         readRecord(first, a);
                         if (second) readRecord(*second, fragment.mates[1].emplace());
-                        if (!separators_.empty()) {
-                            auto& name=fragment.mates[0]->header;
-                            const auto cut=separators_.size()==1 ? name.find(separators_.front(),1) :
-                                           name.find_first_of(separators_,1);
-                            if (cut!=std::string::npos) {
-                                const auto stop=name.find_first_of(" \t");
-                                if (cut<stop) name.erase(cut,stop-cut);
-                            }
-                        }
-                        if (capture_originals_) {
-                            for (unsigned m=0;m<(second ? 2u : 1u);++m) {
-                                const auto& raw=*fragment.mates[m];
-                                batch.originals.reads[i][m]={raw.header,raw.sequence,*raw.quality};
-                            }
-                        }
+                        prepareRecord(batch,fragment,separators_,capture_originals_,barcode_,quality_shift_);
                         if (barcode) {
-                            for (const auto& m : fragment.mates) if (m) {
-                                const auto& q=*m->quality;
-                                batch.barcodes.rna_bases+=q.size();
-                                batch.barcodes.rna_q30+=std::count_if(q.begin(),q.end(),[](unsigned char x){return x>=63;});
-                            }
                             readRecord(*barcode, tag);
+                            if (quality_shift_) convertQuality(*tag.quality,quality_shift_);
                             batch.barcodes.reads.push_back({std::move(tag.sequence), std::move(*tag.quality)});
                         }
                         batch.fragments.push_back(std::move(fragment));
@@ -460,6 +444,7 @@ private:
     Layout layout_;
     bool barcode_,capture_originals_;
     std::string separators_;
+    int quality_shift_;
     unsigned mates_, blocks_per_file_;
     std::uint64_t batch_records_, limit_;
     std::vector<std::unique_ptr<Group>> groups_;
@@ -488,8 +473,7 @@ namespace {
 class FastqBackend final : public IReadSourceBackend {
 public:
     Result<std::unique_ptr<IReadSource>> open(const InputSpec& spec) const override {
-        if (!spec.readFilesCommand.empty())
-            return inputFailure("readFilesCommand is not supported by this FASTQ backend");
+        if (requiresStream(spec)) return openStream(spec);
         return openIndexedFastqSource(spec, 1ULL << 20, UINT64_MAX);
     }
 };

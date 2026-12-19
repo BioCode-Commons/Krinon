@@ -17,7 +17,7 @@ namespace krinon::star2711b {
 enum class FastxFormat : std::uint8_t { Fasta, Fastq };
 struct RawMate {
     std::string header, sequence;
-    std::optional<std::string> quality; // Null for FASTA; original byte values for FASTQ.
+    std::optional<std::string> quality; // Output quality, "*" for FASTA.
     std::string header_extra;
 };
 struct RawFragment {

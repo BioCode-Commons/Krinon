@@ -157,6 +157,8 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
             if (options.io_backend != "pread" && options.io_backend != "mmap" && options.io_backend != "buffered")
                 throw std::runtime_error("unknown FASTQ IO backend");
             input_spec.separators=options.attributes.separators;
+            input_spec.readFilesCommand=options.reads.command;
+            input_spec.quality_shift=options.reads.quality_shift;
             input_spec.capture_originals=options.attributes.fastx;
             addBarcodeInputs(input_spec,options.quant.solo);
             auto source = checked(input_backend.open(input_spec));
@@ -195,6 +197,8 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
             throw std::runtime_error("unknown FASTQ IO backend");
         const auto& input_backend = fastqSourceBackend();
         input_spec.separators=options.attributes.separators;
+        input_spec.readFilesCommand=options.reads.command;
+        input_spec.quality_shift=options.reads.quality_shift;
         input_spec.capture_originals=options.attributes.fastx;
         addBarcodeInputs(input_spec,options.quant.solo);
         auto source = checked(input_backend.open(input_spec));

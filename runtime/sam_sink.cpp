@@ -28,7 +28,7 @@ public:
                 const auto& raw=orig[m];
                 const std::string_view header=orig[0].header;
                 const auto sep=header.find_first_of(" \t");
-                if (options_.number) out+="@"+std::to_string(id.ordinal+1);
+                if (options_.number) { out+=header.front(); out+=std::to_string(id.ordinal+1); }
                 else out+=header.substr(0,sep);
                 out+=' ';
                 out+=char('0'+m);
@@ -40,7 +40,8 @@ public:
                     for (bool mapped : projected.disposition.mate_mapped) out+=mapped ? '1' : '0';
                 }
                 out+='\n'; out+=raw.sequence;
-                out+="\n+\n"; out+=raw.quality; out+='\n';
+                out+='\n';
+                if (header.front()=='@') { out+="+\n"; out+=raw.quality; out+='\n'; }
             }
         }
         if (tags_) tags_->apply({batch.file_group,id.ordinal},projected.records);

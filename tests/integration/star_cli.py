@@ -1,5 +1,6 @@
 """Exercise STAR-style arguments through real index building and SE/PE mapping."""
 from pathlib import Path
+import gzip
 import random
 import subprocess
 import sys
@@ -153,6 +154,36 @@ with tempfile.TemporaryDirectory(prefix="krinon-star-cli-") as temp:
             fastq = Path(prefix+"Unmapped.out.mate"+str(m+1)).read_text().splitlines()
             assert fastq == [f"@unmapped {m}:N: " + (" 00" if paired else ""),
                              "N"*100, "+", "I"*100]*2
+    # Read the same input through each transport and verify the converted
+    # qualities as well as the per-file metadata of unmapped records.
+    compressed = root / "lane.gz"
+    compressed.write_bytes(gzip.compress(lanes[0].read_bytes()))
+    opts = ["--genomeDir", index, "--runThreadN", 4, "--outSAMunmapped", "Within",
+            "--outReadsUnmapped", "Fastx", "--outQSconversionAdd", "-50"]
+    run(*opts, "--readFilesIn", lanes[0], cwd=root)
+    expected = records(root / "Aligned.out.sam")
+    assert expected[0].split("\t")[10] == "!"*100
+    for args in ([compressed], [compressed, "--readFilesCommand", "zcat"],
+                 [lanes[0], "--readFilesCommand", "/bin/cat"]):
+        run(*opts, "--readFilesIn", *args, cwd=root)
+        assert records(root / "Aligned.out.sam") == expected
+    manifest = root / "manifest"
+    manifest.write_text("lane1.fq\t-\tfirst\nlane.gz\t-\tID:second\tSM:sample\n")
+    run(*opts, "--readFilesManifest", manifest, "--readFilesPrefix", str(root)+"/",
+        "--outSAMattributes", "RG", "--outSAMorder", "PairedKeepInputOrder", cwd=root)
+    assert [r.split("\t")[-1] for r in records(root / "Aligned.out.sam")] == [
+        "RG:Z:first", "RG:Z:first", "RG:Z:second", "RG:Z:second"]
+    fa = root / "reads.fa"
+    fa.write_text(">mapped\n"+genome[100:156]+"\n"+genome[156:200]+"\n>unmapped\n"+"N"*100)
+    run(*opts, "--readFilesIn", fa, cwd=root)
+    assert [r.split("\t")[10] for r in records(root / "Aligned.out.sam")] == ["*", "*"]
+    assert (root / "Unmapped.out.mate1").read_text().splitlines() == [">unmapped 0:N: ", "N"*100]
+    bad = root / "bad.gz"
+    bad.write_bytes(compressed.read_bytes()[:-5])
+    short = root / "short.fa"
+    short.write_text(">one\nAAAA\n")
+    for args in ([bad], [lanes[0], "--readFilesCommand", "/bin/false"], [short, fa]):
+        run(*opts, "--readFilesIn", *args, ok=False, cwd=root)
     # Exercise multiple batches, all IO aliases, normal/profile paths and PE.
     for mate_number, mate in enumerate(mates):
         with mate.open("w") as out:

@@ -106,7 +106,7 @@ void finishSamOptions(SamAttributes& a,bool bam,std::size_t files) {
     const auto include=[&](std::string name) {
         if (std::find(a.tags.begin(),a.tags.end(),name)==a.tags.end()) a.tags.push_back(name);
     };
-    if (!a.groups.empty()) include("RG");
+    if (!a.groups.empty() && !a.manifest) include("RG");
     if (a.strand) include("XS");
 }
 

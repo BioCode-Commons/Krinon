@@ -9,6 +9,7 @@
 #include "two_pass.hpp"
 #include "quant_config.hpp"
 #include "../sam/attributes.hpp"
+#include "../reads/input_config.hpp"
 #include "../output/options.hpp"
 #include "../pipeline/paired_end/overlap_config.hpp"
 
@@ -33,6 +34,7 @@ struct PairedSamOptions {
     JunctionOptions junctions{};
     QuantOptions quant{};
     SamAttributes attributes{};
+    ReadOptions reads{};
 };
 
 struct PairedSamReport {

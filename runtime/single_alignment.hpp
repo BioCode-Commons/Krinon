@@ -9,6 +9,7 @@
 #include "two_pass.hpp"
 #include "quant_config.hpp"
 #include "../sam/attributes.hpp"
+#include "../reads/input_config.hpp"
 #include "../output/options.hpp"
 
 namespace krinon::star2711b {
@@ -34,6 +35,7 @@ struct SingleSamOptions {
     JunctionOptions junctions{};
     QuantOptions quant{};
     SamAttributes attributes{};
+    ReadOptions reads{};
 };
 
 struct SingleSamReport {
