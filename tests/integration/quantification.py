@@ -241,6 +241,29 @@ with tempfile.TemporaryDirectory() as tmp:
     (root / "offline/matrix.mtx").write_text("1 2 2\n1 1 5\n")
     run("--runMode", "soloCellFiltering", "offline/", "bad/", ok=False)
 
+    # Ordered integer entries can span a buffer; mixed whitespace, real
+    # counts and unsorted rows must also preserve sparse column numbers.
+    raw = root / "offline"
+    cells = ["--runMode", "soloCellFiltering", "offline/", "out/", "--soloCellFilter", "TopCells", 3]
+    (raw / "barcodes.tsv").write_text("A\nB\nC\n")
+    (raw / "features.tsv").write_text("a\ta\nb\tb\n")
+    for data in ["1 1 3\n2 1 5\n2 3 6\n", "2 3 6\n1 1 3\n2 1 5\n",
+                 "1\t1 2.5\n2 1 4.9\n2 3 6e0", "2 1 5\n1 1 3\n2 3 6\n"]:
+        (raw / "matrix.mtx").write_text("2 3 3\n" + data)
+        run(*cells)
+        assert (root / "out/barcodes.tsv").read_text() == "A\nC\n"
+        assert (root / "out/matrix.mtx").read_text().splitlines()[2:] == [
+            "2 2 3", "1 1 3", "2 1 5", "2 2 6"]
+    lines = "".join(f"{i} 1 {i}\n" for i in range(1, 40001))
+    (raw / "features.tsv").write_text("g\tg\n" * 40000)
+    (raw / "matrix.mtx").write_text("40000 3 40000\n" + lines)
+    run(*cells)
+    assert (root / "out/matrix.mtx").read_text().split("\n", 3)[-1] == lines
+    for bad_row in ["0 1 1\n", "1 4 1\n", "3 1 1\n", "1 1 -1\n", "1 1 4294967296\n",
+                    "1 1 1\n2 1 2\n", "1 1 nan\n", "1 1 "]:
+        (raw / "matrix.mtx").write_text("2 3 1\n" + bad_row)
+        run(*cells, ok=False)
+
     # Rejoin two exons in transcript coordinates, including the reverse
     # complement on the opposite strand. The genomic CIGAR has a 7 kb gap.
     gtf = (root / "genes.gtf").read_text()

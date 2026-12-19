@@ -79,3 +79,9 @@ with tempfile.TemporaryDirectory() as tmp:
     expected = [f"new\tsrc\texon\t{x}\t{y}" + attrs for x, y in [(100, 118), (115, 119), (135, 154)]]
     assert (root / "GTFliftOver_1.gtf").read_text() == "".join(expected)
     assert (root / "GTFliftOver_1.gtf.unlifted").read_text() == rows[2]
+
+    # Flush long attributes without changing whitespace at the end of column 5.
+    tail = "\t.\t+\t.\t" + "a" * 4096 + "\n"
+    (root / "in.gtf").write_text(("\told  src exon 10 29" + tail) * 160)
+    run("--runMode", "liftOver", "--sjdbGTFfile", "in.gtf", "--genomeChainFiles", "test.chain")
+    assert (root / "GTFliftOver_1.gtf").read_text() == ("new\tsrc\texon\t100\t119" + tail) * 160

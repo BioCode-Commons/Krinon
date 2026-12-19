@@ -1,6 +1,7 @@
 #include "../common/directories.hpp"
 #include "matrix.hpp"
 #include "cells.hpp"
+#include "matrix_rows.hpp"
 #include "multimappers.hpp"
 #include "velocity.hpp"
 
@@ -58,14 +59,16 @@ void writeMatrix(const Path& dir,const SoloOptions& o,const Barcodes& cb,
         auto out=openFile(dir/filename);
         out << "%%MatrixMarket matrix coordinate integer general\n%\n"
             << rows.size() << ' ' << (whitelist ? cb.size() : n) << ' ' << entries << '\n';
+        MatrixRows rows_out(out);
         std::uint64_t index=0;
         for (std::size_t i=0;i<columns.size();++i) {
             if (selected && !selected->keep[i]) continue;
             const auto& c=columns[i];
             const auto col=whitelist ? c.cell+1 : ++index;
             for (std::size_t j=0;j<c.entries.size();++j)
-                out << c.entries[j].gene+1 << ' ' << col << ' ' << value(c,j) << '\n';
+                rows_out.add(c.entries[j].gene+1,col,value(c,j));
         }
+        rows_out.flush();
         out.close();
     };
     if constexpr (std::is_same_v<typename C::value_type,VelocityColumn>) {

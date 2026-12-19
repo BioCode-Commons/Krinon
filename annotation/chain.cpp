@@ -36,12 +36,12 @@ struct Chain {
 };
 
 std::string_view field(std::string_view& line) {
-    constexpr auto spaces=" \t\r";
-    const auto i=line.find_first_not_of(spaces);
-    if (i==line.npos) { line={}; return {}; }
-    line.remove_prefix(i);
-    const auto token=line.substr(0,line.find_first_of(spaces));
-    line.remove_prefix(token.size());
+    const auto space=[](char c) { return c==' ' || c=='\t' || c=='\r'; };
+    while (!line.empty() && space(line.front())) line.remove_prefix(1);
+    std::size_t length=0;
+    while (length<line.size() && !space(line[length])) ++length;
+    const auto token=line.substr(0,length);
+    line.remove_prefix(length);
     return token;
 }
 
@@ -106,7 +106,13 @@ auto chains(const std::filesystem::path& file) {
 void liftOverGtf(const std::filesystem::path& file,const std::filesystem::path& input,
                  const std::filesystem::path& output) {
     auto table=chains(file);
-    std::ifstream in(input);
+    // Stream the annotation in large blocks even when individual records
+    // are longer than the standard library's direct-write threshold.
+    constexpr std::size_t chunk=512*1024;
+    std::vector<char> buffer(chunk);
+    std::ifstream in;
+    in.rdbuf()->pubsetbuf(buffer.data(),buffer.size());
+    in.open(input);
     if (!in) throw std::runtime_error("cannot open GTF "+input.string());
     const auto rejected=output.string()+".unlifted";
     for (const auto& path : {output,std::filesystem::path(rejected)})
@@ -118,7 +124,13 @@ void liftOverGtf(const std::filesystem::path& file,const std::filesystem::path& 
     bad.exceptions(std::ios::badbit|std::ios::failbit);
     out.open(output);
     bad.open(rejected);
-    std::string line,last;
+    std::string line,last,rows;
+    rows.reserve(chunk+4096);
+    const auto number=[&](Position pos) {
+        char digits[20];
+        const auto end=std::to_chars(digits,digits+sizeof digits,pos).ptr;
+        rows.append(digits,end);
+    };
     const Chain* chain=nullptr;
     while (std::getline(in,line)) {
         std::string_view rest=line;
@@ -135,8 +147,21 @@ void liftOverGtf(const std::filesystem::path& file,const std::filesystem::path& 
         const auto left=chain->transfer(coordinate(field(rest)),true);
         const auto right=chain->transfer(coordinate(field(rest)),false);
         if (!left || !right || *right<*left) bad<<line<<'\n';
-        else out<<chain->target<<'\t'<<source<<'\t'<<kind<<'\t'<<*left<<'\t'<<*right<<rest<<'\n';
+        else {
+            rows.append(chain->target).push_back('\t');
+            rows.append(source).push_back('\t');
+            rows.append(kind).push_back('\t');
+            number(*left);
+            rows.push_back('\t');
+            number(*right);
+            rows.append(rest).push_back('\n');
+            if (rows.size()>=chunk) {
+                out.write(rows.data(),rows.size());
+                rows.clear();
+            }
+        }
     }
+    out.write(rows.data(),rows.size());
     if (in.bad()) throw std::runtime_error("cannot read GTF");
     out.close();
     bad.close();
