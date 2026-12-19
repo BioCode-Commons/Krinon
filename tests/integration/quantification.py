@@ -51,6 +51,25 @@ with tempfile.TemporaryDirectory() as tmp:
     assert matrix("Gene/filtered") == ["1 1 1", "1 1 3"]
     assert matrix("GeneFull/raw") == ["1 3 2", "1 1 4", "1 3 2"]
     assert not (root / "Aligned.out.sam").exists()
+    # Adapter-relative coordinates include both ends. The first whitelist
+    # varies fastest in the Cartesian product. Reject two erroneous parts.
+    (root / "part2").write_text("TGCT\nAGTC\n")
+    write("complex.fq", [left + "GGAATA" + right + umi for left, right, umi in [
+        ("ACGT","AGTC","AGTC"), ("TCAT","TGCT","GCTA"), ("TCAG","TGCT","GTAC"),
+        ("TCAT","TGCC","GCTC"), ("CTAA","AGTC","TAGC")]])
+    write("ccdna.fq", [genome[1300:1400]] * 5)
+    complex_args = ["--readFilesIn", "ccdna.fq", "complex.fq", "--soloType", "CB_UMI_Complex",
+                    "--soloCBwhitelist", "whitelist", "part2", "--soloCBposition", "0_0_2_-1", "3_1_3_4",
+                    "--soloUMIposition", "3_5_1_0", "--soloAdapterSequence", "GGAATA",
+                    "--soloUMIdedup", "Exact", "--outSAMtype", "None", "--soloCellFilter", "None",
+                    "--soloCBmatchWLtype"]
+    for mode, last in [("1MM", 2), ("Exact", 1), ("EditDist_2", 3)]:
+        run(*complex_args, mode)
+        assert matrix("Gene/raw") == ["1 6 3", "1 1 1", "1 2 1", f"1 6 {last}"]
+        assert (root / "Solo.out/Gene/raw/barcodes.tsv").read_text().splitlines() == [
+            left + "_" + right for right in ("AGTC", "TGCT") for left in ("ACGT", "CTAA", "TCAG")]
+    run(*complex_args, "1MM_multi", ok=False)
+    run(*complex_args, "1MM", "--soloUMIposition", "4_0_3_4", ok=False)
     # A fully intronic read counts in both priority modes. A read which
     # merely overlaps the beginning of the gene only counts in GeneFull.
     priority = ["GeneFull_Ex50pAS", "GeneFull_ExonOverIntron", "Gene", "GeneFull"]

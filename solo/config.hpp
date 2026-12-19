@@ -9,7 +9,7 @@
 
 namespace krinon::star2711b {
 
-enum class BarcodeMatch { Exact, Single, Multi, Pseudocount, PseudocountN };
+enum class BarcodeMatch { Exact, Single, Multi, Pseudocount, PseudocountN, EditTwo };
 enum class UmiDedup { Exact, None, All, Directional, DirectionalTools, CellRanger };
 inline constexpr std::array dedupNames{"Exact","NoDedup","1MM_All","1MM_Directional",
                                       "1MM_Directional_UMItools","1MM_CR"};
@@ -31,7 +31,11 @@ inline constexpr std::array featureNames{"Gene","GeneFull","GeneFull_ExonOverInt
 
 struct SoloOptions {
     bool enabled = false;
-    bool smart=false;
+    bool smart=false, complex=false;
+    std::vector<std::filesystem::path> whitelist_parts;
+    std::vector<std::string> cb_positions;
+    std::string umi_position,adapter;
+    unsigned adapter_mismatches=1;
     std::vector<std::string> group_names;
     bool tag_only=false, corrected=false;
     bool junctions=false, velocity=false, gene_first=true;

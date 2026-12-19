@@ -7,6 +7,10 @@ namespace {
 
 int statusCode(Match m) {
     switch (m.status) {
+    case NoAdapter: return -21;
+    case NoUmi: return -22;
+    case NoCb: return -11;
+    case TooManyMismatch: return -12;
     case Exact: return 0;
     case Single: return 1;
     case Multiple: return m.matches;
@@ -27,7 +31,7 @@ std::string slice(const std::string& s,unsigned begin,unsigned length,char fill)
 } // namespace
 
 void appendBarcodeTags(const SoloOptions& opt,const Barcodes& barcodes,const BarcodeRead& r,Match m,
-                       std::span<SamRecord> records) {
+                       std::span<SamRecord> records,const BarcodeParts* parts) {
     if (records.empty()) return;
     // Unmapped BAM records use this fixed order. Mapped records are
     // subsequently reordered by AttributeWriter along with the other tags.
@@ -37,11 +41,11 @@ void appendBarcodeTags(const SoloOptions& opt,const Barcodes& barcodes,const Bar
     const auto has=[&](std::string_view name) {
         return std::find(opt.raw_tags.begin(),opt.raw_tags.end(),name)!=opt.raw_tags.end();
     };
-    if (has("CR")) add("CR",slice(r.sequence,opt.cb_start,opt.cb_len,'N'));
-    if (has("CY")) add("CY",slice(r.quality,opt.cb_start,opt.cb_len,'H'));
+    if (has("CR")) add("CR",parts ? parts->cb : slice(r.sequence,opt.cb_start,opt.cb_len,'N'));
+    if (has("CY")) add("CY",parts ? parts->quality : slice(r.quality,opt.cb_start,opt.cb_len,'H'));
     if (has("CB")) add("CB",m.status==Exact || m.status==Single ? barcodes.label(m.cell) : "-");
-    if (has("UR")) add("UR",slice(r.sequence,opt.umi_start,opt.umi_len,'N'));
-    if (has("UY")) add("UY",slice(r.quality,opt.umi_start,opt.umi_len,'H'));
+    if (has("UR")) add("UR",parts ? parts->umi : slice(r.sequence,opt.umi_start,opt.umi_len,'N'));
+    if (has("UY")) add("UY",parts ? parts->umi_quality : slice(r.quality,opt.umi_start,opt.umi_len,'H'));
     if (has("sM")) add("sM",std::to_string(statusCode(m)),'i');
     if (has("sS")) add("sS",r.sequence);
     if (has("sQ")) add("sQ",r.quality);

@@ -23,9 +23,21 @@ void parseSoloOption(SoloOptions& o,std::string_view flag,int argc,char** argv,i
         const auto type=next();
         o.tag_only=type=="CB_samTagOut";
         o.smart=type=="SmartSeq";
-        o.enabled=o.tag_only || o.smart || type=="CB_UMI_Simple" || type=="Droplet";
+        o.complex=type=="CB_UMI_Complex";
+        o.enabled=o.tag_only || o.smart || o.complex || type=="CB_UMI_Simple" || type=="Droplet";
         if (!o.enabled && type!="None") throw fail();
-    } else if (flag=="--soloCBwhitelist") o.whitelist=next();
+    } else if (flag=="--soloCBwhitelist") {
+        o.whitelist_parts.clear();
+        do { o.whitelist_parts.emplace_back(next()); } while (more());
+        o.whitelist=o.whitelist_parts.front();
+    } else if (flag=="--soloCBposition") {
+        o.cb_positions.clear();
+        do { o.cb_positions.emplace_back(next()); } while (more());
+    } else if (flag=="--soloUMIposition") o.umi_position=next();
+    else if (flag=="--soloAdapterSequence") {
+        o.adapter=next();
+        if (o.adapter=="-") o.adapter.clear();
+    } else if (flag=="--soloAdapterMismatchesNmax") number(o.adapter_mismatches);
     else if (flag=="--soloCBstart") number(o.cb_start);
     else if (flag=="--soloCBlen") number(o.cb_len);
     else if (flag=="--soloUMIstart") number(o.umi_start);
@@ -55,7 +67,8 @@ void parseSoloOption(SoloOptions& o,std::string_view flag,int argc,char** argv,i
         } while (more());
     } else if (flag=="--soloCBmatchWLtype") {
         const auto m=next();
-        if (m=="Exact") o.match=BarcodeMatch::Exact;
+        if (m=="EditDist_2") o.match=BarcodeMatch::EditTwo;
+        else if (m=="Exact") o.match=BarcodeMatch::Exact;
         else if (m=="1MM") o.match=BarcodeMatch::Single;
         else if (m=="1MM_multi") o.match=BarcodeMatch::Multi;
         else if (m=="1MM_multi_pseudocounts") o.match=BarcodeMatch::Pseudocount;
@@ -152,6 +165,16 @@ void prepareSolo(SoloOptions& o,std::vector<std::string>& files,bool alignment) 
         if (!supported(o.dedup) || !std::all_of(o.dedup_modes.begin(),o.dedup_modes.end(),supported))
             throw std::invalid_argument("SmartSeq requires --soloUMIdedup Exact or NoDedup");
         return;
+    }
+    if (o.complex) {
+        if (o.barcode_mate || o.cb_positions.empty() || o.cb_positions.size()!=o.whitelist_parts.size() ||
+            o.umi_position.empty() || o.whitelist=="None")
+            throw std::invalid_argument("CB_UMI_Complex needs one whitelist per CB position and a UMI position");
+        if (o.match!=BarcodeMatch::Exact && o.match!=BarcodeMatch::Single && o.match!=BarcodeMatch::EditTwo)
+            throw std::invalid_argument("CB_UMI_Complex requires --soloCBmatchWLtype Exact, 1MM or EditDist_2");
+        o.read_length=0;
+    } else if (o.whitelist_parts.size()>1 || o.match==BarcodeMatch::EditTwo) {
+        throw std::invalid_argument("multiple whitelists and EditDist_2 require CB_UMI_Complex");
     }
     if (o.tag_only) {
         if (o.match!=BarcodeMatch::Exact && o.match!=BarcodeMatch::Single)

@@ -4,6 +4,7 @@
 #include "../common/barcode.hpp"
 
 #include <array>
+#include <memory>
 #include <span>
 #include <unordered_map>
 
@@ -18,18 +19,25 @@ struct Match {
     std::uint32_t q30=0,matches=0;
 };
 
+class ComplexBarcodes;
+struct BarcodeParts { std::string cb,quality,umi,umi_quality; };
+int packBarcode(std::string_view,std::uint64_t&);
+
 class Barcodes {
 public:
     explicit Barcodes(const SoloOptions&);
-    Match extract(const BarcodeRead&);
+    ~Barcodes();
+    Match extract(const BarcodeRead&,BarcodeParts* parts=nullptr);
+    unsigned umiLength() const;
     bool accept(std::uint64_t cell) const;
     std::uint64_t resolve(std::string_view cb,std::string_view quality) const;
-    bool known() const { return opt_.smart || !list_.empty(); }
-    std::size_t size() const { return opt_.smart ? opt_.group_names.size() : list_.size(); }
+    bool known() const { return complex_ || opt_.smart || !list_.empty(); }
+    std::size_t size() const;
     std::string label(std::uint64_t cell) const;
 private:
     Match match(std::string_view cb,std::string_view quality,bool final) const;
     const SoloOptions& opt_;
+    std::unique_ptr<ComplexBarcodes> complex_;
     std::vector<std::uint64_t> list_;
     std::unordered_map<std::uint64_t,std::uint32_t> lookup_;
     std::vector<std::uint64_t> counts_;

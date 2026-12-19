@@ -6,7 +6,7 @@
 namespace krinon::star2711b::solo {
 
 void appendBarcodeTags(const SoloOptions&,const Barcodes&,const BarcodeRead&,Match,
-                       std::span<SamRecord>);
+                       std::span<SamRecord>,const BarcodeParts* parts);
 
 // Allocate these columns only after mapping, when the read count is known.
 // A read keeps the same barcode and UMI for all mates and alignments.

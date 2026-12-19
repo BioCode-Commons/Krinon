@@ -19,7 +19,7 @@ struct FeatureRows {
 };
 
 struct QualityStats {
-    std::uint64_t barcode_q30=0, rna_q30=0, rna_total=0;
+    std::uint64_t barcode_q30=0, barcode_bases=0, rna_q30=0, rna_total=0;
 };
 
 void writeBarcodeStats(const std::filesystem::path&,const BarcodeStats&);

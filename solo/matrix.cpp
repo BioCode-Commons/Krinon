@@ -140,7 +140,8 @@ std::ofstream reportFeature(const Path& dir,std::string_view name,const SoloOpti
         << "\nReads With Valid Barcodes," << 1.0-double(invalid)/run.reads
         << "\nSequencing Saturation," << 1.0-double(stats[Umis])/stats[Unique];
     if (!opt.smart)
-        out << "\nQ30 Bases in CB+UMI," << double(q.barcode_q30)/(run.reads*(opt.cb_len+opt.umi_len));
+        out << "\nQ30 Bases in CB+UMI," << double(q.barcode_q30)/
+            (opt.complex ? q.barcode_bases : run.reads*(opt.cb_len+opt.umi_len));
     out << "\nQ30 Bases in RNA read," << double(q.rna_q30)/q.rna_total
         << "\nReads Mapped to Genome: Unique+Multiple," << double(run.mapped_unique+run.mapped_multiple)/run.reads
         << "\nReads Mapped to Genome: Unique," << double(run.mapped_unique)/run.reads

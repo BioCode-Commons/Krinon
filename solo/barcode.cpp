@@ -1,4 +1,4 @@
-#include "barcode.hpp"
+#include "complex.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -7,9 +7,8 @@
 #include <stdexcept>
 
 namespace krinon::star2711b::solo {
-namespace {
 // Return the unknown base's position, -1 for none, -2 for two or more.
-int pack(std::string_view bases,std::uint64_t& value) {
+int packBarcode(std::string_view bases,std::uint64_t& value) {
     int unknown=-1;
     value=0;
     for (unsigned i=0;i<bases.size();++i) {
@@ -26,17 +25,29 @@ int pack(std::string_view bases,std::uint64_t& value) {
     }
     return unknown;
 }
-} // namespace
+Barcodes::~Barcodes()=default;
+
+std::size_t Barcodes::size() const {
+    if (complex_) return complex_->size();
+    return opt_.smart ? opt_.group_names.size() : list_.size();
+}
+unsigned Barcodes::umiLength() const {
+    return complex_ ? complex_->umiLength() : opt_.umi_len;
+}
 
 Barcodes::Barcodes(const SoloOptions& opt) : opt_(opt),
     pseudo_(opt.match==BarcodeMatch::Pseudocount || opt.match==BarcodeMatch::PseudocountN) {
+    if (opt.complex) {
+        complex_=std::make_unique<ComplexBarcodes>(opt);
+        return;
+    }
     if (opt.smart || opt.whitelist=="None") return;
     std::ifstream in(opt.whitelist);
     if (!in) throw std::runtime_error("cannot open barcode whitelist "+opt.whitelist.string());
     std::string s;
     while (in>>s) {
         std::uint64_t value;
-        if (s.size()!=opt.cb_len || pack(s,value)!=-1)
+        if (s.size()!=opt.cb_len || packBarcode(s,value)!=-1)
             throw std::runtime_error("invalid barcode in whitelist: "+s);
         list_.push_back(value);
     }
@@ -50,6 +61,7 @@ Barcodes::Barcodes(const SoloOptions& opt) : opt_(opt),
 }
 
 std::string Barcodes::label(std::uint64_t cell) const {
+    if (complex_) return complex_->label(cell);
     if (opt_.smart) return opt_.group_names.at(cell);
     auto code=known() ? list_.at(cell) : cell;
     std::string label(opt_.cb_len,'A');
@@ -62,7 +74,7 @@ std::string Barcodes::label(std::uint64_t cell) const {
 
 Match Barcodes::match(std::string_view cb,std::string_view quality,bool final) const {
     std::uint64_t code;
-    const int unknown=pack(cb,code);
+    const int unknown=packBarcode(cb,code);
     if (unknown==-2 || (!known() && unknown>=0)) return {.status=Ncb};
     if (!known()) return {code,0,Exact};
     if (unknown==-1) {
@@ -96,7 +108,8 @@ Match Barcodes::match(std::string_view cb,std::string_view quality,bool final) c
     return {index,0,n>1 ? Multiple : Single,0,n};
 }
 
-Match Barcodes::extract(const BarcodeRead& read) {
+Match Barcodes::extract(const BarcodeRead& read,BarcodeParts* parts) {
+    if (complex_) return complex_->extract(read,parts);
     if (opt_.read_length && read.sequence.size()!=opt_.read_length)
         throw std::runtime_error("barcode FASTQ length differs from --soloBarcodeReadLength");
     const auto end=std::max(opt_.cb_start+opt_.cb_len,opt_.umi_start+opt_.umi_len)-1;
@@ -113,7 +126,7 @@ Match Barcodes::extract(const BarcodeRead& read) {
     Match m;
     std::uint64_t packed;
     if (opt_.tag_only) return match(cb,cq,false);
-    if (pack(umi,packed)!=-1) m.status=Numi;
+    if (packBarcode(umi,packed)!=-1) m.status=Numi;
     else if (((packed^(packed>>2)) & ((std::uint64_t{1}<<(2*(opt_.umi_len-1)))-1))==0) m.status=Homopolymer;
     else {
         m=match(cb,cq,false);
@@ -126,6 +139,7 @@ Match Barcodes::extract(const BarcodeRead& read) {
 }
 
 bool Barcodes::accept(std::uint64_t cell) const {
+    if (complex_) return complex_->accept(cell);
     return opt_.smart || !known() || counts_[cell]!=0;
 }
 

@@ -29,7 +29,7 @@ struct Hit : StoredHit<featureNames.size()> {
 } // namespace
 
 struct Processor::Impl {
-    const SoloOptions options;
+    SoloOptions options;
     Barcodes barcodes;
     ReadTags tags;
     const GeneIndex& genes;
@@ -126,10 +126,15 @@ struct Processor::Impl {
         }
     }
     void add(const BarcodeRead& read,std::span<SamRecord> records,std::uint64_t ordinal,bool projected_pair) {
-        auto m=barcodes.extract(read);
+        std::optional<BarcodeParts> parts;
+        if (options.complex) {
+            increment(quality.barcode_bases,read.quality.size());
+            if (!options.raw_tags.empty()) parts.emplace();
+        }
+        auto m=barcodes.extract(read,parts ? &*parts : nullptr);
         increment(quality.barcode_q30,m.q30);
         if (barcodes.known()) increment(stats[m.status]);
-        if (!options.raw_tags.empty()) appendBarcodeTags(options,barcodes,read,m,records);
+        if (!options.raw_tags.empty()) appendBarcodeTags(options,barcodes,read,m,records,parts ? &*parts : nullptr);
         if (options.tag_only || (m.status<Exact && !options.gene_tags)) return;
         if (options.corrected && ordinal>UINT32_MAX)
             throw std::length_error("corrected BAM tags support up to 2^32 fragments");
@@ -227,6 +232,7 @@ struct Processor::Impl {
         std::filesystem::create_directories(dir);
         writeBarcodeStats(dir/"Barcodes.stats",stats);
         if (options.tag_only) return;
+        options.umi_len=barcodes.umiLength();
         if (junctions) junctions->prepare(table,barcodes,options);
         if (options.corrected) tags.resize(totals.reads);
         unresolved.drain([&](auto& part) {
