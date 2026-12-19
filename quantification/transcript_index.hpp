@@ -17,6 +17,12 @@ struct TranscriptMatch {
     std::array<std::uint32_t,2> begin, end;
 };
 
+struct TranscriptEnds {
+    struct Hit { std::uint32_t transcript,distance; };
+    unsigned strand;
+    std::vector<Hit> hits;
+};
+
 struct VelocityMatch {
     enum : std::uint8_t { Exonic=1, Intronic=2, Mixed=4, Spanning=8 };
     std::uint32_t transcript;
@@ -31,7 +37,8 @@ public:
     void velocity(std::span<const SamRecord>,unsigned strand,bool projected_pair,std::vector<VelocityMatch>&) const;
     int exonPriority(std::span<const SamRecord>,unsigned strand,GeneCandidates* =nullptr,
                      unsigned* priority=nullptr) const;
-    GeneAssignment scan(std::span<const SamRecord>,std::vector<TranscriptMatch>* matches,GeneCandidates* =nullptr) const;
+    GeneAssignment scan(std::span<const SamRecord>,std::vector<TranscriptMatch>* matches,GeneCandidates* =nullptr,
+                        TranscriptEnds* ends=nullptr) const;
     const std::vector<TranscriptInfo>& entries() const { return transcripts_; }
 private:
     struct Exon { std::uint32_t start, end, offset; };

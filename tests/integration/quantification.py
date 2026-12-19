@@ -51,6 +51,17 @@ with tempfile.TemporaryDirectory() as tmp:
     assert matrix("Gene/filtered") == ["1 1 1", "1 1 3"]
     assert matrix("GeneFull/raw") == ["1 3 2", "1 1 4", "1 3 2"]
     assert not (root / "Aligned.out.sam").exists()
+    # Two barcode clusters and one duplicated UMI near the transcript end.
+    (root/"clusters").write_text("ACGT 2\nTCAG 5\n")
+    write("ends.fq",[genome[9450:9550]]*len(cb))
+    end_args=[("ends.fq" if x=="reads.fq" else "Transcript3p" if x=="GeneFull" else x) for x in args]
+    run(*end_args,"--soloClusterCBfile","clusters")
+    assert matrix("Transcript3p")==["1 5 2","1 2 4","1 5 2"]
+    td=root/"Solo.out/Transcript3p"
+    assert (td/"features.tsv").read_text()=="t\t2000\tg\n"
+    curve=list(map(float,(td/"transcriptEndDistanceDistribution.txt").read_text().splitlines()))
+    assert len(curve)==1000 and abs(sum(curve)-1)<1e-5 and curve[450]>0 and curve[399]==0
+    run(*end_args,"--soloClusterCBfile","unknown",ok=False)
     # Statistics include rejected barcodes and intronic reads. A corrected
     # barcode is counted after looking for exact matches in later batches.
     run(*args, "--soloUMIdedup", "Exact", "--soloCellReadStats", "Standard",

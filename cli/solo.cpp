@@ -56,14 +56,22 @@ void parseSoloOption(SoloOptions& o,std::string_view flag,int argc,char** argv,i
         else if (s=="Reverse") o.strand=2;
         else if (s=="Unstranded") o.strand=0;
         else throw fail();
+    } else if (flag=="--soloClusterCBfile") {
+        o.clusters=next();
+        if (o.clusters=="-") o.clusters.clear();
     } else if (flag=="--soloFeatures") {
         o.features.clear();
-        o.junctions=o.velocity=false;
+        o.junctions=o.velocity=o.transcript3p=false;
         if (!more()) throw fail();
         o.gene_first=std::string_view(argv[i])!="SJ" && std::string_view(argv[i])!="Velocyto";
         do {
             const auto name=next();
             if (name=="Velocyto") { o.velocity=true; continue; }
+            if (name=="Transcript3p") {
+                if (o.features.empty()) o.gene_first=false;
+                o.transcript3p=true;
+                continue;
+            }
             if (name=="SJ") { o.junctions=true; continue; }
             const auto it=std::find(featureNames.begin(),featureNames.end(),name);
             if (it==featureNames.end()) throw fail();
@@ -207,8 +215,10 @@ void prepareSolo(SoloOptions& o,std::vector<std::string>& files,bool alignment) 
         if (o.match!=BarcodeMatch::Exact && o.match!=BarcodeMatch::Single)
             throw std::invalid_argument("CB_samTagOut requires --soloCBmatchWLtype Exact or 1MM");
         o.features.clear();
-        o.junctions=o.velocity=false;
+        o.junctions=o.velocity=o.transcript3p=false;
     }
+    if (o.transcript3p && (!o.has(GeneFeature::Gene) || o.smart || o.complex || o.whitelist=="None"))
+        throw std::invalid_argument("Transcript3p requires Gene and a simple barcode whitelist");
     if (o.velocity && !o.has(GeneFeature::Gene))
         throw std::invalid_argument("--soloFeatures Velocyto requires Gene");
     if (o.barcode_mate) {

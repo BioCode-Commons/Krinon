@@ -115,7 +115,7 @@ target_link_libraries(krinon_quantification PUBLIC krinon_sam krinon_stats)
 add_library(krinon_parallel STATIC runtime/alignment_scheduler.cpp runtime/deferred_reads.cpp runtime/quant_sink.cpp
     runtime/transcript_writer.cpp runtime/sam_sink.cpp runtime/variant_mapping.cpp)
 add_library(krinon_solo STATIC solo/barcode.cpp solo/complex.cpp solo/umi.cpp solo/multimappers.cpp solo/cell_stats.cpp solo/matrix.cpp solo/processor.cpp
-    solo/cells.cpp solo/load_matrix.cpp solo/read_tags.cpp solo/junctions.cpp solo/velocity.cpp solo/smartseq.cpp)
+    solo/cells.cpp solo/load_matrix.cpp solo/read_tags.cpp solo/junctions.cpp solo/velocity.cpp solo/smartseq.cpp solo/transcript_3p.cpp)
 target_link_libraries(krinon_solo PUBLIC krinon_quantification Threads::Threads)
 target_link_libraries(krinon_parallel PUBLIC krinon_quantification krinon_solo)
 target_link_libraries(krinon_parallel PUBLIC krinon_input krinon_output

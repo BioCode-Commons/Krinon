@@ -4,6 +4,7 @@
 #include "partition.hpp"
 #include "read_tags.hpp"
 #include "velocity.hpp"
+#include "transcript_3p.hpp"
 #include "smartseq.hpp"
 #include "cell_stats.hpp"
 #include "multimappers.hpp"
@@ -46,6 +47,7 @@ struct Processor::Impl {
     std::array<Partition<Hit>,partitionCount> extended;
     bool small() const { return !velocity && options.features.size()<=2; }
     std::unique_ptr<Velocity> velocity;
+    std::unique_ptr<Transcript3p> end_counts;
     std::unique_ptr<SmartSeq> smart;
     std::unique_ptr<MultiGenes> multiple;
     struct UnresolvedHit : Pending<Hit> { ReadFlags flags; };
@@ -63,6 +65,8 @@ struct Processor::Impl {
         if (opt.read_stats && !opt.features.empty() && !opt.tag_only)
             cell_stats=std::make_unique<CellStats>(options);
         if (opt.smart) smart=std::make_unique<SmartSeq>();
+        if (opt.transcript3p && !opt.clusters.empty())
+            end_counts=std::make_unique<Transcript3p>(opt.clusters,barcodes);
         if (opt.velocity) velocity=std::make_unique<Velocity>();
         if (opt.junctions) junctions=std::make_unique<JunctionCounter>(ref);
         if (opt.has(GeneFeature::Gene) || opt.has(GeneFeature::ExonFirst) || opt.has(GeneFeature::Ex50pAS))
@@ -177,6 +181,8 @@ struct Processor::Impl {
         Hit h{{m.cell,m.umi,{},std::uint32_t(ordinal)}};
         h.gene.fill(GeneAssignment::missing);
         std::optional<int> exonic;
+        if (end_counts && mapped && m.status>=Exact)
+            exonic=end_counts->observe(*transcripts,m,ordinal,records,options.strand);
         ReadFlags flags{};
         if (cell_stats) flags=cell_stats->begin(records,mapped,multi,m.status);
         bool assigned=false;
@@ -284,6 +290,7 @@ struct Processor::Impl {
         writeBarcodeStats(dir/"Barcodes.stats",stats);
         if (options.tag_only) return;
         options.umi_len=barcodes.umiLength();
+        if (end_counts) end_counts->write(dir/"Transcript3p",options,*transcripts,genes);
         if (junctions) junctions->prepare(table,barcodes,options);
         if (options.corrected) tags.resize(totals.reads);
         if (cell_stats) delayed_stats.drain([&](const auto& part) {
