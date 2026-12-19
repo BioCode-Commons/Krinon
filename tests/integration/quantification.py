@@ -205,6 +205,20 @@ with tempfile.TemporaryDirectory() as tmp:
     gtf = (root / "genes.gtf").read_text()
     other = gtf.replace('\t+\t', '\t-\t').replace('"g"', '"g2"').replace('"t"', '"u"')
     (root / "both.gtf").write_text(gtf+other)
+    # With two overlapping genes and no unique evidence, each of the
+    # two distinct UMIs contributes 0.5 to each gene, even with NoDedup.
+    write("multi.fq", [genome[1300:1400]] * 3)
+    write("mcb.fq", ["ACGTAGTC", "ACGTAGTC", "ACGTGCTA"])
+    methods = ["Uniform", "Rescue", "PropUnique", "EM"]
+    multi = ["--readFilesIn", "multi.fq", "mcb.fq", *args[3:pos],
+             "--sjdbGTFfile", "both.gtf", "--sjdbOverhang", 99, "--soloStrand", "Unstranded",
+             "--outSAMtype", "None", "--soloCellFilter", "None", "--soloMultiMappers", *methods]
+    run(*multi, "--soloUMIdedup", "Exact", "NoDedup")
+    for method in methods:
+        for mode in ("Exact", "NoDedup"):
+            path = root / "Solo.out/Gene/raw" / f"UniqueAndMult-{method}_umiDedup-{mode}.mtx"
+            assert path.read_text().splitlines()[2:] == ["2 3 2", "1 1 1", "2 1 1"]
+    run(*multi, "--soloMultiMappers", "BadMode", ok=False)
     write("spliced.fq", [genome[1940:2000]+genome[9000:9040]])
     write("sjcb.fq", ["ACGTAGTC"])
     sjargs = ["--readFilesIn", "spliced.fq", "sjcb.fq", *args[3:args.index("--soloFeatures")],

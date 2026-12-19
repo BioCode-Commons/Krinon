@@ -64,8 +64,9 @@ GeneAssignment TranscriptIndex::assign(std::span<const SamRecord> records) const
 }
 
 GeneAssignment TranscriptIndex::scan(std::span<const SamRecord> records,
-                                     std::vector<TranscriptMatch>* matches) const {
+                                     std::vector<TranscriptMatch>* matches,GeneCandidates* list) const {
     GeneAssignment genes;
+    genes.candidates=list;
     while (!records.empty()) {
         const auto ordinal=records.front().alignment_ordinal;
         std::size_t n=0;
@@ -100,7 +101,8 @@ GeneAssignment TranscriptIndex::scan(std::span<const SamRecord> records,
 // STAR ranks complete, splice-compatible exon coverage above strict
 // majority coverage, then intronic overlap. At each level a sense hit wins
 // a tie. A better antisense hit suppresses weaker sense hits.
-int TranscriptIndex::exonPriority(std::span<const SamRecord> records,unsigned strand) const {
+int TranscriptIndex::exonPriority(std::span<const SamRecord> records,unsigned strand,
+                                  GeneCandidates* list) const {
     struct Block {
         std::uint64_t start,end;
         bool splice_before,splice_after;
@@ -176,9 +178,14 @@ int TranscriptIndex::exonPriority(std::span<const SamRecord> records,unsigned st
             if (rank<best) {
                 gene=sense ? int(tr.gene) : GeneAssignment::missing;
                 best=rank;
+                if (list) {
+                    list->ids.clear();
+                    if (sense) list->ids.push_back(tr.gene);
+                }
             } else if (rank==best && sense && gene!=int(tr.gene)) {
                 gene=GeneAssignment::ambiguous;
-                if (!best) return gene;
+                if (list) list->ids.push_back(tr.gene);
+                else if (!best) return gene;
             }
         }
     }

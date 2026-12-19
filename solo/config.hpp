@@ -13,6 +13,8 @@ enum class BarcodeMatch { Exact, Single, Multi, Pseudocount, PseudocountN, EditT
 enum class UmiDedup { Exact, None, All, Directional, DirectionalTools, CellRanger };
 inline constexpr std::array dedupNames{"Exact","NoDedup","1MM_All","1MM_Directional",
                                       "1MM_Directional_UMItools","1MM_CR"};
+enum class Distribution { Uniform, Rescue, PropUnique, EM };
+inline constexpr std::array distributionNames{"Uniform","Rescue","PropUnique","EM"};
 enum class UmiFilter { None, MultiGene, MultiGeneAll, CellRanger };
 
 struct CellFilter {
@@ -52,6 +54,7 @@ struct SoloOptions {
     BarcodeMatch match=BarcodeMatch::Multi;
     UmiDedup dedup=UmiDedup::All;
     std::vector<UmiDedup> dedup_modes;
+    std::vector<Distribution> distributions;
     UmiFilter filtering=UmiFilter::None;
     CellFilter cells;
     std::array<std::string,4> names{"Solo.out/","features.tsv","barcodes.tsv","matrix.mtx"};

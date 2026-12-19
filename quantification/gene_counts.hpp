@@ -16,9 +16,15 @@ struct GeneInfo {
     std::string id, name, type;
 };
 
+struct GeneCandidates {
+    unsigned strand;
+    std::vector<std::uint32_t> ids;
+};
+
 struct GeneAssignment {
     static constexpr int missing=-1, ambiguous=-2;
     std::array<int,3> gene{missing,missing,missing};
+    GeneCandidates* candidates=nullptr;
     void add(int id, unsigned strand, bool reverse);
 };
 
@@ -30,8 +36,8 @@ public:
     GeneIndex()=default;
     GeneIndex(const std::filesystem::path& directory, const ReferenceMetadata&, Mode mode=Mode::Exons);
     const std::vector<GeneInfo>& genes() const { return genes_; }
-    GeneAssignment assign(std::span<const SamRecord> records) const;
-    GeneAssignment containing(std::span<const SamRecord> records) const;
+    GeneAssignment assign(std::span<const SamRecord> records,GeneCandidates* =nullptr) const;
+    GeneAssignment containing(std::span<const SamRecord> records,GeneCandidates* =nullptr) const;
 private:
     struct Interval {
         std::uint64_t start, end, max_end;

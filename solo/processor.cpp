@@ -4,6 +4,7 @@
 #include "read_tags.hpp"
 #include "velocity.hpp"
 #include "smartseq.hpp"
+#include "multimappers.hpp"
 #include "../quantification/transcript_index.hpp"
 
 #include <algorithm>
@@ -44,6 +45,7 @@ struct Processor::Impl {
     bool small() const { return !velocity && options.features.size()<=2; }
     std::unique_ptr<Velocity> velocity;
     std::unique_ptr<SmartSeq> smart;
+    std::unique_ptr<MultiGenes> multiple;
     Partition<Pending<Hit>> unresolved;
     std::unique_ptr<JunctionCounter> junctions;
     using Result=std::array<std::vector<Column>,featureNames.size()>;
@@ -51,6 +53,7 @@ struct Processor::Impl {
     Impl(const SoloOptions& opt,const std::filesystem::path& dir,const ReferenceMetadata& ref,
          const GeneIndex& index,unsigned n) :
         options(opt),barcodes(options),genes(index),threads(std::clamp(n,1u,8u)) {
+        if (!opt.distributions.empty()) multiple=std::make_unique<MultiGenes>();
         if (opt.smart) smart=std::make_unique<SmartSeq>();
         if (opt.velocity) velocity=std::make_unique<Velocity>();
         if (opt.junctions) junctions=std::make_unique<JunctionCounter>(ref);
@@ -65,7 +68,7 @@ struct Processor::Impl {
     }
     void rejected(const auto& h,FeatureStatus status) {
         for (std::size_t i=0;i<options.features.size();++i)
-            if (h.gene[i]>=0) increment(feature[i][status]);
+            if (h.gene[i]>=0 || h.gene[i]<GeneAssignment::ambiguous) increment(feature[i][status]);
     }
     int assignment(GeneFeature mode,std::span<const SamRecord> records,std::optional<int>& exonic) const {
         if (mode==GeneFeature::Full) return genes.assign(records).gene[options.strand];
@@ -74,6 +77,16 @@ struct Processor::Impl {
         if (mode==GeneFeature::ExonFirst && *exonic==GeneAssignment::missing)
             return genes.containing(records).gene[options.strand];
         return *exonic;
+    }
+    // Keep the usual single-ID lookup allocation free. A second pass is
+    // needed only for an ambiguous feature when its weights were requested.
+    int candidates(GeneFeature mode,std::span<const SamRecord> records,int exonic) {
+        GeneCandidates list{options.strand};
+        if (mode==GeneFeature::Full) genes.assign(records,&list);
+        else if (mode==GeneFeature::Ex50pAS) transcripts->exonPriority(records,options.strand,&list);
+        else if (mode==GeneFeature::ExonFirst && exonic==GeneAssignment::missing) genes.containing(records,&list);
+        else transcripts->scan(records,nullptr,&list);
+        return multiple->intern(std::move(list.ids));
     }
     void geneTags(std::span<SamRecord> records,int gene,bool multi) const {
         for (std::size_t i=0,j=0;i<records.size();i=j) {
@@ -160,6 +173,11 @@ struct Processor::Impl {
             else if (g==GeneAssignment::ambiguous) {
                 increment(counts[Ambiguous]);
                 if (multi) increment(counts[AmbiguousMulti]);
+                if (multiple) {
+                    h.gene[i]=candidates(options.features[i],records,exonic.value_or(GeneAssignment::missing));
+                    assigned=true;
+                    if (m.status==Exact) increment(counts[ExactMatch]);
+                }
             } else if (m.status==Exact) increment(counts[ExactMatch]);
         }
         if (m.status<Exact) return;
@@ -184,6 +202,8 @@ struct Processor::Impl {
         });
         std::sort(hits.begin(),hits.end(),[](const auto& a,const auto& b){return a.cell<b.cell;});
         std::vector<Molecule> molecules;
+        std::vector<MultiRead> ambiguous;
+        std::vector<std::uint32_t> excluded;
         UmiCorrections changes;
         std::vector<VelocityRead> velocity_reads;
         for (std::size_t begin=0,end=0;begin<hits.size();begin=end) {
@@ -191,16 +211,22 @@ struct Processor::Impl {
             while (end<hits.size() && hits[end].cell==cell) ++end;
             for (std::size_t i=0;i<options.features.size();++i) {
                 molecules.clear();
+                ambiguous.clear();
+                excluded.clear();
                 for (auto j=begin;j<end;++j) {
                     const auto g=hits[j].gene[i];
                     if (g>=0) molecules.push_back({std::uint32_t(g),hits[j].umi,1});
+                    else if (g<GeneAssignment::ambiguous) ambiguous.push_back({hits[j].umi,g});
                 }
                 const bool correct_tags=options.corrected && i==0;
                 const bool classify=velocity && options.features[i]==GeneFeature::Gene;
                 const bool record=correct_tags || classify;
                 if (record) changes.clear();
-                if (!molecules.empty())
-                    columns[i].push_back(countMolecules(cell,molecules,options,record ? &changes : nullptr));
+                if (!molecules.empty() || !ambiguous.empty()) {
+                    auto& col=columns[i].emplace_back(countMolecules(cell,molecules,options,
+                        record ? &changes : nullptr,ambiguous.empty() ? nullptr : &excluded));
+                    if (!ambiguous.empty()) multiple->distribute(col,ambiguous,excluded,options);
+                }
                 if (!record) continue;
                 velocity_reads.clear();
                 for (auto j=begin;j<end;++j) {

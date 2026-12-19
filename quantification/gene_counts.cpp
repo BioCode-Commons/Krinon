@@ -82,6 +82,8 @@ void GeneAssignment::add(int id,unsigned strand,bool reverse) {
         if (target==missing) target=id;
         else if (target!=id) target=ambiguous;
     };
+    if (candidates && (!candidates->strand || !strand ||
+        (candidates->strand==1)==(strand==1u+reverse))) candidates->ids.push_back(id);
     merge(gene[0]);
     if (!strand || strand==1u+reverse) merge(gene[1]);
     if (!strand || strand!=1u+reverse) merge(gene[2]);
@@ -103,8 +105,9 @@ void GeneIndex::query(std::uint64_t start,std::uint64_t end,bool reverse,GeneAss
     }
 }
 
-GeneAssignment GeneIndex::assign(std::span<const SamRecord> records) const {
+GeneAssignment GeneIndex::assign(std::span<const SamRecord> records,GeneCandidates* list) const {
     GeneAssignment result;
+    result.candidates=list;
     for (const auto& r : records) {
         if (r.flag&4) continue;
         const bool reverse=bool(r.flag&16)!=(r.mate==MateId::Second);
@@ -124,8 +127,9 @@ GeneAssignment GeneIndex::assign(std::span<const SamRecord> records) const {
 // ExonOverIntron falls back to complete containment of each paired hit.
 // The outer boundaries follow the alignment block order, even for mates
 // that extend beyond one another.
-GeneAssignment GeneIndex::containing(std::span<const SamRecord> records) const {
+GeneAssignment GeneIndex::containing(std::span<const SamRecord> records,GeneCandidates* list) const {
     GeneAssignment result;
+    result.candidates=list;
     while (!records.empty()) {
         const auto ordinal=records.front().alignment_ordinal;
         const SamRecord *first=nullptr, *last=nullptr;

@@ -122,7 +122,18 @@ void parseSoloOption(SoloOptions& o,std::string_view flag,int argc,char** argv,i
             o.names[n++]=next();
         } while (more());
     } else if (flag=="--soloOutFormatFeaturesGeneField3") o.field3=next();
-    else if (flag=="--soloMultiMappers") { if (next()!="Unique") throw fail(); }
+    else if (flag=="--soloMultiMappers") {
+        o.distributions.clear();
+        do {
+            const auto name=next();
+            if (name=="Unique") continue;
+            auto it=std::find(distributionNames.begin(),distributionNames.end(),name);
+            if (it==distributionNames.end()) throw fail();
+            const auto mode=static_cast<Distribution>(it-distributionNames.begin());
+            if (std::find(o.distributions.begin(),o.distributions.end(),mode)!=o.distributions.end()) throw fail();
+            o.distributions.push_back(mode);
+        } while (more());
+    }
     else if (flag=="--soloCellReadStats") { if (next()!="None") throw fail(); }
     else throw fail();
 }
@@ -158,6 +169,8 @@ void prepareSolo(SoloOptions& o,std::vector<std::string>& files,bool alignment) 
         if (files.size()>2) throw std::invalid_argument("more than two RNA FASTQ files");
         return;
     }
+    if (!o.distributions.empty() && (o.smart || o.tag_only))
+        throw std::invalid_argument("SmartSeq and CB_samTagOut require --soloMultiMappers Unique");
     if (o.smart) {
         if (alignment || o.velocity || o.barcode_mate || files.size()>2)
             throw std::invalid_argument("SmartSeq requires one or two RNA reads without barcode input or Velocyto");

@@ -1,5 +1,6 @@
 #include "matrix.hpp"
 #include "cells.hpp"
+#include "multimappers.hpp"
 #include "velocity.hpp"
 
 #include <algorithm>
@@ -145,8 +146,10 @@ std::ofstream reportFeature(const Path& dir,std::string_view name,const SoloOpti
     out << "\nQ30 Bases in RNA read," << double(q.rna_q30)/q.rna_total
         << "\nReads Mapped to Genome: Unique+Multiple," << double(run.mapped_unique+run.mapped_multiple)/run.reads
         << "\nReads Mapped to Genome: Unique," << double(run.mapped_unique)/run.reads
-        << "\nReads Mapped to " << name << ": Unique+Multiple " << name << ",NoMulti"
-        << "\nReads Mapped to " << name << ": Unique " << name << ',' << double(stats[Unique])/run.reads << '\n';
+        << "\nReads Mapped to " << name << ": Unique+Multiple " << name << ',';
+    if (opt.distributions.empty()) out << "NoMulti";
+    else out << double(stats[Matched])/run.reads;
+    out << "\nReads Mapped to " << name << ": Unique " << name << ',' << double(stats[Unique])/run.reads << '\n';
     return out;
 }
 } // namespace
@@ -163,12 +166,14 @@ void writeFeature(const Path& dir,std::string_view name,const SoloOptions& opt,c
                   std::vector<std::uint64_t>* kept) {
     std::sort(columns.begin(),columns.end(),[](const auto& a,const auto& b){return a.cell<b.cell;});
     for (const auto& col : columns) {
-        stats[Matched]+=col.reads;
+        stats[Matched]+=col.reads+(col.weighted ? col.weighted->reads : 0);
         stats[Unique]+=col.reads;
         stats[Umis]+=col.total;
         stats[Cells]+=!col.entries.empty();
     }
     writeMatrix(dir/"raw",opt,cb,rows,columns);
+    if (name!="SJ" && !opt.distributions.empty())
+        writeDistributions(dir/"raw",opt,columns,rows.size(),cb.size(),cb.known());
     auto out=reportFeature(dir,name,opt,stats,bar,q,run);
     if (name!="SJ" && opt.cells.mode!=CellFilter::None)
         filtered(dir,name,opt,cb,rows,columns,stats[Unique],out,kept);

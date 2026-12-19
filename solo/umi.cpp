@@ -162,11 +162,14 @@ void countModes(std::span<Molecule> a,const SoloOptions& opt,UmiCorrections* cha
 }
 } // namespace
 
-Column countMolecules(std::uint64_t cell,std::vector<Molecule>& a,const SoloOptions& opt,UmiCorrections* changes) {
+Column countMolecules(std::uint64_t cell,std::vector<Molecule>& a,const SoloOptions& opt,
+                      UmiCorrections* changes,std::vector<std::uint32_t>* excluded) {
     Column result{cell};
     for (auto m : a) result.reads+=m.reads;
     compact(a);
     if (opt.filtering!=UmiFilter::CellRanger) {
+        if (excluded && opt.filtering!=UmiFilter::None)
+            for (auto m : a) excluded->push_back(m.umi);
         countModes(a,opt,changes,result);
         return result;
     }
@@ -186,7 +189,10 @@ Column countMolecules(std::uint64_t cell,std::vector<Molecule>& a,const SoloOpti
         },changes,true);
     }
     compact(a);
-    for (auto m : a) corrected[m.umi].add(m);
+    for (auto m : a) {
+        corrected[m.umi].add(m);
+        if (excluded) excluded->push_back(m.umi);
+    }
     std::erase_if(a,[&](auto m) {
         const auto& e=corrected.at(m.umi);
         const auto& before=raw.at(m.umi);
