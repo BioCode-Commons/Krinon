@@ -246,6 +246,11 @@ int main() {
             if (completed && (direct.results.size() != 1 || direct.results[0].score != 120))
                 throw std::runtime_error("recycling a history node changed a retained candidate");
             if (!completed) {
+                // The final-selection walk keeps a single history node even
+                // past the old attempt limit. Full enumeration still restarts.
+                if (!direct.solveDirect<true, true>(engine, &successors, nullptr, Score{0}) ||
+                    direct.results.size() != 1 || direct.results[0].score != 120)
+                    throw std::runtime_error("long final-selection walk lost the best pair");
                 GraphWorkspace fallback("test", paired_settings, "paired-test");
                 TransitionEngine retry(*reference, pair.mapping.view(), window, paired_settings,
                     fallback.histories, fallback.extensions, fallback.transitions);

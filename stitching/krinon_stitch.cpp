@@ -600,8 +600,12 @@ public:
                 if constexpr (shared)
                     if (!splices.admits(cursor, path, seeds[j], relation, settings.common.alignIntronMin)) return true;
 #endif
+                // With history recycling the walk owns at most one chain,
+                // regardless of the number of rejected or completed joins.
+                // Restarting on the full graph at a fixed attempt count can
+                // materialize millions of labels in each worker.
                 if constexpr (bounded)
-                    if (++attempts > paired_join_limit) return false;
+                    if ((!reuse_history || !selected_only) && ++attempts > paired_join_limit) return false;
                 PathState joined;
                 TailDomain domain;
                 if (!engine.join(path, j, relation, joined, bounded || merged_read ? nullptr : &domain)) return true;
@@ -656,8 +660,7 @@ public:
                 finished.witness = order++;
                 results.retain(std::move(finished), settings.common.outFilterMultimapScoreRange, mate_scores);
                 best = std::max(best, results.bestScore());
-                // More attempts must not grow the candidate pool beyond
-                // the previous walk's budget. Restart the exact graph instead.
+                // Keep the independent limit on live result storage.
                 if constexpr (bounded && reuse_history)
                     if (results.size() >= paired_result_limit) return false;
             }
@@ -728,9 +731,9 @@ public:
         if (direct_paired && !sparse_single && !diagnostics && engine.window.seeds.size() <= 64) {
             Successors successors;
             successors.buildPaired(engine.window, settings.join_collinear_seeds);
-            // Most geometrically possible chains fail join(). Bound actual
-            // attempts (each adds at most one history node), then restart the
-            // exact graph search if needed. Only mate scores span windows.
+            // For final selection we can recycle path history and prune
+            // against the score bound. Keep the graph restart for full
+            // enumeration and for oversized result sets.
             const auto saved = mate_scores;
             const PairedPathBounds* bounds = nullptr;
 #ifndef KRINON_KEEP_ALL_PAIRED_PATHS
