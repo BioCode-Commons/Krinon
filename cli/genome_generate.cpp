@@ -40,6 +40,8 @@ int runGenomeGenerate(int argc, char** argv, int first_option) {
         ReferenceBuildRequest build;
         build.output_directory = "./GenomeDir/";
         AnnotationConfig annotation{};
+        ReferenceTransform transform;
+        bool explicit_bins=false;
         annotation.sjdbGTFfeatureExon = "exon";
         annotation.sjdbGTFtagExonParentTranscript = "transcript_id";
         annotation.sjdbGTFtagExonParentGene = "gene_id";
@@ -91,14 +93,26 @@ int runGenomeGenerate(int argc, char** argv, int first_option) {
             }
             else if (option == "--sjdbOverhang") {
                 annotation.sjdbOverhang = unsignedOption(value(), option, 1, 100000);
-            } else if (option == "--genomeChrBinNbits")
-                chromosome_bits = unsignedOption(value(), option, 8, 30);
+            } else if (option=="--genomeType") {
+                const auto type=value();
+                if (type!="Full" && type!="Transcriptome")
+                    throw std::invalid_argument("unsupported --genomeType");
+                transform.transcriptome=type=="Transcriptome";
+            } else if (option=="--genomeTransformType") {
+                const auto type=value();
+                if (type=="None") transform.copies=0;
+                else if (type=="Haploid") transform.copies=1;
+                else if (type=="Diploid") transform.copies=2;
+                else throw std::invalid_argument("invalid --genomeTransformType");
+            } else if (option=="--genomeTransformVCF") transform.vcf=value();
+            else if (option=="--genomeChrBinNbits") {
+                explicit_bins=true;
+                chromosome_bits=unsignedOption(value(),option,8,30);
+            }
             else if (option == "--runThreadN" || option == "--threads")
                 runThreadN = unsignedOption(value(), "--runThreadN", 1, 256);
             else if (option == "--genomeSAindexNbases")
                 prefix_bases = unsignedOption(value(), option, 1, 15);
-            else if (option == "--limitSjdbInsertNsj")
-                annotation.limitSjdbInsertNsj = unsignedOption(value(), option, 1, UINT64_MAX);
             else if (option == "--sjdbGTFchrPrefix") {
                 const auto prefix = value();
                 annotation.sjdbGTFchrPrefix = prefix == "-" ? "" : prefix;
@@ -122,15 +136,24 @@ int runGenomeGenerate(int argc, char** argv, int first_option) {
         if (build.fasta_files.empty() || build.output_directory.empty())
             throw std::invalid_argument("--genomeFastaFiles and --genomeDir are required");
 
+        if (transform.transcriptome) {
+            if (!annotation.sjdbGTFfile || transform.copies || !annotation.sjdbFileChrStartEnd.empty())
+                throw std::invalid_argument("Transcriptome requires GTF without genome transformation or separate junctions");
+            if (!explicit_bins) chromosome_bits=10;
+        }
+        if (transform.copies && (transform.vcf.empty() || transform.vcf=="-"))
+            throw std::invalid_argument("--genomeTransformType requires --genomeTransformVCF");
         build.storage_options = BackendOptions{"krinon-reference-v1", 1,
             {OptionProvenance{"genomeChrBinNbits", {}, {std::to_string(chromosome_bits)}, "CLI"}}};
         GenomeReferenceService references;
-        auto ready = take(references.buildBase(build));
+        auto base=build;
+        if (transform.enabled()) base.output_directory/=transform.transcriptome ? "fullGenome" : "OriginalGenome";
+        auto ready = take(references.buildBase(base));
         mark("FASTA/reference");
         const bool annotated=annotation.sjdbGTFfile || !annotation.sjdbFileChrStartEnd.empty();
-        if (annotated)
+        if (annotated || transform.enabled())
             ready = take(references.applyAnnotations(ready.lease,
-                ReferenceAnnotationRequest{annotation, build.output_directory}));
+                ReferenceAnnotationRequest{annotation, build.output_directory, transform}));
         mark("GTF/SJDB");
 
         SearchIndexRequest search{"krinon-sa", build.output_directory / "index.sa",
@@ -165,10 +188,14 @@ int runGenomeGenerate(int argc, char** argv, int first_option) {
                  << suffix_index->suffixArray().packedBytes().size() << '\n'
                  << "genomeChrBinNbits\t" << chromosome_bits << '\n'
                  << "genomeSAindexNbases\t" << prefix_bases << '\n'
-                 << "sjdbOverhang\t" << (annotated ? annotation.sjdbOverhang : 0) << '\n'
+                 << "sjdbOverhang\t" << concrete->sjdbOverhang() << '\n'
                  << "referenceSemanticId\t" << concrete->semanticId() << '\n'
                  << "referenceSha256\t" << loaded_reference.files.front().sha256 << '\n'
                  << "indexSha256\t" << loaded_index->identity().artifact_sha256 << '\n';
+        if (transform.transcriptome) manifest << "genomeType\tTranscriptome\n";
+        if (transform.copies)
+            manifest << "genomeTransformType\t" << (transform.copies==1 ? "Haploid" : "Diploid")
+                     << "\ngenomeTransformVCF\t" << transform.vcf.string() << '\n';
         for (const auto& fasta : build.fasta_files)
             manifest << "genomeFastaFile\t" << fasta.string() << '\n';
         if (annotation.sjdbGTFfile)

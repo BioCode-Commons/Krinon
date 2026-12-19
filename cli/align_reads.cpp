@@ -106,7 +106,9 @@ int runAlignReads(int argc, char** argv) {
                 if (e!=std::errc{} || p!=token.end()) throw std::invalid_argument("invalid --runRNGseed");
                 align.random_seed=quant.transcripts.random_seed=std::uint32_t(seed);
             } else if (flag=="--genomeLoad") load=krinon::star2711b::parseGenomeLoad(value());
-            else if (flag=="--genomeType") {
+            else if (flag=="--genomeTransformOutput") {
+                if (value()!="None") throw std::invalid_argument("only transformed coordinates are supported");
+            } else if (flag=="--genomeType") {
                 if (value()!="Full") throw std::invalid_argument("alignReads requires --genomeType Full");
             } else if (flag == "--genomeDir") genomeDir = value();
             else if (flag == "--readFilesIn") {

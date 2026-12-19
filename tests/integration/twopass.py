@@ -113,3 +113,31 @@ with tempfile.TemporaryDirectory() as tmp:
     run(*args,"--genomeFastaFiles","genome.fa",ok=False)
     run(*args,"--outSAMfilter","KeepAllAddedReferences",ok=False)
     assert original == {f.name:f.read_bytes() for f in index.iterdir() if f.is_file()}
+
+    # Reference transformations must move annotations as well as bases.
+    (root/"models.gtf").write_text("".join(
+        f'chr1\tgen\texon\t{begin}\t{end}\t.\t{strand}\t.\tgene_id "{name}"; transcript_id "{name}";\n'
+        for name,strand,begin,end in [("p","+",1901,2000),("p","+",6001,6100),
+                                      ("m","-",401,420),("m","-",601,620)]))
+    build=["--runMode","genomeGenerate","--genomeFastaFiles","genome.fa",
+           "--genomeSAindexNbases",5,"--genomeChrBinNbits",10,
+           "--sjdbGTFfile","models.gtf","--sjdbOverhang",99]
+    (root/"changes.vcf").write_text(
+        f"chr1\t101\t.\t{g[100]}\t{g[100]}CG\t.\tPASS\t.\tGT\t1|0\n"
+        f"chr1\t501\t.\t{g[500:503]}\t{g[500]}\t.\tPASS\t.\tGT\t0|1\n")
+    change=["--genomeTransformVCF","changes.vcf","--genomeTransformType"]
+    run(*build,"--genomeDir","dip",*change,"Diploid")
+    assert (root/"dip/chrNameLength.txt").read_text().splitlines()==["chr1_h1\t12002","chr1_h2\t11998"]
+    assert (root/"dip/transformGenomeBlocks.tsv").read_text().splitlines()==[
+        "4\t-1","0\t101\t0","103\t11899\t101","12288\t501\t0","12789\t11497\t503"]
+    rows=(root/"dip/sjdbList.fromGTF.out.tab").read_text()
+    assert "chr1_h1\t2003\t6002\t+" in rows and "chr1_h2\t1999\t5998\t+" in rows
+    run(*build,"--genomeDir","hap",*change,"Haploid")
+    assert (root/"hap/chrNameLength.txt").read_text()=="chr1\t12000\n"
+    run(*build,"--genomeDir","tx","--genomeType","Transcriptome")
+    minus=(g[400:420]+g[600:620]).translate(str.maketrans("ACGT","TGCA"))[::-1]
+    assert (root/"tx/transcriptSequences.fasta").read_text().splitlines()==[
+        ">p",g[1900:2000]+g[6000:6100],">m",minus]
+    run(*build,"--genomeDir","bad","--genomeTransformType","Haploid",ok=False)
+    (root/"changes.vcf").write_text(f"chr1\t1\t.\t{g[0]}\tT\t.\tPASS\t.\tGT\t0/1\n")
+    run(*build,"--genomeDir","bad",*change,"Diploid",ok=False)

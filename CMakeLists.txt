@@ -49,7 +49,7 @@ target_link_libraries(krinon_timing PUBLIC krinon_contracts)
 add_library(krinon_reference STATIC reference/genome.cpp reference/synthetic_junction.cpp)
 target_link_libraries(krinon_reference PUBLIC krinon_utils Threads::Threads)
 add_library(krinon_annotation STATIC annotation/chain.cpp annotation/gtf_loader.cpp annotation/junction_file.cpp
-    annotation/table_writer.cpp annotation/junction_database.cpp)
+    annotation/table_writer.cpp annotation/transform.cpp annotation/junction_database.cpp)
 target_link_libraries(krinon_annotation PUBLIC krinon_contracts)
 add_library(krinon_reference_service STATIC runtime/reference_service.cpp)
 target_link_libraries(krinon_reference_service PUBLIC krinon_reference krinon_annotation)

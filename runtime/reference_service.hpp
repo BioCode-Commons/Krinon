@@ -2,6 +2,7 @@
 
 #include "../reference/genome.hpp"
 #include "../annotation/config.hpp"
+#include "../annotation/transform.hpp"
 #include "../common/backend_options.hpp"
 
 namespace krinon::star2711b {
@@ -19,6 +20,7 @@ struct ReferenceBuildRequest {
 struct ReferenceAnnotationRequest {
     AnnotationConfig annotation; // Only runtime or genomeGenerate additions to the base reference.
     std::filesystem::path output_directory;
+    ReferenceTransform transform{};
 };
 struct ReferenceReady {
     ReferenceLease lease;

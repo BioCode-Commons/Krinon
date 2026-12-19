@@ -67,16 +67,30 @@ Result<ReferenceReady> GenomeReferenceService::loadBase(const ReferenceRequest& 
 
 Result<ReferenceReady> GenomeReferenceService::applyAnnotations(
     ReferenceLease base, const ReferenceAnnotationRequest& request) {
-    const auto concrete = std::dynamic_pointer_cast<const GenomeReferenceData>(base);
+    auto concrete = std::dynamic_pointer_cast<const GenomeReferenceData>(base);
     if (!concrete) return serviceError(ErrorKind::Config, Stage::Reference,
                                        "annotations require a Krinon reference");
-    if (!request.annotation.sjdbGTFfile && request.annotation.sjdbFileChrStartEnd.empty())
+    if (!request.transform.enabled() && !request.annotation.sjdbGTFfile && request.annotation.sjdbFileChrStartEnd.empty())
         return serviceError(ErrorKind::Config, Stage::Gtf, "no annotation was supplied");
     GtfAnnotationLoader loader;
     auto catalog_result = loader.load(request.annotation, concrete->view());
     if (std::holds_alternative<Failure>(catalog_result))
         return std::get<Failure>(std::move(catalog_result));
     auto catalog = std::get<AnnotationCatalog>(std::move(catalog_result));
+    if (request.transform.enabled()) {
+        try {
+            auto storage=transformReference(concrete->storage(),catalog,request.transform,request.output_directory);
+            concrete=std::make_shared<const GenomeReferenceData>(std::move(storage),
+                std::vector<SjdbEntry>{},std::vector<BaseCode>{},0);
+        } catch (const std::exception& e) {
+            return serviceError(ErrorKind::Input,Stage::Reference,e.what());
+        }
+        if (request.transform.transcriptome || (!catalog.active && request.annotation.sjdbFileChrStartEnd.empty())) {
+            auto saved=saveGenomeReference(*concrete,request.output_directory);
+            if (auto* error=std::get_if<Failure>(&saved)) return *error;
+            return ReferenceReady{concrete,{std::get<FileIdentity>(std::move(saved))},std::move(catalog.diagnostics)};
+        }
+    }
     auto proposal_result = loader.deriveJunctions(catalog, concrete->view());
     if (std::holds_alternative<Failure>(proposal_result))
         return std::get<Failure>(std::move(proposal_result));
