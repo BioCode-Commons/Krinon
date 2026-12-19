@@ -1,4 +1,5 @@
 #include "matrix.hpp"
+#include "cells.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -26,7 +27,7 @@ void writeStats(const Path& path,const std::array<std::uint64_t,N>& stats,
 
 void writeMatrix(const Path& dir,const SoloOptions& o,const Barcodes& cb,
                  std::span<const GeneInfo> genes,std::span<const Column> columns,
-                 std::uint64_t threshold) {
+                 const Selection* selected=nullptr) {
     std::filesystem::create_directories(dir);
     auto features=openFile(dir/o.names[1]);
     for (const auto& g : genes) {
@@ -36,12 +37,13 @@ void writeMatrix(const Path& dir,const SoloOptions& o,const Barcodes& cb,
     }
     features.close();
     auto labels=openFile(dir/o.names[2]);
-    const bool whitelist=!threshold && cb.known();
+    const bool whitelist=!selected && cb.known();
     std::uint64_t entries=0,n=0;
     if (whitelist)
         for (std::uint64_t i=0;i<cb.size();++i) labels << cb.label(i) << '\n';
-    for (const auto& c : columns) {
-        if (c.total<threshold) continue;
+    for (std::size_t i=0;i<columns.size();++i) {
+        if (selected && !selected->keep[i]) continue;
+        const auto& c=columns[i];
         if (!whitelist) labels << cb.label(c.cell) << '\n';
         entries+=c.entries.size();
         ++n;
@@ -51,8 +53,9 @@ void writeMatrix(const Path& dir,const SoloOptions& o,const Barcodes& cb,
     out << "%%MatrixMarket matrix coordinate integer general\n%\n"
         << genes.size() << ' ' << (whitelist ? cb.size() : n) << ' ' << entries << '\n';
     std::uint64_t index=0;
-    for (const auto& c : columns) {
-        if (c.total<threshold) continue;
+    for (std::size_t i=0;i<columns.size();++i) {
+        if (selected && !selected->keep[i]) continue;
+        const auto& c=columns[i];
         const auto col=whitelist ? c.cell+1 : ++index;
         for (auto x : c.entries) out << x.gene+1 << ' ' << col << ' ' << x.count << '\n';
     }
@@ -69,25 +72,19 @@ std::uint64_t median(std::vector<std::uint64_t>& nums) {
 void filtered(const Path& dir,std::string_view name,const SoloOptions& opt,const Barcodes& cb,
               std::span<const GeneInfo> genes,std::span<const Column> columns,
               std::uint64_t unique,std::ostream& out) {
-    std::vector<std::uint64_t> totals,reads,detected;
+    const auto selected=selectCells(columns,genes.size(),opt.cells);
+    const auto& totals=selected.totals;
+    std::vector<std::uint64_t> reads,detected;
     std::vector<bool> seen(genes.size());
-    for (const auto& col : columns) totals.push_back(col.total);
-    std::sort(totals.begin(),totals.end(),std::greater<>{});
     auto sorted=openFile(dir/"UMIperCellSorted.txt");
     for (auto total : totals) if (total) sorted << total << '\n';
     sorted.close();
 
-    std::uint64_t cutoff=1,all_reads=0,all_umi=0,all_genes=0;
-    if (!totals.empty()) {
-        const auto& filter=opt.cells;
-        const bool top=filter.mode==CellFilter::Top;
-        const std::size_t rank=top ? filter.cells : std::llround(filter.cells*(1-filter.percentile));
-        const auto upper=totals[std::min(rank,totals.size()-1)];
-        cutoff=std::max<std::uint64_t>(1,top ? upper : std::llround(upper/filter.ratio));
-        writeMatrix(dir/"filtered",opt,cb,genes,columns,cutoff);
-    }
-    for (const auto& col : columns) {
-        if (col.total<cutoff) continue;
+    std::uint64_t all_reads=0,all_umi=0,all_genes=0;
+    if (!columns.empty()) writeMatrix(dir/"filtered",opt,cb,genes,columns,&selected);
+    for (std::size_t i=0;i<columns.size();++i) {
+        if (!selected.keep[i]) continue;
+        const auto& col=columns[i];
         reads.push_back(col.reads);
         detected.push_back(col.entries.size());
         all_reads+=col.reads;
@@ -126,7 +123,7 @@ void writeFeature(const Path& dir,std::string_view name,const SoloOptions& opt,c
         stats[Umis]+=col.total;
         stats[Cells]+=(col.total>0);
     }
-    writeMatrix(dir/"raw",opt,cb,genes,columns,0);
+    writeMatrix(dir/"raw",opt,cb,genes,columns);
     writeStats(dir/"Features.stats",stats,{"noUnmapped","noNoFeature","MultiFeature",
         "subMultiFeatureMultiGenomic","noTooManyWLmatches","noMMtoWLwithoutExact",
         "yesWLmatch","yessubWLmatchExact","yessubWLmatch_UniqueFeature","yesCellBarcodes","yesUMIs"});

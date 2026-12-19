@@ -1,6 +1,8 @@
 """GeneCounts and barcode counting share alignments, never molecule identities."""
 from pathlib import Path
+import gzip
 import random
+import struct
 import subprocess
 import sys
 import tempfile
@@ -55,3 +57,44 @@ with tempfile.TemporaryDirectory() as tmp:
     run(*args, "--soloBarcodeReadLength", 10, ok=False)
     write("barcode.fq", cb[:-1])
     run(*args, ok=False)
+
+    # Offline filtering uses the same set of columns, including the last
+    # nonzero column. A missing barcode or truncated matrix must be rejected.
+    run("--runMode", "soloCellFiltering", "Solo.out/Gene/raw/", "offline/",
+        "--soloCellFilter", "TopCells", 0)
+    for name in ("features.tsv", "barcodes.tsv", "matrix.mtx"):
+        assert (root / "offline" / name).read_bytes() == (
+            root / "Solo.out/Gene/filtered" / name).read_bytes()
+    (root / "offline/matrix.mtx").write_text("1 2 2\n1 1 5\n")
+    run("--runMode", "soloCellFiltering", "offline/", "bad/", ok=False)
+
+    # Rejoin two exons in transcript coordinates, including the reverse
+    # complement on the opposite strand. The genomic CIGAR has a 7 kb gap.
+    gtf = (root / "genes.gtf").read_text()
+    other = gtf.replace('\t+\t', '\t-\t').replace('"g"', '"g2"').replace('"t"', '"u"')
+    (root / "both.gtf").write_text(gtf+other)
+    write("spliced.fq", [genome[1940:2000]+genome[9000:9040]])
+    run("--readFilesIn", "spliced.fq", "--outSAMtype", "None", "--quantMode", "TranscriptomeSAM",
+        "--sjdbGTFfile", "both.gtf", "--sjdbOverhang", 99)
+    with gzip.open(root / "Aligned.toTranscriptome.out.bam", "rb") as stream:
+        def word():
+            return struct.unpack("<i", stream.read(4))[0]
+
+        assert stream.read(4) == b"BAM\x01"
+        stream.read(word())
+        refs = []
+        for _ in range(word()):
+            refs.append(stream.read(word()).rstrip(b"\0"))
+            assert word() == 2000
+        assert set(refs) == {b"t", b"u"}
+        primary = 0
+        positions = {}
+        for _ in refs:
+            record = stream.read(word())
+            ref, pos, info, flags = struct.unpack_from("<iiII", record)
+            assert flags & 65535 == 1
+            assert struct.unpack_from("<I", record, 32 + (info & 255))[0] == 100 << 4
+            primary += not (flags >> 16 & 256)
+            positions[refs[ref]] = (pos, bool(flags >> 16 & 16))
+        assert stream.read() == b"" and primary == 1
+        assert positions == {b"t": (940, False), b"u": (960, True)}, positions

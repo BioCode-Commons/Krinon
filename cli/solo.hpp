@@ -7,6 +7,7 @@
 namespace krinon::star2711b {
 
 void parseSoloOption(SoloOptions&,std::string_view flag,int argc,char** argv,int& i);
+int runSoloFiltering(int argc,char** argv);
 void prepareSolo(SoloOptions&,std::vector<std::string>& files);
 
 } // namespace krinon::star2711b

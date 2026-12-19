@@ -9,7 +9,7 @@
 namespace krinon::star2711b {
 
 std::unique_ptr<IOutputSink> attachQuantification(std::unique_ptr<IOutputSink>,
-    const QuantOptions&, const ReferenceMetadata&, const std::filesystem::path& annotation,
+    const QuantOptions&, ReferenceView, const std::filesystem::path& annotation,
     const std::string& prefix, unsigned threads);
 
 inline void addBarcodeInputs(InputSpec& input, const SoloOptions& solo) {
@@ -21,7 +21,7 @@ inline void addBarcodeInputs(InputSpec& input, const SoloOptions& solo) {
 
 template<class Options>
 void addQuantification(std::unique_ptr<IOutputSink>& sink, const Options& options,
-                       const ReferenceMetadata& reference) {
+                       ReferenceView reference) {
     if (!options.quant.enabled()) return;
     const auto prefix=options.outFileNamePrefix.value_or(options.output_sam.string()+".");
     const auto annotation=options.junctions.annotation.sjdbGTFfile ?

@@ -13,9 +13,14 @@ enum class UmiDedup { Exact, None, All, Directional, DirectionalTools, CellRange
 enum class UmiFilter { None, MultiGene, MultiGeneAll, CellRanger };
 
 struct CellFilter {
-    enum Mode { None, Top, Knee } mode = Knee;
+    enum Mode { None, Top, Knee, EmptyDrops } mode = Knee;
     unsigned cells = 3000;
     double percentile = 0.99, ratio = 10;
+    unsigned empty_begin=45000, empty_end=90000, umi_min=500;
+    double min_fraction=0.01;
+    unsigned max_candidates=20000;
+    double fdr=0.01;
+    unsigned simulations=10000;
 };
 
 struct SoloOptions {

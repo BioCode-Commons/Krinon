@@ -29,6 +29,8 @@ struct OutputBatch {
     std::string data;
     std::vector<RecordLocation> locations;
     BarcodeBatch barcodes;
+    std::string transcript_data;
+    unsigned worker=0;
 };
 class IOutputSink {
 public:

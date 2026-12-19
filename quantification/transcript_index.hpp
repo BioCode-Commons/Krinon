@@ -12,10 +12,16 @@ struct TranscriptInfo {
 
 // Coordinates are half-open genomic intervals. The offsets count exonic
 // bases from the left, regardless of the transcript strand.
+struct TranscriptMatch {
+    const TranscriptInfo* transcript;
+    std::array<std::uint32_t,2> begin, end;
+};
+
 class TranscriptIndex {
 public:
     TranscriptIndex(const std::filesystem::path&,const ReferenceMetadata&,std::size_t gene_count);
     GeneAssignment assign(std::span<const SamRecord>) const;
+    GeneAssignment scan(std::span<const SamRecord>,std::vector<TranscriptMatch>* matches) const;
     const std::vector<TranscriptInfo>& entries() const { return transcripts_; }
 private:
     struct Exon { std::uint32_t start, end, offset; };

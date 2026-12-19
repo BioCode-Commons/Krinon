@@ -150,7 +150,7 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& request_options) {
         auto sink = checked(openAlignmentSink(
             OutputFiles{options.output_sam, job_started, mapping_started, options.outFileNamePrefix},
             output_options, *reference->view().metadata, options.threads));
-        addQuantification(sink, options, *reference->view().metadata);
+        addQuantification(sink, options, reference->view());
         const auto coarse_started=std::chrono::steady_clock::now();
         // Release the index with the last worker, before the coordinate sorter starts.
         mapper.reset(); finder.reset(); index.reset(); merged_mapper.reset();

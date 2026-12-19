@@ -159,7 +159,7 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
             auto sink = checked(openAlignmentSink(
                 OutputFiles{options.output_sam, job_started, mapping_started, options.outFileNamePrefix},
                 output_options, *reference->view().metadata, options.threads));
-            addQuantification(sink, options, *reference->view().metadata);
+            addQuantification(sink, options, reference->view());
             const auto coarse_started=Clock::now();
             // Release the index with the last worker, before the coordinate sorter starts.
             mapper.reset(); finder.reset(); index.reset();
@@ -193,7 +193,7 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
         auto sink = checked(openAlignmentSink(
             OutputFiles{options.output_sam, job_started, mapping_started, options.outFileNamePrefix},
             output_options, *reference->view().metadata, options.threads));
-        addQuantification(sink, options, *reference->view().metadata);
+        addQuantification(sink, options, reference->view());
         const auto mapping_wall_started = Clock::now();
         checked(sink->begin(sam_header));
         const bool concurrent_output = sink->concurrentWrites();
@@ -255,6 +255,7 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
                             const auto previous_records = timing.records;
                             OutputBatch output{task->id, {}};
                             output.barcodes = std::move(task->barcodes);
+                            output.worker=worker;
                             std::vector<FragmentJunctions> batch_junctions;
                             std::vector<StatsDelta> batch_statistics;
                             output.fragments.reserve(task->fragments.size());

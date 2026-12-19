@@ -60,6 +60,11 @@ bool TranscriptIndex::locate(const TranscriptInfo& tr,const SamRecord& r,std::ui
 }
 
 GeneAssignment TranscriptIndex::assign(std::span<const SamRecord> records) const {
+    return scan(records,nullptr);
+}
+
+GeneAssignment TranscriptIndex::scan(std::span<const SamRecord> records,
+                                     std::vector<TranscriptMatch>* matches) const {
     GeneAssignment genes;
     while (!records.empty()) {
         const auto ordinal=records.front().alignment_ordinal;
@@ -82,9 +87,10 @@ GeneAssignment TranscriptIndex::assign(std::span<const SamRecord> records) const
         while (it!=transcripts_.begin()) {
             const auto& tr=*--it;
             if (tr.max_end<=start) break;
-            std::uint32_t left,right;
-            if (!locate(tr,*mates[0],starts[0],left,right) ||
-                (mapped==2 && !locate(tr,*mates[1],starts[1],left,right))) continue;
+            TranscriptMatch hit{&tr};
+            if (!locate(tr,*mates[0],starts[0],hit.begin[0],hit.end[0]) ||
+                (mapped==2 && !locate(tr,*mates[1],starts[1],hit.begin[1],hit.end[1]))) continue;
+            if (matches) matches->push_back(hit);
             genes.add(tr.gene,tr.strand,reverse);
         }
     }

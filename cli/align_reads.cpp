@@ -46,12 +46,27 @@ int runAlignReads(int argc, char** argv) {
             } else if (flag.starts_with("--solo")) {
                 krinon::star2711b::parseSoloOption(quant.solo,flag,argc,argv,i);
             } else if (flag == "--quantMode") {
-                quant.gene_counts = false;
+                quant.gene_counts = quant.transcripts.enabled = false;
                 do {
                     const auto mode=value();
                     if (mode=="GeneCounts") quant.gene_counts=true;
+                    else if (mode=="TranscriptomeSAM") quant.transcripts.enabled=true;
                     else if (mode!="-") throw std::invalid_argument("unsupported --quantMode");
                 } while (i<argc && !std::string_view(argv[i]).starts_with("--"));
+            } else if (flag == "--quantTranscriptomeSAMoutput") {
+                const auto mode=value();
+                auto& t=quant.transcripts;
+                t.allow_indels=mode=="BanSingleEnd" || mode=="BanSingleEnd_ExtendSoftclip";
+                t.allow_clips=mode=="BanSingleEnd";
+                if (!t.allow_indels && mode!="BanSingleEnd_BanIndels_ExtendSoftclip")
+                    throw std::invalid_argument("invalid --quantTranscriptomeSAMoutput");
+            } else if (flag == "--quantTranscriptomeBAMcompression") {
+                const auto s=value();
+                auto& level=quant.transcripts.compression;
+                auto [p,ec]=std::from_chars(s.begin(),s.end(),level);
+                if (ec!=std::errc{} || p!=s.end() || level<-2 || level>10)
+                    throw std::invalid_argument("invalid --quantTranscriptomeBAMcompression");
+                if (level==10) level=9;
             } else if (flag == "--twopassMode") {
                 const auto mode=value();
                 if (mode!="None" && mode!="Basic") throw std::invalid_argument("invalid --twopassMode");

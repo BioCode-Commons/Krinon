@@ -105,8 +105,10 @@ target_link_libraries(krinon_paired_pipeline PUBLIC krinon_paired_mapping krinon
 
 add_library(krinon_quantification STATIC quantification/gene_counts.cpp quantification/transcript_index.cpp)
 target_link_libraries(krinon_quantification PUBLIC krinon_sam krinon_stats)
-add_library(krinon_parallel STATIC runtime/alignment_scheduler.cpp runtime/quant_sink.cpp)
-add_library(krinon_solo STATIC solo/barcode.cpp solo/umi.cpp solo/matrix.cpp solo/processor.cpp)
+add_library(krinon_parallel STATIC runtime/alignment_scheduler.cpp runtime/quant_sink.cpp
+    runtime/transcript_writer.cpp)
+add_library(krinon_solo STATIC solo/barcode.cpp solo/umi.cpp solo/matrix.cpp solo/processor.cpp
+    solo/cells.cpp solo/load_matrix.cpp)
 target_link_libraries(krinon_solo PUBLIC krinon_quantification Threads::Threads)
 target_link_libraries(krinon_parallel PUBLIC krinon_quantification krinon_solo)
 target_link_libraries(krinon_parallel PUBLIC krinon_input krinon_output

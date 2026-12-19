@@ -2,6 +2,7 @@
 #include "align_single.hpp"
 #include "align_paired.hpp"
 #include "align_reads.hpp"
+#include "solo.hpp"
 #include <iostream>
 #include <string_view>
 
@@ -13,7 +14,8 @@ int main(int argc, char** argv) {
                      "Also accepts: genomeGenerate, build-index.\n"
                      "Align reads: [--runMode alignReads] --genomeDir DIR --readFilesIn MATE1.fastq [MATE2.fastq] --runThreadN N --outFileNamePrefix PREFIX\n"
                      "Output: --outSAMtype SAM|None|BAM [Unsorted] [SortedByCoordinate]; --outBAMcompression -1..9; --outSAMmode Full|NoQS|None; --outSAMunmapped None|Within; --outSAMorder Paired|PairedKeepInputOrder.\n"
-                     "Quantification: --quantMode GeneCounts, --soloType CB_UMI_Simple --soloCBwhitelist FILE [--soloFeatures Gene GeneFull].\n"
+                     "Cell filtering: --runMode soloCellFiltering RAW_DIR OUTPUT_PREFIX --soloCellFilter TopCells N|CellRanger2.2|EmptyDrops_CR.\n"
+                     "Quantification: --quantMode GeneCounts TranscriptomeSAM, --soloType CB_UMI_Simple --soloCBwhitelist FILE [--soloFeatures Gene GeneFull].\n"
                      "Splice junctions: --twopassMode Basic [--twopass1readsN N], --sjdbFileChrStartEnd FILE..., --sjdbGTFfile GTF, --sjdbOverhang N.\n"
                      "Sort: --outBAMsortingThreadN N --outBAMsortingBinsN N --limitBAMsortRAM BYTES --outTmpDir DIR.\n"
                      "Input: comma-separated FASTQ lists and --readMapNumber N (default -1, all fragments).\n"
@@ -39,10 +41,13 @@ int main(int argc, char** argv) {
         return runAlignSingleSam(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "alignPairedSam")
         return runAlignPairedSam(argc, argv);
-    for (int i = 1; i + 1 < argc; ++i)
+    for (int i = 1; i + 1 < argc; ++i) {
+        if (std::string_view(argv[i])=="--runMode" && std::string_view(argv[i+1])=="soloCellFiltering")
+            return krinon::star2711b::runSoloFiltering(argc,argv);
         if (std::string_view(argv[i]) == "--runMode" &&
             std::string_view(argv[i+1]) == "genomeGenerate")
             return runGenomeGenerate(argc, argv, 1);
+    }
     if (argc >= 2 && std::string_view(argv[1]).starts_with("--"))
         return runAlignReads(argc, argv);
     std::cerr << "KrinonRefactored: unsupported command; see --help.\n";

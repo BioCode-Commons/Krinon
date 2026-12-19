@@ -2,6 +2,7 @@
 
 #include <charconv>
 #include <cmath>
+#include <iostream>
 #include <stdexcept>
 
 namespace krinon::star2711b {
@@ -75,11 +76,19 @@ void parseSoloOption(SoloOptions& o,std::string_view flag,int argc,char** argv,i
         else if (mode=="TopCells") {
             o.cells.mode=CellFilter::Top;
             number(o.cells.cells);
-        } else if (mode=="CellRanger2.2") {
+        } else if (mode=="CellRanger2.2" || mode=="EmptyDrops_CR") {
+            if (mode=="EmptyDrops_CR") o.cells.mode=CellFilter::EmptyDrops;
             if (more()) {
                 number(o.cells.cells);
                 number(o.cells.percentile);
                 number(o.cells.ratio);
+                if (mode=="EmptyDrops_CR") {
+                    auto& f=o.cells;
+                    number(f.empty_begin); number(f.empty_end); number(f.umi_min); number(f.min_fraction);
+                    number(f.max_candidates); number(f.fdr); number(f.simulations);
+                    if (f.empty_begin>=f.empty_end || !f.umi_min || f.min_fraction<0 || f.min_fraction>1 ||
+                        f.fdr<0 || f.fdr>1 || !f.simulations) throw fail();
+                }
             }
             if (o.cells.ratio<1 || o.cells.percentile<0 || o.cells.percentile>1) throw fail();
         } else throw fail();
@@ -93,6 +102,32 @@ void parseSoloOption(SoloOptions& o,std::string_view flag,int argc,char** argv,i
     else if (flag=="--soloMultiMappers") { if (next()!="Unique") throw fail(); }
     else if (flag=="--soloCellReadStats") { if (next()!="None") throw fail(); }
     else throw fail();
+}
+
+int runSoloFiltering(int argc,char** argv) {
+    try {
+        SoloOptions options;
+        std::filesystem::path input;
+        std::string prefix;
+        for (int i=1;i<argc;) {
+            const std::string_view flag=argv[i++];
+            if (flag=="--runMode" && i+2<argc && std::string_view(argv[i])=="soloCellFiltering") {
+                ++i;
+                input=argv[i++];
+                prefix=argv[i++];
+            } else if ((flag=="--outFileNamePrefix" || flag=="--runThreadN") && i<argc) ++i;
+            else if (flag=="--soloOutFileNames" || flag=="--soloCellFilter")
+                parseSoloOption(options,flag,argc,argv,i);
+            else throw std::invalid_argument("invalid filtering option "+std::string(flag));
+        }
+        if (input.empty() || prefix.empty() || options.cells.mode==CellFilter::None)
+            throw std::invalid_argument("expected raw matrix directory, output prefix and cell filter");
+        runCellFiltering(input,prefix,options);
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << "soloCellFiltering: " << error.what() << '\n';
+        return 2;
+    }
 }
 
 void prepareSolo(SoloOptions& o,std::vector<std::string>& files) {
