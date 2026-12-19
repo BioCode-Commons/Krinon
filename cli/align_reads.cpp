@@ -328,7 +328,7 @@ int runAlignReads(int argc, char** argv) {
             throw std::invalid_argument("--genomeFileSizes differs from the Krinon reference and index");
         if (load==GenomeLoad::Remove || load==GenomeLoad::LoadAndExit) {
             krinon::star2711b::manageGenomeCache(genomeDir,load==GenomeLoad::LoadAndExit,
-                                                mapping_backends.seed=="krinon");
+                                                mapping_backends.seed=="krinon",runThreadN);
             return 0;
         }
         align.share_index=load!=GenomeLoad::NoSharedMemory;

@@ -9,6 +9,7 @@ namespace krinon::star2711b {
 // No global names, lock files or writable shared mappings are required.
 enum class GenomeLoad { NoSharedMemory, LoadAndKeep, LoadAndRemove, LoadAndExit, Remove };
 GenomeLoad parseGenomeLoad(std::string_view mode);
-void manageGenomeCache(const std::filesystem::path& directory, bool preload, bool native);
+void manageGenomeCache(const std::filesystem::path& directory, bool preload, bool native,
+                       unsigned threads=1);
 
 } // namespace krinon::star2711b

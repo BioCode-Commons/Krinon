@@ -32,6 +32,17 @@ with tempfile.TemporaryDirectory() as tmp:
     files=[root/"GenomeDir"/f for f in ("reference.bin","index.sa")]
     before=[p.read_bytes() for p in files]
     run("--genomeLoad","LoadAndExit")
+    # A sparse test index exercises the last short block and parallel reads
+    # without changing the tiny reference used by the alignment assertions.
+    large = root/"preload"
+    large.mkdir()
+    for name,size in (("reference.bin", 65*1024*1024+17), ("index.sa", 4097)):
+        with (large/name).open("wb") as f:
+            f.seek(size-1)
+            f.write(b"X")
+    run("--genomeLoad","LoadAndExit","--genomeDir",str(large),"--runThreadN","4")
+    assert (large/"reference.bin").stat().st_size == 65*1024*1024+17
+    assert (large/"index.sa").read_bytes()[-1:] == b"X"
     for mode in ("LoadAndKeep","LoadAndRemove","NoSharedMemory"):
         out=run(*args,"--genomeLoad",mode,"--genomeType","Full")
         assert out.splitlines()[-1]==result.splitlines()[-1]
