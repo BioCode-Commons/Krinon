@@ -120,12 +120,17 @@ int main() {
             BackendOptions{"krinon-sa-v3", 3,
                 {OptionProvenance{"genomeSAindexNbases", {}, {"6"}, "test"}}}};
         SuffixArrayIndexBackend backend;
-        auto unsupported_request = request;
-        unsupported_request.options.values.push_back(
+        auto bounded = request;
+        bounded.artifact = directory / "bounded.sa";
+        bounded.options.values.push_back(
             OptionProvenance{"genomeSuffixLengthMax", {}, {"80"}, "test"});
-        if (!std::holds_alternative<Failure>(
-                backend.build(unsupported_request, annotated.lease)))
-            throw std::runtime_error("unsupported STAR suffix limit was accepted");
+        checked(backend.build(bounded, annotated.lease));
+        checked(backend.load(bounded, annotated.lease));
+        auto invalid = request;
+        invalid.options.values.push_back(
+            OptionProvenance{"genomeSuffixLengthMax", {}, {"5"}, "test"});
+        if (!std::holds_alternative<Failure>(backend.build(invalid, annotated.lease)))
+            throw std::runtime_error("suffix limit shorter than prefix was accepted");
         auto built = checked(backend.build(request, annotated.lease));
         auto loaded_reference = checked(references.loadBase(
             ReferenceRequest{directory, "krinon-reference-v1", {}}));

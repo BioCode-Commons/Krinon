@@ -29,6 +29,7 @@ int runAlignReads(int argc, char** argv) {
         krinon::star2711b::OutputOptions output;
         std::optional<std::uint64_t> limit;
         std::uint64_t output_buffer=0;
+        std::uint64_t reference_bytes=0,index_bytes=0;
         krinon::star2711b::JunctionOptions junctions;
         krinon::star2711b::QuantOptions quant;
         krinon::star2711b::SamAttributes attributes;
@@ -69,16 +70,20 @@ int runAlignReads(int argc, char** argv) {
                 const auto mode=value();
                 if (mode!="Equal" && mode!="NotEqual") throw std::invalid_argument("invalid --readMatesLengthsIn");
                 input.reads.limits.equal_mates=mode=="Equal";
-            } else if (flag=="--limitIObufferSize" || flag=="--limitOutSAMoneReadBytes") {
-                const auto bytes=[&]() {
+            } else if (flag=="--limitIObufferSize" || flag=="--limitOutSAMoneReadBytes" ||
+                       flag=="--genomeFileSizes") {
+                const auto bytes=[&](bool allow_zero=false) {
                     std::uint64_t n=0;
                     const auto token=value();
                     const auto [end,ec]=std::from_chars(token.data(),token.data()+token.size(),n);
-                    if (ec!=std::errc{} || end!=token.end() || !n)
+                    if (ec!=std::errc{} || end!=token.end() || (!n && !allow_zero))
                         throw std::invalid_argument("invalid byte count for "+std::string(flag));
                     return n;
                 };
-                if (flag=="--limitIObufferSize") {
+                if (flag=="--genomeFileSizes") {
+                    reference_bytes=bytes(true);
+                    index_bytes=reference_bytes ? bytes() : 0;
+                } else if (flag=="--limitIObufferSize") {
                     input.reads.limits.input_bytes=bytes();
                     output_buffer=bytes();
                 } else output.max_record=bytes();
@@ -309,6 +314,10 @@ int runAlignReads(int argc, char** argv) {
         }
         if (!explicit_backends)
             mapping_backends=krinon::star2711b::MappingBackendOptions::singleEndDefaults(genomeDir);
+        if (reference_bytes &&
+            (std::filesystem::file_size(std::filesystem::path(genomeDir)/"reference.bin")!=reference_bytes ||
+             std::filesystem::file_size(std::filesystem::path(genomeDir)/"index.sa")!=index_bytes))
+            throw std::invalid_argument("--genomeFileSizes differs from the Krinon reference and index");
         if (load==GenomeLoad::Remove || load==GenomeLoad::LoadAndExit) {
             krinon::star2711b::manageGenomeCache(genomeDir,load==GenomeLoad::LoadAndExit,
                                                 mapping_backends.seed=="krinon");

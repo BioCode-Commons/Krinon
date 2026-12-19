@@ -42,6 +42,7 @@ int runGenomeGenerate(int argc, char** argv, int first_option) {
         AnnotationConfig annotation{};
         ReferenceTransform transform;
         bool explicit_bins=false;
+        std::uint64_t suffix=UINT32_MAX,ram=0;
         annotation.sjdbGTFfeatureExon = "exon";
         annotation.sjdbGTFtagExonParentTranscript = "transcript_id";
         annotation.sjdbGTFtagExonParentGene = "gene_id";
@@ -111,7 +112,15 @@ int runGenomeGenerate(int argc, char** argv, int first_option) {
             }
             else if (option == "--runThreadN" || option == "--threads")
                 runThreadN = unsignedOption(value(), "--runThreadN", 1, 256);
-            else if (option == "--genomeSAindexNbases")
+            else if (option=="--genomeSuffixLengthMax") {
+                const auto length=value();
+                // STAR compares complete 64-bit words.
+                suffix=length=="-1" ? UINT32_MAX : 8*(unsignedOption(length,option,8,UINT32_MAX)/8);
+            } else if (option=="--limitGenomeGenerateRAM")
+                ram=unsignedOption(value(),option,1,UINT64_MAX);
+            else if (option=="--genomeSAsparseD") {
+                if (value()!="1") throw std::invalid_argument("only dense suffix arrays are supported");
+            } else if (option == "--genomeSAindexNbases")
                 prefix_bases = unsignedOption(value(), option, 1, 15);
             else if (option == "--sjdbGTFchrPrefix") {
                 const auto prefix = value();
@@ -161,6 +170,8 @@ int runGenomeGenerate(int argc, char** argv, int first_option) {
                 {OptionProvenance{"genomeSAindexNbases", {},
                     {std::to_string(prefix_bases)}, "CLI"},
                  OptionProvenance{"runThreadN", {}, {std::to_string(runThreadN)}, "CLI"}}}};
+        search.options.values.push_back({"genomeSuffixLengthMax",{},{std::to_string(suffix)},"CLI"});
+        if (ram) search.options.values.push_back({"limitGenomeGenerateRAM",{},{std::to_string(ram)},"CLI"});
         SuffixArrayIndexBackend backend;
         auto index = take(backend.build(search, ready.lease));
         mark("SAIS/prefix/write");
@@ -192,6 +203,9 @@ int runGenomeGenerate(int argc, char** argv, int first_option) {
                  << "referenceSemanticId\t" << concrete->semanticId() << '\n'
                  << "referenceSha256\t" << loaded_reference.files.front().sha256 << '\n'
                  << "indexSha256\t" << loaded_index->identity().artifact_sha256 << '\n';
+        if (suffix!=UINT32_MAX) manifest << "genomeSuffixLengthMax\t" << suffix << '\n';
+        manifest << "genomeFileSizes\t" << std::filesystem::file_size(build.output_directory/"reference.bin")
+                 << ' ' << std::filesystem::file_size(search.artifact) << '\n';
         if (transform.transcriptome) manifest << "genomeType\tTranscriptome\n";
         if (transform.copies)
             manifest << "genomeTransformType\t" << (transform.copies==1 ? "Haploid" : "Diploid")

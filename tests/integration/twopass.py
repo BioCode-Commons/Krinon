@@ -30,6 +30,19 @@ with tempfile.TemporaryDirectory() as tmp:
                 if not row.startswith("@")]
 
     plain = align("a.")
+    gen=["--runMode","genomeGenerate","--genomeFastaFiles","genome.fa",
+         "--genomeSAindexNbases",5,"--genomeChrBinNbits",10,"--genomeDir"]
+    run(*gen,"limited","--limitGenomeGenerateRAM",300000,"--genomeSAsparseD",1)
+    assert original["index.sa"]==(root/"limited/index.sa").read_bytes()
+    run(*gen,"small","--limitGenomeGenerateRAM",1000,ok=False)
+    run(*gen,"sparse","--genomeSAsparseD",2,ok=False)
+    run(*gen,"short","--genomeSuffixLengthMax",64)
+    run(*args,"--genomeDir","short",ok=False)
+    run(*gen,"bounded","--genomeSuffixLengthMax",160)
+    assert plain==align("bounded.","--genomeDir","bounded")
+    sizes=[len(original[f]) for f in ("reference.bin","index.sa")]
+    assert plain==align("sizes.","--genomeFileSizes",*sizes)
+    run(*args,"--genomeFileSizes",*sizes[:1],1,ok=False)
     assert plain == align("nosj.", "--outSJtype", "None")
     assert not (root/"nosj.SJ.out.tab").exists()
     assert plain == align("unique.", "--outSJfilterReads", "Unique",
@@ -49,6 +62,9 @@ with tempfile.TemporaryDirectory() as tmp:
     two = align("b.", "--twopassMode", "Basic", "--twopass1readsN", 4,
                 "--sjdbOverhang", 99, "--sjdbInsertSave", "All")
     assert len(two) == 6
+    assert two==align("bcap.","--genomeDir","bounded","--twopassMode","Basic","--twopass1readsN",4,
+                      "--sjdbOverhang",99,"--sjdbInsertSave","All")
+    assert two==align("bload.","--genomeDir","bcap._STARgenome")
     def replay(prefix, *extra):
         return sorted(align(prefix, "--outSAMorder", "Paired", "--outFilterType", "BySJout", *extra))
     assert replay("held.") == sorted(plain)

@@ -22,8 +22,10 @@ struct AlignmentInput {
 };
 struct BatchLimits {
     std::uint64_t input_bytes=UINT64_MAX, max_fragments=UINT64_MAX;
+    std::uint32_t suffix_limit=UINT32_MAX;
+    std::uint64_t min_overlap=0;
     bool equal_mates=false;
-    bool enabled() const { return input_bytes!=UINT64_MAX || max_fragments!=UINT64_MAX || equal_mates; }
+    bool enabled() const { return suffix_limit!=UINT32_MAX || input_bytes!=UINT64_MAX || max_fragments!=UINT64_MAX || equal_mates; }
 };
 struct ReadOptions {
     AlignmentInput alignment;

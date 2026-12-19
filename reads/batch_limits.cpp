@@ -57,6 +57,14 @@ public:
                 (mates[0]->header.size()!=mates[1]->header.size() ||
                  mates[0]->sequence.size()!=mates[1]->sequence.size()))
                 return Failure{ErrorKind::Input,Stage::Input,{},1,"mate lengths differ with --readMatesLengthsIn Equal"};
+            if (limits_.suffix_limit!=UINT32_MAX) {
+                const auto a=mates[0] ? mates[0]->sequence.size() : 0;
+                const auto b=mates[1] ? mates[1]->sequence.size() : 0;
+                const auto overlap=limits_.min_overlap;
+                const auto bound=overlap && overlap<=std::min(a,b) ? a+b-overlap : std::max(a,b);
+                if (bound>limits_.suffix_limit)
+                    return Failure{ErrorKind::Input,Stage::Input,{},1,"read length exceeds --genomeSuffixLengthMax"};
+            }
             const auto size=bytes(end);
             if (size>space) break;
             space-=size;

@@ -178,11 +178,12 @@ struct BaseSearch {
     U64 real, sj;
     const Byte* referenceStart;
     const Byte* reverseStart;
+    U64 comparisonLimit;
     bool greater(const Byte* query, U64 pos, unsigned skip) const {
         const bool reverse=(pos>=real && pos<2*real+20) || pos>=2*real+sj+60;
         const U64 offset=pos<real ? pos : pos<2*real+20 ? 2*real+19-pos :
             pos<2*real+sj+60 ? pos-real-40 : 3*real+2*sj+59-pos;
-        for (U64 i=skip;;++i) {
+        for (U64 i=skip;i<comparisonLimit;++i) {
             auto base = (reverse ? i>offset : offset+i>=genome.size()) ?
                 padding : Byte(genome[reverse ? offset-i : offset+i]);
             if (reverse && base<4) base=3-base;
@@ -196,6 +197,7 @@ struct BaseSearch {
                 return reverse && pos<2*real+20;
             }
         }
+        return false; // equal through the indexed suffix length
     }
     U64 upper(const Byte* query, Prefix code) const {
         U64 lo=0, hi=sa.size();
@@ -325,7 +327,7 @@ SearchIndexLease insertJunctions(const SuffixArrayIndex& index, const GenomeRefe
     const auto firstReference=2*ids.added_ids.size()*ids.stride+1;
     const BaseSearch base{index.suffixArray(),index.prefixIndex(),index.prefixBases(),
                           old.starGenome(),real,ids.old_size,text.data()+firstReference,
-                          text.data()+firstReference+ids.extra};
+                          text.data()+firstReference+ids.extra,index.suffixLengthMax()};
     auto order=orderNew(text,firstReference,threads);
     std::vector<Prefix> codes;
     codes.reserve(order.size());

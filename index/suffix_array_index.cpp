@@ -36,9 +36,9 @@ Failure indexError(ErrorKind kind, std::string message) {
 struct BuildParameters {
     std::uint32_t prefix_bases = 10;
     int runThreadN = 0;
+    std::uint32_t suffix_length_max=UINT32_MAX;
+    std::uint64_t ram=0;
 };
-constexpr std::uint32_t star_suffix_length_max =
-    std::numeric_limits<std::uint32_t>::max();
 
 Result<BuildParameters> buildParameters(const BackendOptions& options) {
     if (!options.schema_id.empty() &&
@@ -51,18 +51,45 @@ Result<BuildParameters> buildParameters(const BackendOptions& options) {
         if (option.resolved_tokens.size() != 1)
             return indexError(ErrorKind::Config, "invalid suffix array option: " + option.name);
         const auto& token = option.resolved_tokens[0];
-        std::uint32_t value = 0;
+        std::uint64_t value = 0;
         const auto [end, error] = std::from_chars(token.data(), token.data()+token.size(), value);
         if (error != std::errc{} || end != token.data()+token.size() || value == 0)
             return indexError(ErrorKind::Config, "invalid suffix array option: " + option.name);
         if (option.name == "genomeSAindexNbases" && value <= 15)
             parameters.prefix_bases = value;
+        else if (option.name=="genomeSuffixLengthMax" && value<=UINT32_MAX)
+            parameters.suffix_length_max=value;
+        else if (option.name=="limitGenomeGenerateRAM")
+            parameters.ram=value;
         else if (option.name == "runThreadN" && value <= 256)
             parameters.runThreadN = static_cast<int>(value);
         else return indexError(ErrorKind::Config, "unknown or out-of-range suffix array option: " +
                                option.name);
     }
+    if (parameters.suffix_length_max<parameters.prefix_bases)
+        return indexError(ErrorKind::Config,"genomeSuffixLengthMax shorter than genomeSAindexNbases");
     return parameters;
+}
+
+// The optional sparse prefix ranges only accelerate construction. When
+// space is tight, decode prefixes directly from the final packed array.
+bool usePrefixRanges(const GenomeReferenceData& ref,const BuildParameters& options) {
+    if (!options.ram) return true;
+    const std::uint64_t length=ref.storage().forward.size()+ref.synthetic().size();
+    const auto physical=2*length+80;
+    const auto packed=PackedSuffixArray::requiredBytes(physical,PackedSuffixArray::widthFor(physical))+7;
+    const auto directory=PackedSuffixArray::requiredBytes(StarPrefixIndex::entryCount(options.prefix_bases),
+                                                          StarPrefixIndex::width(length))+7;
+    const auto dense=8*(physical+1);
+    // Text plus dense ranks and two normalization buffers, packing after
+    // releasing text, then the directory after releasing the dense ranks.
+    const auto working=std::max({dense+3*physical,dense+packed,packed+directory});
+    const auto resident=length+40+ref.junctions().size()*sizeof(SjdbEntry);
+    const auto ranges=std::min<std::uint64_t>(physical,1ULL<<(2*options.prefix_bases))*sizeof(PrefixRange);
+    if (resident+working>options.ram)
+        throw std::length_error("--limitGenomeGenerateRAM too low for index tables, need "+
+                                std::to_string(resident+working)+" bytes");
+    return resident+working+3*ranges<=options.ram;
 }
 
 std::string optionsHash(const BuildParameters& parameters, std::string_view algorithm,
@@ -71,7 +98,7 @@ std::string optionsHash(const BuildParameters& parameters, std::string_view algo
     hash.update("krinon-sa-v"+std::to_string(format_version)+":");
     hash.update(std::to_string(parameters.prefix_bases));
     hash.update(":");
-    hash.update(std::to_string(star_suffix_length_max));
+    hash.update(std::to_string(parameters.suffix_length_max));
     hash.update(":");
     hash.update(algorithm);
     return hash.finish();
@@ -151,7 +178,7 @@ void writeIndex(const std::filesystem::path& path, const SuffixArrayIndex& index
     binary::put64(out, index.suffixArray().size());
     binary::put64(out, StarPrefixIndex::entryCount(index.prefixBases()));
     binary::putString(out, index.identity().reference_semantic_id);
-    binary::putString(out, optionsHash(BuildParameters{index.prefixBases()}, index.algorithmId(), 4));
+    binary::putString(out, optionsHash(BuildParameters{index.prefixBases(),0,index.suffixLengthMax()}, index.algorithmId(), 4));
     binary::putString(out, std::string(index.algorithmId()));
     binary::put32(out, index.suffixArray().bitWidth());
     const auto packed = index.suffixArray().packedBytes();
@@ -216,6 +243,7 @@ Result<SearchIndexLease> SuffixArrayIndexBackend::build(const SearchIndexRequest
     PackedSuffixArray packed;
     std::vector<PrefixRange> prefixes;
     try {
+        const bool ranges=usePrefixRanges(*concrete,options);
         sequence = makeStarPhysicalSequence(*concrete, 1);
         auto finish = [&]<class Position>(std::vector<Position> all) {
             if (all.size() != sequence.size()+1)
@@ -227,12 +255,15 @@ Result<SearchIndexLease> SuffixArrayIndexBackend::build(const SearchIndexRequest
             all.resize(kept);
             if constexpr (sizeof(Position) == 8)
                 detail::normalizeStarSuffixRanks64(all, sequence, concrete->storage().forward.size(),
-                    concrete->synthetic().size(), star_suffix_length_max, options.runThreadN);
+                    concrete->synthetic().size(), options.suffix_length_max, options.runThreadN);
             else
                 normalizeStarSuffixRanks(all, sequence, concrete->storage().forward.size(),
-                    concrete->synthetic().size(), star_suffix_length_max);
-            prefixes = buildPrefixes(sequence, std::span<const Position>(all), options.prefix_bases, options.runThreadN);
-            packed = PackedSuffixArray(all, sequence.size());
+                    concrete->synthetic().size(), options.suffix_length_max);
+            if (ranges)
+                prefixes=buildPrefixes(sequence,std::span<const Position>(all),options.prefix_bases,options.runThreadN);
+            const auto physical=sequence.size();
+            std::vector<std::uint8_t>().swap(sequence);
+            packed=PackedSuffixArray(all,physical);
         };
         if (dynamic_cast<const SaisSuffixArrayBuilder*>(builder_.get()))
             finish(detail::buildSuffixArraySais64(sequence, options.runThreadN));
@@ -253,8 +284,8 @@ Result<SearchIndexLease> SuffixArrayIndexBackend::build(const SearchIndexRequest
         krinon::star2711b::createRunDirectories(request.artifact.parent_path(), ec);
     if (ec) return indexError(ErrorKind::Io, "cannot create index directory: " + ec.message());
     auto index = std::make_shared<SuffixArrayIndex>(identity, reference, request.artifact,
-        std::string(builderId()), options.prefix_bases, star_suffix_length_max,
-        sequence.size(), std::move(packed), std::move(prefixes));
+        std::string(builderId()), options.prefix_bases, options.suffix_length_max,
+        2*concrete->starGenome().size()+80, std::move(packed), std::move(prefixes));
     try { writeIndex(request.artifact, *index); }
     catch (const std::exception& error) { return indexError(ErrorKind::Io, error.what()); }
     auto file = identifyFile(request.artifact);
@@ -281,7 +312,7 @@ Result<SearchIndexLease> SuffixArrayIndexBackend::load(const SearchIndexRequest&
         (version!=2 && version!=3 && version!=4) ||
         !binary::get32(in,bases) || bases<1 || bases>15 ||
         !binary::get32(in,suffix_length_max) ||
-            suffix_length_max != star_suffix_length_max ||
+            suffix_length_max < bases ||
         !binary::get64(in,physical) || !binary::get64(in,suffix_count) ||
         !binary::get64(in,prefix_count) ||
         !binary::getString(in,semantic,128) || !binary::getString(in,options_hash,128) ||
@@ -290,14 +321,14 @@ Result<SearchIndexLease> SuffixArrayIndexBackend::load(const SearchIndexRequest&
         return indexError(ErrorKind::Index, "invalid index header or reference identity");
     if (version >= 3 && !binary::get32(in, packed_width))
         return indexError(ErrorKind::Index, "truncated packed suffix array header");
-    if (options_hash != optionsHash(BuildParameters{bases}, algorithm_id, version))
+    if (options_hash != optionsHash(BuildParameters{bases,0,suffix_length_max}, algorithm_id, version))
         return indexError(ErrorKind::Index, "index options hash mismatch");
     if (!request.options.schema_id.empty()) {
         auto requested = buildParameters(request.options);
         if (std::holds_alternative<Failure>(requested))
             return std::get<Failure>(std::move(requested));
         const auto expected = std::get<BuildParameters>(requested);
-        if (bases != expected.prefix_bases)
+        if (bases != expected.prefix_bases || suffix_length_max!=expected.suffix_length_max)
             return indexError(ErrorKind::Index, "index build options do not match request");
     }
     std::error_code ec;
