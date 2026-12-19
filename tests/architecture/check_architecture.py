@@ -28,7 +28,8 @@ DEPENDENCIES = {
     "pipeline": {"common", "reads", "reference", "sam", "seed_search", "selection",
                  "splice_junction", "statistics", "stitching", "window"},
     "profiling": set(),
-    "cli": {"runtime", "reference", "index"},
+    "bam": {"output"},
+    "cli": {"runtime", "reference", "index", "bam"},
 }
 DEPENDENCIES["runtime"] = set(DEPENDENCIES) - {"cli"}
 

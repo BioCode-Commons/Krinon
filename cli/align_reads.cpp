@@ -1,4 +1,5 @@
 #include "align_reads.hpp"
+#include "bam_options.hpp"
 #include "align_options.hpp"
 #include "clip_options.hpp"
 #include "solo.hpp"
@@ -30,6 +31,7 @@ int runAlignReads(int argc, char** argv) {
         krinon::star2711b::SamAttributes attributes;
         krinon::star2711b::InputOptions input;
         krinon::star2711b::ClipOptions clip;
+        krinon::star2711b::BamProcessing bam_jobs;
         krinon::star2711b::AlignConfig align;
         auto& annotation=junctions.annotation;
         bool disable_output = false;
@@ -43,7 +45,12 @@ int runAlignReads(int argc, char** argv) {
                 return argv[i++];
             };
             if (flag == "--runMode") {
-                if (value() != "alignReads") throw std::invalid_argument("unsupported --runMode");
+                const auto mode=value();
+                bam_jobs.standalone=mode=="inputAlignmentsFromBAM";
+                if (!bam_jobs.standalone && mode!="alignReads") throw std::invalid_argument("unsupported --runMode");
+            } else if (flag.starts_with("--outWig") || flag.starts_with("--bamRemoveDuplicates") ||
+                       flag=="--inputBAMfile") {
+                bam_jobs.parse(flag,argc,argv,i);
             } else if (flag == "--genomeDir") genomeDir = value();
             else if (flag == "--readFilesIn") {
                 readFilesIn.clear();
@@ -205,6 +212,16 @@ int runAlignReads(int argc, char** argv) {
                 krinon::star2711b::parseSamOption(attributes,flag,argc,argv,i);
             else throw std::invalid_argument("unsupported alignment option: " + std::string(flag));
         }
+        if (bam_jobs.standalone) {
+            bam_jobs.duplicates.limit=output.sort_memory;
+            bam_jobs.duplicates.compression=output.compression;
+            bam_jobs.process(outFileNamePrefix,runThreadN);
+            return 0;
+        }
+        if (!bam_jobs.source.empty() || bam_jobs.duplicates.enabled)
+            throw std::invalid_argument("BAM postprocessing requires --runMode inputAlignmentsFromBAM");
+        if (bam_jobs.signal.format && (disable_output || !output.bam_sorted))
+            throw std::invalid_argument("--outWigType requires --outSAMtype BAM SortedByCoordinate");
         // Promote the highest-scoring hits before applying the output
         // limit. Keep all hits available to counting and transcript projection.
         if (attributes.max_hits!=UINT64_MAX) align.selection.outSAMmultNmax=UINT64_MAX;
@@ -259,14 +276,19 @@ int runAlignReads(int argc, char** argv) {
         using namespace krinon::star2711b;
         if (!explicit_backends)
             mapping_backends = MappingBackendOptions::singleEndDefaults(genomeDir);
+        int result;
         if (readFilesIn.size() == 1) {
-            return runAlignSingleSam(SingleSamOptions{genomeDir, first[0], sam,
+            result=runAlignSingleSam(SingleSamOptions{genomeDir, first[0], sam,
                 std::move(command), profile, runThreadN, backend, outFileNamePrefix, within,
                 outSAMorder, mapping_backends, output, limit, std::move(groups), junctions, quant, attributes, input.reads, align}, runtime_profile);
-        }
-        return runAlignPairedSam(PairedSamOptions{genomeDir, first[0], first[1],
+        } else result=runAlignPairedSam(PairedSamOptions{genomeDir, first[0], first[1],
             sam, std::move(command), runThreadN, backend, outFileNamePrefix, within,
             outSAMorder, mapping_backends, overlap, output, limit, std::move(groups), junctions, quant, attributes, input.reads, align}, runtime_profile);
+        if (!result && bam_jobs.signal.format) {
+            bam_jobs.source=outFileNamePrefix+"Aligned.sortedByCoord.out.bam";
+            bam_jobs.process(outFileNamePrefix,runThreadN);
+        }
+        return result;
     } catch (const std::exception& error) {
         std::cerr << "alignReads: " << error.what() << '\n';
         return 2;
