@@ -106,6 +106,75 @@ public:
     }
 };
 
+// Reads without coordinates have a known final order. The scatter step
+// preserves that order within each input batch. Keep a small index of those
+// byte ranges, so no worker needs to sort or rewrite the entire unmapped bin.
+class UnplacedRuns {
+    struct Run {
+        std::uint64_t offset, bytes, first, last;
+    };
+    struct Part { std::size_t first, end; };
+    std::vector<Run> runs_;
+    std::vector<Part> parts_;
+    fs::path source_;
+    std::size_t base_=0;
+    bool ordered_=true;
+public:
+    void observe(const Bin& bin,const Summary& chunk,bool ordered) {
+        ordered_ &= ordered;
+        runs_.push_back({bin.bytes,chunk.bytes,chunk.lo.ordinal,chunk.hi.ordinal});
+    }
+    void plan(std::vector<Bin>& bins,std::uint64_t budget) {
+        base_=bins.size();
+        auto& tail=bins.back();
+        if (runs_.empty() || !ordered_) return;
+        std::sort(runs_.begin(),runs_.end(),[](Run a,Run b) { return a.first<b.first; });
+        std::uint64_t max_bytes=0;
+        for (std::size_t i=0;i<runs_.size();++i) {
+            max_bytes=std::max(max_bytes,runs_[i].bytes);
+            if (i && runs_[i].first<=runs_[i-1].last) return;
+        }
+        // Small memory budgets and callers without contiguous batches can
+        // still use the general recursive sorter.
+        if (max_bytes>budget) return;
+        source_=tail.file;
+        tail.count=0;
+        for (std::size_t i=0,end=0;i<runs_.size();i=end) {
+            std::uint64_t bytes=0;
+            do { bytes+=runs_[end++].bytes; } while (end<runs_.size() && bytes<64*mib);
+            auto& part=bins.emplace_back();
+            part.file=source_.string()+"-unplaced-"+std::to_string(i);
+            part.bytes=bytes;
+            part.count=end-i;
+            parts_.push_back({i,end});
+        }
+    }
+    bool handles(std::size_t id) const { return id>=base_; }
+    void emit(std::size_t id,PartWriter& writer) const {
+        std::ifstream input;
+        input.exceptions(std::ios::badbit | std::ios::failbit);
+        input.open(source_,std::ios::binary);
+        const auto [begin,end]=parts_[id-base_];
+        std::uint64_t largest=0;
+        for (auto i=begin;i<end;++i) largest=std::max(largest,runs_[i].bytes);
+        auto data=std::make_unique_for_overwrite<char[]>(largest);
+        std::uint64_t pos=0;
+        for (auto i=begin;i<end;++i) {
+            const auto& r=runs_[i];
+            if (pos!=r.offset) input.seekg(r.offset);
+            input.read(data.get(),r.bytes);
+            pos=r.offset+r.bytes;
+            for (std::size_t j=0;j<r.bytes;) {
+                std::uint64_t ordinal;
+                std::memcpy(&ordinal,data.get()+j,8);
+                const auto* bam=data.get()+j+token;
+                writer.emit(bam,ordinal);
+                j+=token+sizeOf(bam);
+            }
+        }
+    }
+};
+
 // Split the first differing field, using the observed range. When all
 // coordinates coincide (including unmapped reads), partition by input order.
 struct Partition {
@@ -130,8 +199,9 @@ void sortBin(Bin& bin, std::uint64_t budget, PartWriter& writer) {
     in.exceptions(std::ios::badbit | std::ios::failbit);
     in.open(bin.file,std::ios::binary);
     if (bin.bytes <= UINT32_MAX && bin.bytes + bin.count*sizeof(RecordLocation) <= budget) {
-        std::string rows(bin.bytes,'\0');
-        in.read(rows.data(),bin.bytes);
+        auto storage=std::make_unique_for_overwrite<char[]>(bin.bytes);
+        in.read(storage.get(),bin.bytes);
+        std::string_view rows(storage.get(),bin.bytes);
         in.close();
         fs::remove(bin.file);
         std::vector<RecordLocation> order;
@@ -175,6 +245,7 @@ struct BamSort::Impl {
     std::uint64_t budget, width;
     std::vector<std::uint64_t> starts;
     std::vector<Bin> bins;
+    UnplacedRuns unplaced;
     std::mutex mutex;
     std::array<std::mutex,64> locks;
 
@@ -221,8 +292,10 @@ void BamSort::add(const OutputBatch& batch) {
     // passes on the producer, then lock only the destination being written.
     struct Region : Summary { std::size_t next{}; };
     std::vector<Region> regions(s.bins.size());
+    bool ordered=true;
     for (const auto& r : batch.locations) {
         auto& part = regions[s.bucket(r)];
+        if (r.coordinate==UINT64_MAX && part.count && key(r)<=key(part.hi)) ordered=false;
         part.observe(r);
         part.bytes += token + sizeOf(batch.data.data()+r.offset);
     }
@@ -242,6 +315,7 @@ void BamSort::add(const OutputBatch& batch) {
         const auto& part = regions[i];
         if (!part.count) continue;
         std::lock_guard lock(s.locks[i%s.locks.size()]);
+        if (i+1==regions.size()) s.unplaced.observe(s.bins[i],part,ordered);
         s.bins[i].combine(part);
         s.bins[i].append(std::string_view(data.get()+part.next-part.bytes,part.bytes));
     }
@@ -250,10 +324,10 @@ void BamSort::add(const OutputBatch& batch) {
 void BamSort::finish(const SortedTags& tags) {
     auto& s=*impl_;
     std::vector<std::size_t> jobs;
-    for (std::size_t i=0; i<s.bins.size(); ++i) {
-        s.bins[i].close();
+    for (auto& bin : s.bins) bin.close();
+    s.unplaced.plan(s.bins,s.budget);
+    for (std::size_t i=0;i<s.bins.size();++i)
         if (s.bins[i].count) jobs.push_back(i);
-    }
     // Give the most expensive bins a head start. Parts are concatenated
     // by reference coordinate, independent of which worker finishes first.
     std::sort(jobs.begin(),jobs.end(),[&](auto a,auto b) { return s.bins[a].bytes>s.bins[b].bytes; });
@@ -268,7 +342,8 @@ void BamSort::finish(const SortedTags& tags) {
                     if (k>=jobs.size()) return;
                     const auto id=jobs[k];
                     PartWriter writer(s.partFile(id),s.compression,tags);
-                    sortBin(s.bins[id],s.budget,writer);
+                    if (s.unplaced.handles(id)) s.unplaced.emit(id,writer);
+                    else sortBin(s.bins[id],s.budget,writer);
                     writer.flush(true);
                 }
             } catch (...) {
