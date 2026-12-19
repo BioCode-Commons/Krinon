@@ -2,22 +2,21 @@
 #include "attributes.hpp"
 
 #include <algorithm>
-#include <fstream>
+#include <istream>
 #include <stdexcept>
 
 namespace krinon::star2711b {
 
-OriginalCoordinates::OriginalCoordinates(const std::filesystem::path& file,
+OriginalCoordinates::OriginalCoordinates(std::istream& table,
     const ReferenceMetadata& source, ReferenceView target, std::uint64_t minimum)
     : target_(target), minimum_(minimum),
       diploid_(source.chromosomes.size()==2*target.metadata->chromosomes.size()) {
-    std::ifstream table(file);
     std::uint64_t count;
     int orientation;
     if (!(table>>count>>orientation) || orientation!=-1 || !count ||
         target.metadata->chromosomes.empty() ||
         (!diploid_ && source.chromosomes.size()!=target.metadata->chromosomes.size()))
-        throw std::runtime_error("invalid genome transformation table "+file.string());
+        throw std::runtime_error("invalid genome transformation table");
     std::uint64_t previous=0;
     for (std::uint64_t i=0;i<count;++i) {
         Block b;
@@ -125,9 +124,16 @@ void OriginalCoordinates::project(const CandidateSet& source, const SelectionRes
     auto& list=out.candidates;
     list.reserve(hits.ordered.size());
     selected.ordered.reserve(hits.ordered.size());
+    std::size_t translated=0, best_slot=hits.ordered.size();
+    std::optional<CandidateId> previous_best;
     for (const auto& hit:hits.ordered) {
         AlignmentCandidate c{};
         if (!translate(source.candidates[hit.candidate.value],c)) continue;
+        if (hits.best && hits.best->value==hit.candidate.value) {
+            best_slot=translated;
+            previous_best=CandidateId{list.size()};
+        }
+        ++translated;
         if (diploid_) {
             // STAR 2.7.11b collapses placements sharing the unclipped
             // first position even when mate two has different placements.
@@ -145,7 +151,7 @@ void OriginalCoordinates::project(const CandidateSet& source, const SelectionRes
             }
         }
         c.id=CandidateId{list.size()};
-        selected.ordered.push_back({c.id,false,hit.original_read_start,c.genome_start.value-c.chromosome_start});
+        selected.ordered.push_back({c.id,hit.primary,hit.original_read_start,c.genome_start.value-c.chromosome_start});
         list.push_back(std::move(c));
     }
     selected.candidate_count=selected.ordered.size();
@@ -161,9 +167,18 @@ void OriginalCoordinates::project(const CandidateSet& source, const SelectionRes
             selected.best=out.best=hit.candidate;
         }
     }
-    for (auto& hit:selected.ordered)
-        hit.primary=config.outSAMprimaryFlag=="AllBestScore" ?
-            list[hit.candidate.value].metrics.score==selected.best_score : &hit==&selected.ordered.front();
+    // The conversion pass in STAR marks the first surviving alignment
+    // without clearing primary flags copied from the haplotype alignments.
+    if (config.outSAMprimaryFlag=="AllBestScore") {
+        for (auto& hit:selected.ordered)
+            hit.primary=list[hit.candidate.value].metrics.score==selected.best_score;
+    } else selected.ordered.front().primary=true;
+    // STAR obtains the unmapped-mate fields from the previous best slot
+    // after compacting haplotype duplicates in place. Keep the actual
+    // maximum in the selection and use the same slot for SAM projection.
+    if (diploid_ && previous_best)
+        out.best=best_slot<selected.ordered.size() ?
+            selected.ordered[best_slot].candidate : *previous_best;
     const bool unique=selected.candidate_count==1;
     decision={unique ? MappingClass::Unique : MappingClass::Multiple,UnmappedReason::None,unique ? -1 : -2};
 }

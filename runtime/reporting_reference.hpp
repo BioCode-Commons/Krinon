@@ -3,6 +3,7 @@
 #include "../reference/genome.hpp"
 #include "../sam/original_coordinates.hpp"
 
+#include <fstream>
 #include <stdexcept>
 
 namespace krinon::star2711b {
@@ -19,7 +20,10 @@ public:
         if (auto* e=std::get_if<Failure>(&loaded)) throw std::runtime_error(e->message);
         original_=std::get<std::shared_ptr<const GenomeReferenceData>>(std::move(loaded));
         view_=original_->view();
-        coordinates_.emplace(dir/"transformGenomeBlocks.tsv",source.storage().metadata,view_,minimum);
+        const auto file=dir/"transformGenomeBlocks.tsv";
+        std::ifstream table(file);
+        if (!table) throw std::runtime_error("cannot open genome transformation table "+file.string());
+        coordinates_.emplace(table,source.storage().metadata,view_,minimum);
     }
     const OriginalCoordinates* coordinates() const { return coordinates_ ? &*coordinates_ : nullptr; }
     ReferenceView view() const { return view_; }

@@ -1,5 +1,7 @@
 #include "../../sam/star_single.hpp"
 #include "../../reads/fastq_prepare.hpp"
+#include "../../sam/original_coordinates.hpp"
+#include <sstream>
 #include <array>
 #include <iostream>
 #include <stdexcept>
@@ -19,6 +21,48 @@ public:
             range.end.value-range.begin.value),{}};
     }
 };
+void checkDiploidProjection() {
+    Sequence sequence;
+    ReferenceMetadata original{{Chromosome{{0},"chr1",{0},100}},{100},"test"};
+    ReferenceMetadata sample{{Chromosome{{0},"chr1_h1",{0},100},
+                              Chromosome{{1},"chr1_h2",{100},100}},{200},"test"};
+    ReferenceView ref{{1},"test",&original,&sequence,{}};
+    std::istringstream table("2 -1\n0 100 0\n100 100 0\n");
+    OriginalCoordinates convert(table,sample,ref,21);
+    CandidateSet source{};
+    SelectionResult input{};
+    auto add=[&](unsigned pos,Score score,bool primary) {
+        AlignmentCandidate hit{};
+        hit.id=CandidateId{source.candidates.size()};
+        hit.chromosome=ChromosomeId{pos/100};
+        hit.blocks.push_back({{0},{pos},10,MateId::First,{}});
+        hit.metrics.score=score;
+        if (primary) source.best=input.best=hit.id;
+        input.ordered.push_back({hit.id,primary,{0},pos%100});
+        source.candidates.push_back(std::move(hit));
+    };
+    add(10,9,false);
+    add(110,9,false);
+    add(45,10,true);
+    add(60,9,false);
+    CandidateSet out{};
+    SelectionResult selected{};
+    FilterDecision decision{};
+    SelectionConfig config{1,10,{},"Old_2.4","OneBestScore"};
+    convert.project(source,input,config,out,selected,decision);
+    require(selected.ordered.size()==3 && decision.mapping==MappingClass::Multiple,
+            "diploid copies were not collapsed");
+    const auto& first=out.candidates.at(selected.ordered.front().candidate.value);
+    require(first.chromosome.value==0 && first.genome_start.value==10,
+            "wrong original coordinate");
+    require(selected.ordered[0].primary && selected.ordered[1].primary && !selected.ordered[2].primary,
+            "STAR primary marks changed during projection");
+    require(selected.best && out.best &&
+            out.candidates.at(selected.best->value).metrics.score==10 &&
+            out.candidates.at(out.best->value).genome_start.value==60,
+            "original SAM slot must follow haplotype compaction");
+}
+
 std::string tag(const SamRecord& record,std::string_view name) {
     for(const auto& field:record.tags)
         if(std::string_view(field.tag.data(),2)==name) return field.encoded_value;
@@ -27,6 +71,7 @@ std::string tag(const SamRecord& record,std::string_view name) {
 }
 int main() {
     try {
+        checkDiploidProjection();
         auto read=prepareSingleFastq("@probe", "AAAAAA", "ABCDEF",0);
         require(read.original.mate.sequence=="AAAAAA" && *read.original.mate.quality=="ABCDEF"
             && read.quality_for_output=="ABCDEF","prepared read lost owned strings");
