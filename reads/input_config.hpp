@@ -19,6 +19,8 @@ struct InputSpec {
     std::vector<InputGroup> groups;
     std::vector<std::string> readFilesCommand;
     std::optional<std::uint64_t> readMapNumber;
+    bool capture_originals=false;
+    std::string separators; // Direct transport defaults to preserving the full header.
 };
 
 } // namespace krinon::star2711b

@@ -131,6 +131,8 @@ Result<ParallelAlignReport> runParallelAlignment(
                         CompletedBatch done{OutputBatch{task->id, {}}, {}, {}, 0};
                         done.output.barcodes = std::move(task->barcodes);
                         done.output.worker=id;
+                        if (!task->fragments.empty()) done.output.file_group=task->fragments.front().id.file_group;
+                        done.output.originals=std::move(task->originals);
                         done.output.fragments.reserve(task->fragments.size());
                         done.junctions.reserve(task->fragments.size());
                         done.statistics.reserve(task->fragments.size());

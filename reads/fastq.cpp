@@ -178,6 +178,7 @@ class ParallelFastqSource final : public IReadSource {
 public:
     ParallelFastqSource(const InputSpec& spec, std::uint64_t target, std::uint64_t limit)
         : layout_(spec.layout), barcode_(!spec.groups.empty() && !spec.groups[0].barcode.empty()),
+          capture_originals_(spec.capture_originals),separators_(spec.separators),
           mates_((spec.layout == Layout::PE ? 2 : 1) + barcode_),
           blocks_per_file_(mates_ == 3 ? 2 * window_blocks / 3 : window_blocks),
           batch_records_(std::clamp<std::uint64_t>(target / (mates_ * 384), 1, 4096)),
@@ -247,6 +248,10 @@ public:
                     if (!next_batch_.compare_exchange_strong(ticket, ticket + 1)) continue;
                     ReadBatch batch{BatchId{ticket}, {}};
                     batch.fragments.reserve(count);
+                    if (capture_originals_) {
+                        batch.originals.first=ordinal+start;
+                        batch.originals.reads.resize(count);
+                    }
                     LineCursor first(*group.files[0], start * 4);
                     std::optional<LineCursor> second, barcode;
                     if (layout_ == Layout::PE) second.emplace(*group.files[1], start * 4);
@@ -262,6 +267,21 @@ public:
                         auto& a = fragment.mates[0].emplace();
                         readRecord(first, a);
                         if (second) readRecord(*second, fragment.mates[1].emplace());
+                        if (!separators_.empty()) {
+                            auto& name=fragment.mates[0]->header;
+                            const auto cut=separators_.size()==1 ? name.find(separators_.front(),1) :
+                                           name.find_first_of(separators_,1);
+                            if (cut!=std::string::npos) {
+                                const auto stop=name.find_first_of(" \t");
+                                if (cut<stop) name.erase(cut,stop-cut);
+                            }
+                        }
+                        if (capture_originals_) {
+                            for (unsigned m=0;m<(second ? 2u : 1u);++m) {
+                                const auto& raw=*fragment.mates[m];
+                                batch.originals.reads[i][m]={raw.header,raw.sequence,*raw.quality};
+                            }
+                        }
                         if (barcode) {
                             for (const auto& m : fragment.mates) if (m) {
                                 const auto& q=*m->quality;
@@ -438,7 +458,8 @@ private:
     }
 
     Layout layout_;
-    bool barcode_;
+    bool barcode_,capture_originals_;
+    std::string separators_;
     unsigned mates_, blocks_per_file_;
     std::uint64_t batch_records_, limit_;
     std::vector<std::unique_ptr<Group>> groups_;

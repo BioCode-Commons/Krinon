@@ -11,6 +11,7 @@
 #include "../pipeline/paired_end/pipeline.hpp"
 #include "../output/sink.hpp"
 #include "quant_sink.hpp"
+#include "sam_sink.hpp"
 #include "../splice_junction/star_junction.hpp"
 #include "../statistics/interface.hpp"
 #include "alignment_scheduler.hpp"
@@ -81,6 +82,7 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& request_options) {
             (storage.forward.size()+reference->synthetic().size())/(1ULL<<win_bits)+1,
             9, 4, 50, 10, 10000, 0, 0};
         auto stitch_config = defaultStarPairedStitchConfig();
+        if (options.attributes.strand) stitch_config.common.outSAMstrandField="intronMotif";
         // The SAM pipeline consumes only the final selection and its best score.
         stitch_config.selected_alignments_only = options.mapping_backends.stitch == "krinon";
         const auto score = defaultStarScoreConfig();
@@ -103,13 +105,15 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& request_options) {
 #endif
             // A weak single-read window can become the best pair after rescoring
             // both copies of the overlap. Keep STAR's window retention here.
+            auto merged_config=defaultStarSingleStitchConfig();
+            if (options.attributes.strand) merged_config.common.outSAMstrandField="intronMotif";
             auto single_stitch = checked(
 #ifndef KRINON_KEEP_STAR_MERGED_STITCH
                 options.mapping_backends.stitch == "krinon" ? makeKrinonMergedStitcher(reference) :
 #endif
                 bindSingleStitchBackend("star", reference));
             merged_mapper = checked(composeSingleCandidateMapper(reference, single_finder,
-                builder, single_stitch, {window_config, defaultStarSingleStitchConfig(),
+                builder, single_stitch, {window_config, merged_config,
                                          score, limits}));
             overlap = checked(makeStarPairedOverlapRefiner(reference));
         }
@@ -119,7 +123,7 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& request_options) {
         auto sam = defaultStarSamConfig();
         sam.unmapped_within = options.outSAMunmappedWithin;
         sam.outSAMorder = options.outSAMorder;
-        sam.enabled = output_options.enabled() || options.quant.enabled();
+        sam.enabled = output_options.enabled() || options.quant.enabled() || options.attributes.fastx;
         PairedSamConfig paired_sam{sam, false};
         auto projector = makeStarPairedSamProjector();
         const auto sj_config = defaultStarSjOutputConfig();
@@ -132,6 +136,7 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& request_options) {
         auto pipeline = checked(compose(reference,
             PairedKernelBundle{mapper, merged_mapper, overlap, selector, projector},
             pipeline_config));
+        options.attributes.header(sam);
         sam.command_line_full = options.command_line;
         sam.command_line_user = sam.command_line_full;
         const BaselineIdentity baseline{"2.7.11b", {}, {}, {}, {}, {}};
@@ -144,12 +149,16 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& request_options) {
         const auto& input_backend = fastqSourceBackend();
         if (options.io_backend != "pread" && options.io_backend != "mmap" && options.io_backend != "buffered")
             throw std::runtime_error("unknown FASTQ IO backend");
+        input_spec.separators=options.attributes.separators;
+        input_spec.capture_originals=options.attributes.fastx;
         addBarcodeInputs(input_spec,options.quant.solo);
         auto source = checked(input_backend.open(input_spec));
         const auto mapping_started = std::chrono::system_clock::now();
         auto sink = checked(openAlignmentSink(
             OutputFiles{options.output_sam, job_started, mapping_started, options.outFileNamePrefix},
             output_options, *reference->view().metadata, options.threads));
+        addSamOptions(sink,options.attributes,reference->view(),
+            options.outFileNamePrefix.value_or(options.output_sam.string()+"."),2);
         addQuantification(sink, options, reference->view());
         const auto coarse_started=std::chrono::steady_clock::now();
         // Release the index with the last worker, before the coordinate sorter starts.

@@ -128,6 +128,31 @@ with tempfile.TemporaryDirectory(prefix="krinon-star-cli-") as temp:
         run("--genomeDir", index, "--readFilesIn", *mates, flag, token, ok=False, cwd=root)
         run("alignPairedSam", index, *mates, root / "invalid.sam", flag, token, ok=False)
 
+    # Per-input annotations must survive memoization and batch reordering.
+    lanes = [root / "lane1.fq", root / "lane2.fq"]
+    for lane, seq in enumerate((genome[100:200], revcomp(genome[250:350]))):
+        lanes[lane].write_text(
+            f"@mapped/{lane+1} {lane+1}:Y:0:ABC\n{seq}\n+\n{'I'*100}\n"
+            f"@unmapped/{lane+1} extra\n{'N'*100}\n+\n{'I'*100}\n")
+    for paired in (False, True):
+        files = [str(p)+","+str(p) for p in lanes[:1+paired]]
+        prefix = str(root / ("attrs-pe." if paired else "attrs-se."))
+        run("--genomeDir", index, "--readFilesIn", *files, "--runThreadN", 4,
+            "--outFileNamePrefix", prefix, "--outSAMattributes", "NM", "MD", "MC", "HI",
+            "--outSAMattrRGline", "ID:first", "SM:a", ",", "ID:second", "SM:b",
+            "--outSAMattrIHstart", 0, "--outSAMmapqUnique", 42, "--outReadsUnmapped", "Fastx",
+            "--outSAMorder", "PairedKeepInputOrder")
+        output = [r.split("\t") for r in records(Path(prefix+"Aligned.out.sam"))]
+        assert len(output) == 2*(1+paired)
+        for i,r in enumerate(output):
+            assert r[0] == "mapped" and int(r[1]) & 512 and r[4] == "42"
+            rg = "first" if i < 1+paired else "second"
+            assert r[11:] == ["NM:i:0", "MD:Z:100", *(["MC:Z:100M"] if paired else []),
+                              "HI:i:0", "RG:Z:"+rg], r
+        for m in range(1+paired):
+            fastq = Path(prefix+"Unmapped.out.mate"+str(m+1)).read_text().splitlines()
+            assert fastq == [f"@unmapped {m}:N: " + (" 00" if paired else ""),
+                             "N"*100, "+", "I"*100]*2
     # Exercise multiple batches, all IO aliases, normal/profile paths and PE.
     for mate_number, mate in enumerate(mates):
         with mate.open("w") as out:

@@ -29,6 +29,7 @@ struct SamRecord {
     std::int64_t template_length;
     std::string sequence, quality; // Already oriented; '*' is preserved literally.
     std::vector<SamAuxField> tags;
+    std::uint32_t read_origin=0; // Offset in the oriented read pair for rB, including the spacer.
 };
 struct UnmappedFastxRecord { MateId mate; std::string encoded_record; };
 struct OutputDisposition {

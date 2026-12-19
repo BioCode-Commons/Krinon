@@ -55,6 +55,7 @@ SamRecord unmappedRecord(const PreparedReadPair& read, MateId mate,
     record.mate = mate;
     record.qname = read.output_name;
     record.flag = 0x1 | 0x4 | (index == 0 ? 0x40 : 0x80);
+    if (read.original.legacy_read_filter=='Y') record.flag |= 0x200;
     if (!other_mapped) record.flag |= 0x8;
     else if (best) {
         const auto strand = static_cast<unsigned>(best->orientation);
@@ -161,6 +162,7 @@ public:
                 record.flag = 0x1 | (proper ? 0x2 : 0) |
                     (both ? 0 : 0x8) | (mate_index == 0 ? 0x40 : 0x80) |
                     (selected.primary ? 0 : 0x100);
+                if (read.original.legacy_read_filter=='Y') record.flag |= 0x200;
                 record.flag |= mate_index == 0 ? strand*0x10 : (1-strand)*0x10;
                 if (both) record.flag |= mate_index == 0 ?
                     (1-strand)*0x20 : strand*0x20;
@@ -172,6 +174,7 @@ public:
                 const auto local_origin = c.blocks[begin].read_start.value <
                     read.mapping.view().mates[left_mate].clipped_length ? 0 :
                     read.mapping.view().mates[left_mate].clipped_length+1;
+                record.read_origin=local_origin;
                 const auto local_start = c.blocks[begin].read_start.value-local_origin;
                 addCigar(record.cigar, local_start, 'S');
                 for (std::size_t i = begin; i <= end; ++i) {

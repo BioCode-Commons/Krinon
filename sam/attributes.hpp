@@ -1,0 +1,33 @@
+#pragma once
+
+#include "config.hpp"
+#include "model.hpp"
+#include "../reference/view.hpp"
+
+#include <unordered_map>
+
+namespace krinon::star2711b {
+
+struct SamAttributes {
+    std::vector<std::string> tags{"NH","HI","AS","nM"};
+    std::uint32_t hi_start=1,unique_mapq=255,flag_and=65535,flag_or=0;
+    std::uint64_t max_hits=UINT64_MAX;
+    std::string separators="/";
+    bool bam=false, number=false, strand=false, fastx=false, custom=false;
+    std::vector<std::string> groups,group_ids,comments;
+    std::string hd,pg;
+    void header(SamConfig&) const;
+};
+
+class AttributeWriter {
+public:
+    AttributeWriter(const SamAttributes&,ReferenceView);
+    void apply(FragmentId,std::vector<SamRecord>&) const;
+private:
+    const SamAttributes& settings_;
+    ReferenceView ref_;
+    std::unordered_map<std::string_view,std::uint64_t> starts_;
+    bool distance_=false, junctions_=false, blocks_=false, mate_cigar_=false;
+};
+
+} // namespace krinon::star2711b

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../common/barcode.hpp"
+#include "../common/fastx.hpp"
 
 #include <optional>
 
@@ -29,8 +30,10 @@ struct OutputBatch {
     std::string data;
     std::vector<RecordLocation> locations;
     BarcodeBatch barcodes;
+    OriginalReads originals;
     std::string transcript_data;
     unsigned worker=0;
+    std::uint32_t file_group=0;
 };
 class IOutputSink {
 public:

@@ -14,6 +14,7 @@ int main(int argc, char** argv) {
                      "Also accepts: genomeGenerate, build-index.\n"
                      "Align reads: [--runMode alignReads] --genomeDir DIR --readFilesIn MATE1.fastq [MATE2.fastq] --runThreadN N --outFileNamePrefix PREFIX\n"
                      "Output: --outSAMtype SAM|None|BAM [Unsorted] [SortedByCoordinate]; --outBAMcompression -1..9; --outSAMmode Full|NoQS|None; --outSAMunmapped None|Within; --outSAMorder Paired|PairedKeepInputOrder.\n"
+                     "Tags: --outSAMattributes Standard|None|All|TAG... --outSAMattrRGline ID:NAME [SM:SAMPLE] --outSAMstrandField intronMotif --outReadsUnmapped Fastx.\n"
                      "Cell filtering: --runMode soloCellFiltering RAW_DIR OUTPUT_PREFIX --soloCellFilter TopCells N|CellRanger2.2|EmptyDrops_CR.\n"
                      "Quantification: --quantMode GeneCounts TranscriptomeSAM, --soloType CB_UMI_Simple --soloCBwhitelist FILE [--soloFeatures Gene GeneFull].\n"
                      "Splice junctions: --twopassMode Basic [--twopass1readsN N], --sjdbFileChrStartEnd FILE..., --sjdbGTFfile GTF, --sjdbOverhang N.\n"

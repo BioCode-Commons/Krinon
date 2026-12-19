@@ -6,6 +6,12 @@
 namespace krinon::star2711b {
 
 namespace {
+char readFilter(std::string_view header,std::size_t end) {
+    if (end>=header.size()) return 'N';
+    const auto field=header.find_first_not_of(" \t",end);
+    return field<header.size() && header.substr(field+1,3)==":Y:" ? 'Y' : 'N';
+}
+
 BaseCode encode(char base) {
     switch (base) {
     case 'A': case 'a': return BaseCode::A;
@@ -38,9 +44,10 @@ PreparedSingleRead prepareSingleFastq(std::string header, std::string sequence,
     read.budget = ReadBudget{std::min<std::uint64_t>(10,
         std::uint64_t(sequence.size()*0.3)), sequence.size(), sequence.size(),
         sequence.size()};
+    const auto filter=readFilter(header,name_end);
     RawMate raw{std::move(header), std::move(sequence), quality, {}};
     RawSingleRead original{read.fragment, FastxFormat::Fastq,
-                           std::move(raw), 'N'};
+                           std::move(raw), filter};
     return PreparedSingleRead{std::move(original), std::move(name), std::move(quality),
                               SingleMappingRead::fromPrepared(std::move(read))};
 }
@@ -80,9 +87,10 @@ PreparedReadPair preparePairedFastq(std::string header1, std::string sequence1,
     read.budget = ReadBudget{std::min<std::uint64_t>(10,
         std::uint64_t(biological*0.3)), read.encoded[0].size(), biological,
         biological};
+    const auto filter=readFilter(header1,name_end);
     RawReadPair original{read.fragment, FastxFormat::Fastq,
         {RawMate{std::move(header1), std::move(sequence1), quality1, {}},
-         RawMate{std::move(header2), std::move(sequence2), quality2, {}}}, 'N'};
+         RawMate{std::move(header2), std::move(sequence2), quality2, {}}}, filter};
     return PreparedReadPair{std::move(original), std::move(name), {std::move(quality1), std::move(quality2)},
                             PairedMappingRead::fromPrepared(std::move(read))};
 }
