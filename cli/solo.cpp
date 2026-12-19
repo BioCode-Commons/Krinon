@@ -30,7 +30,7 @@ void parseSoloOption(SoloOptions& o,std::string_view flag,int argc,char** argv,i
     else if (flag=="--soloUMIstart") number(o.umi_start);
     else if (flag=="--soloUMIlen") number(o.umi_len);
     else if (flag=="--soloBarcodeReadLength") number(o.read_length);
-    else if (flag=="--soloBarcodeMate") { if (next()!="0") throw fail(); }
+    else if (flag=="--soloBarcodeMate") number(o.barcode_mate);
     else if (flag=="--soloCBtype") { if (next()!="Sequence") throw fail(); }
     else if (flag=="--soloStrand") {
         const auto s=next();
@@ -143,7 +143,12 @@ void prepareSolo(SoloOptions& o,std::vector<std::string>& files) {
             throw std::invalid_argument("CB_samTagOut requires --soloCBmatchWLtype Exact or 1MM");
         o.gene=o.full=false;
     }
-    if (files.size()<2 || o.whitelist.empty() || o.whitelist=="-")
+    if (o.barcode_mate) {
+        if (o.tag_only || files.size()>2 || o.barcode_mate>files.size())
+            throw std::invalid_argument("--soloBarcodeMate requires an RNA mate and CB_UMI_Simple");
+        o.read_length=0;
+    }
+    if ((!o.barcode_mate && files.size()<2) || o.whitelist.empty() || o.whitelist=="-")
         throw std::invalid_argument("provide a barcode FASTQ and --soloCBwhitelist FILE or None");
     if (!o.cb_start || !o.cb_len || o.cb_len>31 || !o.umi_start || !o.umi_len || o.umi_len>16)
         throw std::invalid_argument("invalid barcode or UMI position or length");
@@ -153,6 +158,7 @@ void prepareSolo(SoloOptions& o,std::vector<std::string>& files) {
     const auto end=std::max(std::uint64_t(o.cb_start)+o.cb_len,std::uint64_t(o.umi_start)+o.umi_len)-1;
     if ((o.read_length && end>o.read_length) || end>1000000)
         throw std::invalid_argument("barcode or UMI outside barcode read");
+    if (o.barcode_mate) return;
     std::string_view list=files.back();
     for (;;) {
         const auto pos=list.find(',');

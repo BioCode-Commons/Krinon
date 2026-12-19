@@ -76,7 +76,7 @@ target_link_libraries(krinon_stitching PUBLIC krinon_reference)
 add_library(krinon_selection STATIC selection/star_select.cpp)
 target_link_libraries(krinon_selection PUBLIC krinon_contracts)
 
-add_library(krinon_input STATIC reads/dispatch.cpp reads/fastq.cpp reads/fastq_prepare.cpp reads/stream.cpp)
+add_library(krinon_input STATIC reads/dispatch.cpp reads/fastq.cpp reads/fastq_prepare.cpp reads/clip.cpp reads/stream.cpp)
 target_link_libraries(krinon_input PUBLIC krinon_contracts)
 add_library(krinon_sam STATIC sam/attributes.cpp sam/encode.cpp sam/star_single.cpp sam/star_paired.cpp)
 target_link_libraries(krinon_sam PUBLIC krinon_contracts)
@@ -129,7 +129,7 @@ add_library(krinon_runtime STATIC runtime/planner.cpp)
 target_link_libraries(krinon_runtime PUBLIC krinon_se krinon_pe krinon_reference_service)
 
 add_executable(krinon-refactored cli/main.cpp cli/genome_generate.cpp
-    cli/align_single.cpp cli/align_paired.cpp cli/align_reads.cpp cli/solo.cpp cli/sam_options.cpp cli/input_options.cpp cli/align_options.cpp)
+    cli/align_single.cpp cli/align_paired.cpp cli/align_reads.cpp cli/solo.cpp cli/sam_options.cpp cli/input_options.cpp cli/align_options.cpp cli/clip_options.cpp)
 target_link_libraries(krinon-refactored PRIVATE krinon_runtime krinon_sa_index)
 
 include(tools/CMakeLists.txt)

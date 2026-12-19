@@ -124,7 +124,8 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& request_options) {
         auto selector = makeStarAlignmentSelector();
         const auto selection = options.align.selection;
         const auto filter = options.align.filter;
-        const MismatchBudget mismatches{filter.outFilterMismatchNmax,filter.outFilterMismatchNoverReadLmax};
+        const FastqPreparation preparation{filter.outFilterMismatchNmax,
+            filter.outFilterMismatchNoverReadLmax,options.reads.clipping.get()};
         auto sam = defaultStarSamConfig();
         sam.unmapped_within = options.outSAMunmappedWithin;
         sam.outSAMorder = options.outSAMorder;
@@ -158,7 +159,7 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& request_options) {
         input_spec.readFilesCommand=options.reads.command;
         input_spec.quality_shift=options.reads.quality_shift;
         input_spec.capture_originals=options.attributes.fastx;
-        addBarcodeInputs(input_spec,options.quant.solo);
+        addBarcodeInputs(input_spec,options.quant.solo,options.reads);
         auto source = checked(input_backend.open(input_spec));
         const auto mapping_started = std::chrono::system_clock::now();
         auto sink = checked(openAlignmentSink(
@@ -174,7 +175,7 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& request_options) {
         auto report = checked(runParallelAlignment(*source, *sink, sam_header,
             sj_config, *reference->view().metadata, options.threads, 1ULL<<20,
             std::move(workspace),
-            [pipeline=std::move(pipeline),mismatches](RawFragment&& raw, StageWorkspace& workspace,
+            [pipeline=std::move(pipeline),preparation](RawFragment&& raw, StageWorkspace& workspace,
                        LegacyRandomState& rng) -> Result<FragmentEffects> {
                 if (raw.layout != Layout::PE || !raw.mates[0] || !raw.mates[1])
                     return Failure{ErrorKind::Input, Stage::Input, raw.id, 1,
@@ -183,7 +184,7 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& request_options) {
                 auto& second = *raw.mates[1];
                 auto read = preparePairedFastq(std::move(first.header), std::move(first.sequence),
                     std::move(*first.quality), std::move(second.header), std::move(second.sequence),
-                    std::move(*second.quality), raw.id.ordinal, mismatches);
+                    std::move(*second.quality), raw.id.ordinal, preparation);
                 return pipeline->computePair(std::move(read), workspace, rng);
             }));
         return PairedSamReport{report.fragments,report.sam_records,

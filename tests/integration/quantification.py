@@ -51,6 +51,21 @@ with tempfile.TemporaryDirectory() as tmp:
     assert matrix("Gene/filtered") == ["1 1 1", "1 1 3"]
     assert matrix("GeneFull/raw") == ["1 3 2", "1 1 4", "1 3 2"]
     assert not (root / "Aligned.out.sam").exists()
+    # A barcode in the same FASTQ is read in original coordinates even for
+    # a clipped read. The clipped region must be excluded from RNA Q30.
+    embedded = ["--readFilesIn", "combined.fq", *args[3:], "--soloBarcodeMate", 1]
+    combined = root / "combined.fq"
+    combined.write_text("".join(
+        f"@r{i}\n{bc}{genome[pos:pos+100]}\n+\n{'!'*8}{'I'*100}\n"
+        for i, bc in enumerate(cb) for pos in [4000 if i == 8 else 1300]))
+    run(*embedded, ok=False)
+    run(*embedded, "--clip5pNbases", 8, "--soloUMIdedup", "Exact")
+    assert matrix("Gene/raw") == ["1 3 2", "1 1 3", "1 3 2"]
+    summary = (root / "Solo.out/Gene/Summary.csv").read_text()
+    assert "Q30 Bases in RNA read,1" in summary and "Q30 Bases in CB+UMI,0" in summary, summary
+    combined.write_text("@short\nACG\n+\nIII\n")
+    run(*embedded, "--clip5pNbases", 8)
+    assert matrix("Gene/raw") == ["1 3 0"]
     run(*args, "--twopassMode", "Basic")
     assert matrix("Gene/raw") == ["1 3 2", "1 1 2", "1 3 2"]
     assert not (root / "_STARpass1" / "Solo.out").exists()

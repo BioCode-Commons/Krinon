@@ -30,6 +30,7 @@ struct SoloOptions {
     std::vector<std::string> raw_tags;
     std::vector<std::filesystem::path> files;
     std::filesystem::path whitelist;
+    unsigned barcode_mate=0;
     unsigned cb_start=1, cb_len=16, umi_start=17, umi_len=10, read_length=1;
     unsigned strand=1; // unstranded, forward, reverse
     bool gene=true, full=false;

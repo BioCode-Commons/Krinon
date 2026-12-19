@@ -177,7 +177,9 @@ public:
                     read.mapping.view().mates[left_mate].clipped_length ? 0 :
                     read.mapping.view().mates[left_mate].clipped_length+1;
                 record.read_origin=local_origin;
-                const auto local_start = c.blocks[begin].read_start.value-local_origin;
+                const auto& clip=read.mapping.view().mates[mate_index].clipping;
+                const auto trim=mate_index==strand ? clip.total_5p : clip.total_3p;
+                const auto local_start = trim+c.blocks[begin].read_start.value-local_origin;
                 addCigar(record.cigar, local_start, 'S');
                 for (std::size_t i = begin; i <= end; ++i) {
                     if (i > begin) {
@@ -196,12 +198,13 @@ public:
                 const auto local_end = c.blocks[end].read_start.value+
                     c.blocks[end].length-local_origin;
                 addCigar(record.cigar,
-                    read.original.mates[mate_index].sequence.size()-local_end, 'S');
+                    read.original.mates[mate_index].sequence.size()-local_end-trim, 'S');
                 if (both) {
                     record.rnext = "=";
                     record.mate_position_1based = c.blocks[group == 0 ?
                         first_last+1 : 0].genome_start.value+1-c.chromosome_start;
                     record.template_length = group == 0 ? span : -std::int64_t(span);
+                    record.negative_zero_tlen = group != 0 && span == 0;
                 } else record.rnext = "*";
                 const auto& raw = read.original.mates[mate_index];
                 record.sequence = mate_index == strand ? raw.sequence :

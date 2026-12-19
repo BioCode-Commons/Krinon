@@ -33,7 +33,9 @@ void appendRecord(std::string& output, const SamRecord& record) {
     }
     output += '\t'; output += record.rnext;
     output += '\t'; appendNumber(output, record.mate_position_1based);
-    output += '\t'; appendNumber(output, record.template_length);
+    output += '\t';
+        if (record.negative_zero_tlen) output += '-';
+        appendNumber(output, record.template_length);
     output += '\t'; output += record.sequence;
     output += '\t'; output += record.quality;
     for (const auto& tag : record.tags) {

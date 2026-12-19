@@ -244,7 +244,7 @@ public:
                     batch.originals.first=ordinal_;
                     batch.originals.reads.resize(n);
                 }
-                if (barcode) {
+                if (barcode || spec_.barcode.mate) {
                     batch.barcodes.first=ordinal_;
                     batch.barcodes.reads.reserve(n);
                 }
@@ -259,7 +259,7 @@ public:
                             throw std::runtime_error("mixed mate formats");
                         fragment.mates[m]=std::move(input[m][j]);
                     }
-                    prepareRecord(batch,fragment,spec_.separators,spec_.capture_originals,barcode,spec_.quality_shift);
+                    prepareRecord(batch,fragment,spec_.separators,spec_.capture_originals,barcode,spec_.quality_shift,spec_.barcode);
                     if (barcode) {
                         auto& tag=input[mates_][j];
                         if (tag.header.front()!='@') throw std::runtime_error("barcode input requires FASTQ");

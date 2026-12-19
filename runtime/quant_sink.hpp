@@ -4,6 +4,7 @@
 #include "quant_config.hpp"
 #include "../reads/input_config.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 
 namespace krinon::star2711b {
@@ -12,8 +13,16 @@ std::unique_ptr<IOutputSink> attachQuantification(std::unique_ptr<IOutputSink>,
     const QuantOptions&, ReferenceView, const std::filesystem::path& annotation,
     const std::string& prefix, unsigned threads);
 
-inline void addBarcodeInputs(InputSpec& input, const SoloOptions& solo) {
+inline void addBarcodeInputs(InputSpec& input, const SoloOptions& solo, const ReadOptions& reads) {
     if (!solo.enabled) return;
+    input.barcode.clipping=reads.clipping;
+    if (solo.barcode_mate) {
+        input.barcode.mate=solo.barcode_mate;
+        input.barcode.length=std::max(solo.cb_start+solo.cb_len,solo.umi_start+solo.umi_len)-1;
+        for (const auto& tag : solo.raw_tags)
+            if (tag=="sS" || tag=="sQ") input.barcode.length=std::string::npos;
+        return;
+    }
     if (solo.files.size()!=input.groups.size())
         throw std::invalid_argument("one barcode FASTQ required per input group");
     for (std::size_t i=0; i<input.groups.size(); ++i) input.groups[i].barcode=solo.files[i];

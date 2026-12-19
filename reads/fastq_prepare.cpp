@@ -24,8 +24,10 @@ BaseCode encode(char base) {
 
 } // namespace
 
-PreparedSingleRead prepareSingleFastq(std::string header, std::string sequence,
-                           std::string quality, std::uint64_t ordinal, MismatchBudget limits) {
+PreparedSingleRead prepareSingleFastq(std::string header, std::string raw_sequence,
+                           std::string quality, std::uint64_t ordinal, FastqPreparation limits) {
+    ClipState clip{};
+    const auto sequence=limits.prepare(raw_sequence,0,clip);
     const auto name_end = header.find_first_of(" \t");
     auto name = header.substr(1, name_end == std::string::npos ?
                                    std::string::npos : name_end-1);
@@ -33,7 +35,7 @@ PreparedSingleRead prepareSingleFastq(std::string header, std::string sequence,
     read.encoded[0].reserve(sequence.size());
     read.encoded[1].reserve(sequence.size());
     read.fragment = FragmentId{0, ordinal};
-    read.mates.push_back(PreparedMate{sequence.size(), sequence.size(), {},
+    read.mates.push_back(PreparedMate{raw_sequence.size(), sequence.size(), clip,
         ReadRange{ReadOffset{0}, ReadOffset{sequence.size()}}, false});
     for (const auto base : sequence) read.encoded[0].push_back(encode(base));
     for (const auto base : read.encoded[0]) {
@@ -41,10 +43,10 @@ PreparedSingleRead prepareSingleFastq(std::string header, std::string sequence,
         read.encoded[1].push_back(code < 4 ? static_cast<BaseCode>(code^3) : base);
     }
     read.encoded[2].assign(read.encoded[1].rbegin(), read.encoded[1].rend());
-    read.budget = ReadBudget{limits.forLength(sequence.size()), sequence.size(), sequence.size(),
+    read.budget = ReadBudget{limits.forLength(sequence.size()), sequence.size(), raw_sequence.size(),
         sequence.size()};
     const auto filter=readFilter(header,name_end);
-    RawMate raw{std::move(header), std::move(sequence), quality, {}};
+    RawMate raw{std::move(header), std::move(raw_sequence), quality, {}};
     RawSingleRead original{read.fragment, FastxFormat::Fastq,
                            std::move(raw), filter};
     return PreparedSingleRead{std::move(original), std::move(name), std::move(quality),
@@ -52,10 +54,13 @@ PreparedSingleRead prepareSingleFastq(std::string header, std::string sequence,
 }
 
 
-PreparedReadPair preparePairedFastq(std::string header1, std::string sequence1,
+PreparedReadPair preparePairedFastq(std::string header1, std::string raw_sequence1,
                          std::string quality1, std::string header2,
-                         std::string sequence2,
-                         std::string quality2, std::uint64_t ordinal, MismatchBudget limits) {
+                         std::string raw_sequence2,
+                         std::string quality2, std::uint64_t ordinal, FastqPreparation limits) {
+    ClipState clip1{},clip2{};
+    const auto sequence1=limits.prepare(raw_sequence1,0,clip1);
+    const auto sequence2=limits.prepare(raw_sequence2,1,clip2);
     const auto name_end = header1.find_first_of(" \t");
     auto name = header1.substr(1, name_end == std::string::npos ?
                                    std::string::npos : name_end-1);
@@ -65,7 +70,7 @@ PreparedReadPair preparePairedFastq(std::string header1, std::string sequence1,
     read.encoded[0].reserve(combined_length);
     read.encoded[1].reserve(combined_length);
     read.fragment = FragmentId{0, ordinal};
-    read.mates.push_back(PreparedMate{sequence1.size(), sequence1.size(), {},
+    read.mates.push_back(PreparedMate{raw_sequence1.size(), sequence1.size(), clip1,
         ReadRange{ReadOffset{0}, ReadOffset{sequence1.size()}}, false});
     for (const auto base : sequence1) read.encoded[0].push_back(encode(base));
     read.encoded[0].push_back(BaseCode::MateSpacer);
@@ -74,7 +79,7 @@ PreparedReadPair preparePairedFastq(std::string header1, std::string sequence1,
         read.encoded[0].push_back(code < 4 ? static_cast<BaseCode>(code^3) :
                                   BaseCode::N);
     }
-    read.mates.push_back(PreparedMate{sequence2.size(), sequence2.size(), {},
+    read.mates.push_back(PreparedMate{raw_sequence2.size(), sequence2.size(), clip2,
         ReadRange{ReadOffset{sequence1.size()+1},
                   ReadOffset{read.encoded[0].size()}}, true});
     for (const auto base : read.encoded[0]) {
@@ -83,12 +88,12 @@ PreparedReadPair preparePairedFastq(std::string header1, std::string sequence1,
     }
     read.encoded[2].assign(read.encoded[1].rbegin(), read.encoded[1].rend());
     const auto biological = sequence1.size()+sequence2.size();
-    read.budget = ReadBudget{limits.forLength(biological), read.encoded[0].size(), biological,
-        biological};
+    read.budget = ReadBudget{limits.forLength(biological), read.encoded[0].size(),
+        raw_sequence1.size()+raw_sequence2.size(), biological};
     const auto filter=readFilter(header1,name_end);
     RawReadPair original{read.fragment, FastxFormat::Fastq,
-        {RawMate{std::move(header1), std::move(sequence1), quality1, {}},
-         RawMate{std::move(header2), std::move(sequence2), quality2, {}}}, filter};
+        {RawMate{std::move(header1), std::move(raw_sequence1), quality1, {}},
+         RawMate{std::move(header2), std::move(raw_sequence2), quality2, {}}}, filter};
     return PreparedReadPair{std::move(original), std::move(name), {std::move(quality1), std::move(quality2)},
                             PairedMappingRead::fromPrepared(std::move(read))};
 }

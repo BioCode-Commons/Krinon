@@ -15,7 +15,7 @@ Result<StatsDelta> deriveStatistics(const MappingRead& read,
     StatsDelta delta{};
     delta.reads = 1;
     for (const auto& mate : read.mates)
-        delta.read_bases += mate.original_length;
+        delta.read_bases += mate.clipped_length;
 
     switch (decision.reason) {
     case UnmappedReason::None: break;
@@ -148,7 +148,7 @@ std::string formatStarFinalStatistics(const StatsDelta& stats,
     value("Number of splices: Non-canonical |\t", splice[0]);
     percent("Mismatch rate per base, % |\t",
             stats.mapped_bases == 0 ?
-                std::numeric_limits<double>::quiet_NaN() :
+                -std::numeric_limits<double>::quiet_NaN() :
                 percentage(stats.mismatches, stats.mapped_bases));
     percent("Deletion rate per base |\t",
             percentage(stats.deletion_bases, stats.mapped_bases));

@@ -1,5 +1,6 @@
 #include "align_reads.hpp"
 #include "align_options.hpp"
+#include "clip_options.hpp"
 #include "solo.hpp"
 #include "sam_options.hpp"
 #include "input_options.hpp"
@@ -28,6 +29,7 @@ int runAlignReads(int argc, char** argv) {
         krinon::star2711b::QuantOptions quant;
         krinon::star2711b::SamAttributes attributes;
         krinon::star2711b::InputOptions input;
+        krinon::star2711b::ClipOptions clip;
         krinon::star2711b::AlignConfig align;
         auto& annotation=junctions.annotation;
         bool disable_output = false;
@@ -51,6 +53,8 @@ int runAlignReads(int argc, char** argv) {
                     throw std::invalid_argument("--readFilesIn requires one or two RNA FASTQ paths and an optional barcode FASTQ");
             } else if (flag.starts_with("--readFiles") || flag=="--outQSconversionAdd") {
                 input.parse(flag,argc,argv,i);
+            } else if (flag.starts_with("--clip")) {
+                clip.parse(flag,argc,argv,i);
             } else if (flag.starts_with("--solo")) {
                 krinon::star2711b::parseSoloOption(quant.solo,flag,argc,argv,i);
             } else if (flag == "--quantMode") {
@@ -211,6 +215,14 @@ int runAlignReads(int argc, char** argv) {
         input.prepare(readFilesIn,attributes,junctions.two_pass);
         if (readFilesIn.empty()) throw std::invalid_argument("--readFilesIn is required");
         krinon::star2711b::prepareSolo(quant.solo,readFilesIn);
+        input.reads.clipping=clip.build(readFilesIn.size());
+        if (quant.solo.enabled && quant.solo.barcode_mate) {
+            const auto m=quant.solo.barcode_mate-1;
+            const auto& clipping=input.reads.clipping;
+            if (!clipping || (!clipping->mates[m].ends[0].fixed_bases &&
+                              !clipping->mates[m].ends[1].fixed_bases))
+                throw std::invalid_argument("clip --soloBarcodeMate with --clip5pNbases or --clip3pNbases");
+        }
         if (profile && readFilesIn.size() == 2)
             throw std::invalid_argument("--profile-stages currently supports single-end reads only");
         if (junctions.pass1_limit && !junctions.two_pass)

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "defaults.hpp"
+#include "../reads/clip.hpp"
 #include "../splice_junction/star_junction.hpp"
 #include "../window/config.hpp"
 

@@ -125,7 +125,8 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
             else std::fprintf(stderr, "candidate requested=anchor-pair actual=legacy reason=profile_or_threads\n");
         }
         const auto filter = options.align.filter;
-        const MismatchBudget mismatches{filter.outFilterMismatchNmax,filter.outFilterMismatchNoverReadLmax};
+        const FastqPreparation preparation{filter.outFilterMismatchNmax,
+            filter.outFilterMismatchNoverReadLmax,options.reads.clipping.get()};
         auto sam = defaultStarSamConfig();
         sam.unmapped_within = options.outSAMunmappedWithin;
         sam.outSAMorder = options.outSAMorder;
@@ -159,7 +160,7 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
             input_spec.readFilesCommand=options.reads.command;
             input_spec.quality_shift=options.reads.quality_shift;
             input_spec.capture_originals=options.attributes.fastx;
-            addBarcodeInputs(input_spec,options.quant.solo);
+            addBarcodeInputs(input_spec,options.quant.solo,options.reads);
             auto source = checked(input_backend.open(input_spec));
             const auto mapping_started = std::chrono::system_clock::now();
             auto sink = checked(openAlignmentSink(
@@ -175,13 +176,13 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
             auto aligned = checked(runParallelAlignment(*source, *sink, sam_header,
                 sj_config, *reference->view().metadata, options.threads, 1ULL<<20,
                 std::move(workspace),
-                [pipeline=std::move(pipeline),mismatches](RawFragment&& raw, StageWorkspace& workspace,
+                [pipeline=std::move(pipeline),preparation](RawFragment&& raw, StageWorkspace& workspace,
                            LegacyRandomState& rng) -> Result<FragmentEffects> {
                     // The local FASTQ source was opened with Layout::SE: it constructs
                     // exactly mate 0 with quality after validating each external record.
                     auto& mate = *raw.mates[0];
                     auto read = prepareSingleFastq(std::move(mate.header), std::move(mate.sequence),
-                                        std::move(*mate.quality), raw.id.ordinal, mismatches);
+                                        std::move(*mate.quality), raw.id.ordinal, preparation);
                     return pipeline->computeSingle(std::move(read), workspace, rng);
                 }));
             report.reads=aligned.fragments; report.records=aligned.sam_records;
@@ -199,7 +200,7 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
         input_spec.readFilesCommand=options.reads.command;
         input_spec.quality_shift=options.reads.quality_shift;
         input_spec.capture_originals=options.attributes.fastx;
-        addBarcodeInputs(input_spec,options.quant.solo);
+        addBarcodeInputs(input_spec,options.quant.solo,options.reads);
         auto source = checked(input_backend.open(input_spec));
         const auto mapping_started = std::chrono::system_clock::now();
         auto sink = checked(openAlignmentSink(
@@ -283,7 +284,7 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
                                 auto& mate = *raw.mates[0];
                                 const auto preparing = Clock::now();
                                 auto read = prepareSingleFastq(std::move(mate.header), std::move(mate.sequence),
-                                                    std::move(*mate.quality), raw.id.ordinal, mismatches);
+                                                    std::move(*mate.quality), raw.id.ordinal, preparation);
                                 timing.prepare_seconds += elapsed(preparing);
                                 CandidateSet candidates{};
                                 auto started = Clock::now();

@@ -181,6 +181,7 @@ public:
     ParallelFastqSource(const InputSpec& spec, std::uint64_t target, std::uint64_t limit)
         : layout_(spec.layout), barcode_(!spec.groups.empty() && !spec.groups[0].barcode.empty()),
           capture_originals_(spec.capture_originals),separators_(spec.separators),quality_shift_(spec.quality_shift),
+          barcode_input_(spec.barcode),
           mates_((spec.layout == Layout::PE ? 2 : 1) + barcode_),
           blocks_per_file_(mates_ == 3 ? 2 * window_blocks / 3 : window_blocks),
           batch_records_(std::clamp<std::uint64_t>(target / (mates_ * 384), 1, 4096)),
@@ -258,8 +259,8 @@ public:
                     std::optional<LineCursor> second, barcode;
                     if (layout_ == Layout::PE) second.emplace(*group.files[1], start * 4);
                     RawMate tag;
-                    if (barcode_) {
-                        barcode.emplace(*group.files[mates_-1], start * 4);
+                    if (barcode_ || barcode_input_.mate) {
+                        if (barcode_) barcode.emplace(*group.files[mates_-1], start * 4);
                         batch.barcodes.first = ordinal + start;
                         batch.barcodes.reads.reserve(count);
                     }
@@ -269,7 +270,7 @@ public:
                         auto& a = fragment.mates[0].emplace();
                         readRecord(first, a);
                         if (second) readRecord(*second, fragment.mates[1].emplace());
-                        prepareRecord(batch,fragment,separators_,capture_originals_,barcode_,quality_shift_);
+                        prepareRecord(batch,fragment,separators_,capture_originals_,barcode_,quality_shift_,barcode_input_);
                         if (barcode) {
                             readRecord(*barcode, tag);
                             if (quality_shift_) convertQuality(*tag.quality,quality_shift_);
@@ -445,6 +446,7 @@ private:
     bool barcode_,capture_originals_;
     std::string separators_;
     int quality_shift_;
+    BarcodeInput barcode_input_;
     unsigned mates_, blocks_per_file_;
     std::uint64_t batch_records_, limit_;
     std::vector<std::unique_ptr<Group>> groups_;

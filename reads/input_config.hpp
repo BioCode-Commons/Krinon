@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <memory>
 #include <string>
 #include <vector>
 #include "../common/types.hpp"
@@ -14,9 +15,16 @@ struct InputGroup {
     std::array<std::filesystem::path, 2> mate_paths; // Only [0] is used for SE.
     std::filesystem::path barcode;
 };
+struct ReadClipping;
 struct ReadOptions {
     std::vector<std::string> command;
     int quality_shift=0;
+    std::shared_ptr<const ReadClipping> clipping;
+};
+struct BarcodeInput {
+    unsigned mate=0; // 1-based embedded barcode, 0 for an external file
+    std::size_t length=0;
+    std::shared_ptr<const ReadClipping> clipping;
 };
 struct InputSpec {
     Layout layout;
@@ -26,6 +34,7 @@ struct InputSpec {
     int quality_shift=0;
     bool capture_originals=false;
     std::string separators; // Direct transport defaults to preserving the full header.
+    BarcodeInput barcode;
 };
 
 } // namespace krinon::star2711b

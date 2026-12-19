@@ -49,6 +49,23 @@ with tempfile.TemporaryDirectory(prefix="krinon-star-cli-") as temp:
                         "--genomeFastaFiles", str(fasta), "--genomeSAindexNbases", "3",
                         "--genomeChrBinNbits", "8", "--runThreadN", "2"],
                        cwd=root, check=True, capture_output=True, timeout=60)
+    # The SAM sequence spans the raw read. Only the insert contributes to mapping.
+    clipped = root / "clipped.fq"
+    tso = "AAGCAGTGGTATCAACGCAGAGTACATGGG"
+    adapter = "AGATCGGAAGAGCACACGTCTGAACTCCAGTCA"
+    for tail, options in [
+            (adapter[:25], ["--clip5pNbases", 29, "--clip5pAfterAdapterNbases", 1,
+                            "--clip3pAdapterSeq", adapter, "--clip3pAdapterMMp", 0]),
+            ("A"*25, ["--clipAdapterType", "CellRanger4"]),
+            ("A"*25, ["--clip5pNbases", 30, "--clip3pAdapterSeq", "polyA", "--clip3pAdapterMMp", 0])]:
+        seq = tso + genome[129:229] + tail
+        clipped.write_text("@test\n" + seq + "\n+\n" + "I"*len(seq) + "\n")
+        run("--genomeDir", index, "--readFilesIn", clipped, *options, cwd=root)
+        row, = records(root / "Aligned.out.sam")
+        fields = row.split("\t")
+        assert fields[3] == "130" and fields[5] == "30S100M25S" and fields[9] == seq, row
+    run("--genomeDir", index, "--readFilesIn", clipped, "--clip3pNbases", -2, ok=False, cwd=root)
+
     for paired in (False, True):
         reads = mates if paired else mates[:1]
         legacy = root / ("paired.sam" if paired else "single.sam")
@@ -135,6 +152,23 @@ with tempfile.TemporaryDirectory(prefix="krinon-star-cli-") as temp:
         lanes[lane].write_text(
             f"@mapped/{lane+1} {lane+1}:Y:0:ABC\n{seq}\n+\n{'I'*100}\n"
             f"@unmapped/{lane+1} extra\n{'N'*100}\n+\n{'I'*100}\n")
+    # The SAM sequence spans the raw read. Only the insert contributes to mapping.
+    clipped = root / "clipped.fq"
+    tso = "AAGCAGTGGTATCAACGCAGAGTACATGGG"
+    adapter = "AGATCGGAAGAGCACACGTCTGAACTCCAGTCA"
+    for tail, options in [
+            (adapter[:25], ["--clip5pNbases", 29, "--clip5pAfterAdapterNbases", 1,
+                            "--clip3pAdapterSeq", adapter, "--clip3pAdapterMMp", 0]),
+            ("A"*25, ["--clipAdapterType", "CellRanger4"]),
+            ("A"*25, ["--clip5pNbases", 30, "--clip3pAdapterSeq", "polyA", "--clip3pAdapterMMp", 0])]:
+        seq = tso + genome[129:229] + tail
+        clipped.write_text("@test\n" + seq + "\n+\n" + "I"*len(seq) + "\n")
+        run("--genomeDir", index, "--readFilesIn", clipped, *options, cwd=root)
+        row, = records(root / "Aligned.out.sam")
+        fields = row.split("\t")
+        assert fields[3] == "130" and fields[5] == "30S100M25S" and fields[9] == seq, row
+    run("--genomeDir", index, "--readFilesIn", clipped, "--clip3pNbases", -2, ok=False, cwd=root)
+
     for paired in (False, True):
         files = [str(p)+","+str(p) for p in lanes[:1+paired]]
         prefix = str(root / ("attrs-pe." if paired else "attrs-se."))
@@ -192,6 +226,23 @@ with tempfile.TemporaryDirectory(prefix="krinon-star-cli-") as temp:
                 seq=genome[offset:offset+100]
                 if mate_number: seq=revcomp(seq)
                 out.write(f"@r{i}/{mate_number+1}\n{seq}\n+\n{'I'*100}\n")
+    # The SAM sequence spans the raw read. Only the insert contributes to mapping.
+    clipped = root / "clipped.fq"
+    tso = "AAGCAGTGGTATCAACGCAGAGTACATGGG"
+    adapter = "AGATCGGAAGAGCACACGTCTGAACTCCAGTCA"
+    for tail, options in [
+            (adapter[:25], ["--clip5pNbases", 29, "--clip5pAfterAdapterNbases", 1,
+                            "--clip3pAdapterSeq", adapter, "--clip3pAdapterMMp", 0]),
+            ("A"*25, ["--clipAdapterType", "CellRanger4"]),
+            ("A"*25, ["--clip5pNbases", 30, "--clip3pAdapterSeq", "polyA", "--clip3pAdapterMMp", 0])]:
+        seq = tso + genome[129:229] + tail
+        clipped.write_text("@test\n" + seq + "\n+\n" + "I"*len(seq) + "\n")
+        run("--genomeDir", index, "--readFilesIn", clipped, *options, cwd=root)
+        row, = records(root / "Aligned.out.sam")
+        fields = row.split("\t")
+        assert fields[3] == "130" and fields[5] == "30S100M25S" and fields[9] == seq, row
+    run("--genomeDir", index, "--readFilesIn", clipped, "--clip3pNbases", -2, ok=False, cwd=root)
+
     for paired in (False, True):
         expected=None
         for threads, io, profile in ((1,"pread",False),(32,"pread",False),
