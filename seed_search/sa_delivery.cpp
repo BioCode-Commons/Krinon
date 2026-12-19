@@ -289,7 +289,7 @@ public:
         if (within>=overhang || within+piece.length<=overhang) return;
         const auto& junction=reference_->junctions()[synthetic_offset/stride];
         const auto donor_length=overhang-within;
-        appendBlock(piece,hit,junction.donor_sequence_begin.value+within,
+        appendBlock(piece,hit,junction.reported_intron.begin.value-donor_length,
                     donor_length,read_start,junction.id);
         appendBlock(piece,hit,junction.acceptor_sequence_begin.value,
                     piece.length-donor_length,read_start+donor_length,junction.id);

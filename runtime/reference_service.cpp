@@ -96,7 +96,7 @@ Result<ReferenceReady> GenomeReferenceService::applyAnnotations(
     auto prepared = std::get<PreparedJunctionDatabase>(std::move(prepared_result));
     const auto overhang = prepared.overhang;
     auto synthetic = makeSyntheticJunctionSequence(prepared.entries,
-        concrete->storage().forward, overhang);
+        concrete->storage().forward, overhang, concrete->storage().metadata.chromosomes);
     auto annotated = std::make_shared<const GenomeReferenceData>(concrete->storageLease(),
         std::move(prepared.entries), std::move(synthetic), overhang);
     auto saved = saveGenomeReference(*annotated, request.output_directory);

@@ -59,7 +59,7 @@ void insertRuntimeJunctions(const JunctionOptions& options, const std::filesyste
     };
     SuffixArrayIndexBackend backend;
     if (!std::equal(old.begin(),old.end(),db.entries.begin(),db.entries.end(),same)) {
-        auto sequence=makeSyntheticJunctionSequence(db.entries,reference->storage().forward,db.overhang);
+        auto sequence=makeSyntheticJunctionSequence(db.entries,reference->storage().forward,db.overhang,metadata.chromosomes);
         auto updated=std::make_shared<const GenomeReferenceData>(reference->storageLease(),
             std::move(db.entries),std::move(sequence),db.overhang);
         BackendOptions opts{"",0,{{"runThreadN",{},{std::to_string(threads)},"derived"}}};

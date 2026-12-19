@@ -54,3 +54,16 @@ with tempfile.TemporaryDirectory() as tmp:
     run(*args, "--twopass1readsN", 3, ok=False)
     run(*args, "--twopassMode", "Basic", "--twopass1readsN", 0, ok=False)
     run(*args, "--sjdbFileChrStartEnd", "missing.tab", ok=False)
+    # A one-base intron is valid in SJ.out.tab. Bases outside either
+    # chromosome end must be padding, not part of another chromosome.
+    (root / "edge.tab").write_text(
+        "chr1\t1\t1\t0\nchr1\t21\t201\t1\nchr1\t11000\t11970\t2\nchr1\t12000\t12000\t0\n")
+    edge = ["--sjdbFileChrStartEnd", "edge.tab", "--sjdbOverhang", 99]
+    align("edges.", *edge, "--sjdbInsertSave", "All")
+    run("--runMode", "genomeGenerate", "--genomeFastaFiles", "genome.fa",
+        "--genomeSAindexNbases", 5, "--genomeChrBinNbits", 10, "--genomeDir", "edge", *edge)
+    for file in ("reference.bin", "sjdbInfo.txt", "sjdbList.out.tab"):
+        assert (root / "edge" / file).read_bytes() == (root / "edges._STARgenome" / file).read_bytes()
+    assert align("h.", "--genomeDir", "edge") == align("i.", "--genomeDir", "edges._STARgenome")
+    (root / "reversed.tab").write_text("chr1\t12\t11\t0\n")
+    run(*args, "--sjdbFileChrStartEnd", "reversed.tab", "--sjdbOverhang", 99, ok=False)

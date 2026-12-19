@@ -66,8 +66,9 @@ Result<PreparedJunctionDatabase> GenomeJunctionPreparer::prepare(
         const auto window = std::get<SequenceWindow>(std::move(pinned));
         const auto bases = window.bases;
         const auto local_begin = begin - chr.start.value, local_end = end - chr.start.value;
-        const auto motif = motifOf(bases[local_begin], bases[local_begin+1],
-                                   bases[local_end-2], bases[local_end-1]);
+        const auto motif = local_begin+1<chr.length && local_end>=2 ?
+            motifOf(bases[local_begin],bases[local_begin+1],bases[local_end-2],bases[local_end-1]) :
+            Motif::Noncanonical;
         std::uint8_t left = 0, right = 0;
         while (left < 255 && local_begin > left && local_end > left &&
                validBase(bases[local_begin-1-left]) &&
@@ -110,17 +111,14 @@ Result<PreparedJunctionDatabase> GenomeJunctionPreparer::prepare(
         const auto& chr = reference.metadata->chromosomes[proposals[item.source].chromosome.value];
         const auto donor = item.reported.begin.value;
         const auto acceptor = item.reported.end.value;
-        if (donor < chr.start.value + config.sjdbOverhang ||
-            acceptor + config.sjdbOverhang > chr.start.value + chr.length)
-            return Failure{ErrorKind::Input, Stage::Sjdb, std::nullopt, 1,
-                           "junction overhang extends beyond chromosome"};
+        const auto left_bases=std::min<std::uint64_t>(config.sjdbOverhang,donor-chr.start.value);
         Strand strand = item.strand;
         if (strand == Strand::Unknown && item.motif != Motif::Noncanonical)
             strand = static_cast<int>(item.motif) % 2 ? Strand::Plus : Strand::Minus;
         const auto id = result.entries.size();
         result.entries.push_back(SjdbEntry{JunctionId{id}, item.second_pass,
             item.reported, strand, item.motif, item.left, item.right,
-            GenomeOffset{donor - config.sjdbOverhang}, GenomeOffset{acceptor}});
+            GenomeOffset{donor - left_bases}, GenomeOffset{acceptor}});
         result.winning_proposal_indices.push_back(item.source);
     }
     return result;

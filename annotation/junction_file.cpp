@@ -21,7 +21,9 @@ void readJunctions(std::vector<JunctionProposal>& proposals, const ReferenceMeta
         std::istringstream row(line);
         std::uint64_t begin, end;
         char direction;
-        if (!(row>>name>>begin>>end>>direction) || !begin || begin>=end)
+        // SJ.out.tab uses 1-based inclusive coordinates. A single annotated
+        // base becomes [begin-1,end) and must survive the second pass.
+        if (!(row>>name>>begin>>end>>direction) || !begin || begin>end)
             throw std::runtime_error("invalid junction in " + path.string()+" line "+std::to_string(line_number));
         const auto found=chromosomes.find(name);
         if (found==chromosomes.end()) continue;
