@@ -294,6 +294,71 @@ bool legacyBefore(const std::vector<std::uint32_t>& a, const std::vector<std::ui
 // Set to false to use the original longest-coverage rule for single reads.
 constexpr bool single_ordered_ties = true;
 
+// Entries [0, used) identify active paths in score order. The remaining
+// entries identify reusable path slots. Reordering one entry never moves
+// the fixed array of up to twenty alignment blocks.
+class ChimericOrder {
+    struct Entry {
+        std::uint64_t diagonals;
+        std::size_t slot;
+    };
+    std::vector<Entry> entries;
+    std::size_t used = 0;
+public:
+    std::size_t size() const { return used; }
+    std::size_t slot(std::size_t i) const { return entries[i].slot; }
+    void reset() {
+        used = 0;
+        entries.clear();
+    }
+    void retain(FinishedPath&& candidate, WorkVector<FinishedPath>& storage, std::size_t maximum) {
+        // Each aligned base must be covered on its own reference diagonal.
+        // Hash collisions can only add exact checks. Empty segments do not
+        // constrain coverage.
+        std::uint64_t mask = 0;
+        for (unsigned i = 0; i < candidate.blocks; ++i) {
+            const auto& x = candidate.segments[i];
+            if (x.length)
+                mask |= 1ULL << (((x.genome - x.read) * 0x9e3779b97f4a7c15ULL) >> 58);
+        }
+        for (std::size_t i = 0; i < used;) {
+            const auto key = entries[i];
+            const auto match = key.diagonals & mask;
+            if (match == key.diagonals || match == mask) {
+                const auto& old = storage[key.slot];
+                const auto shared = overlap(candidate, old);
+                if (shared == candidate.mapped && candidate.score < old.score) return;
+                if (shared == old.mapped) {
+                    std::move(entries.begin() + i + 1, entries.begin() + used, entries.begin() + i);
+                    entries[--used] = key;
+                    continue;
+                }
+            }
+            ++i;
+        }
+        const auto end = entries.begin() + used;
+        const auto pos = std::upper_bound(entries.begin(), end, candidate,
+            [&](const auto& c, const Entry& e) {
+                const auto& old = storage[e.slot];
+                return c.score > old.score || (c.score == old.score && c.genome_length < old.genome_length);
+            }) - entries.begin();
+        if (used == maximum) {
+            if (std::size_t(pos) == used) return;
+            --used;
+        }
+        if (used == entries.size()) {
+            storage.push_back(std::move(candidate));
+            entries.push_back({mask, used});
+        } else {
+            storage[entries[used].slot] = std::move(candidate);
+        }
+        const auto index = entries[used].slot;
+        std::move_backward(entries.begin() + pos, entries.begin() + used, entries.begin() + used + 1);
+        entries[pos] = {mask, index};
+        ++used;
+    }
+};
+
 class WindowResults {
 public:
     using Order = bool (*)(void*, std::uint64_t, std::uint64_t);
@@ -306,6 +371,7 @@ public:
     }
     void reset(const TransitionEngine& engine, bool direct = false) {
         direct_order = direct;
+        if (ranking) ranking->reset();
         maximum = engine.settings.common.alignTranscriptsPerWindowNmax;
         ordered_ties = engine.read.mates.size() == 1 ? single_ordered_ties : !engine.settings.join_collinear_seeds;
         storage.clear();
@@ -347,6 +413,7 @@ public:
     // just because a later arrival improves the best score.
     void retainMerged(FinishedPath&& candidate, const StitchCommonConfig& config, Score& mate_best) {
         mate_best = std::max(mate_best, candidate.score);
+        if (ranking) return ranking->retain(std::move(candidate), storage, maximum);
         const Score head = storage.empty() ? 0 : storage.front().score;
         if (!config.chimeric && std::int64_t(candidate.score) + config.outFilterMultimapScoreRange <
             std::min(head, mate_best)) return;
@@ -414,16 +481,20 @@ public:
         }
         complete();
     }
-    const FinishedPath& operator[](std::size_t position) const { return storage[position]; }
+    void indexChimericPaths() { ranking.emplace(); }
+    const FinishedPath& operator[](std::size_t position) const {
+        return storage[ranking ? ranking->slot(position) : position];
+    }
     Score bestScore() const { return best; }
     std::size_t capacity() const { return storage.capacity(); }
-    std::size_t size() const { return storage.size(); }
+    std::size_t size() const { return ranking ? ranking->size() : storage.size(); }
 private:
     std::size_t maximum = 0;
     Score best = 0;
     bool ordered_ties = false;
     bool direct_order = false;
     WorkVector<FinishedPath> storage;
+    std::optional<ChimericOrder> ranking;
     void* order_context = nullptr;
     Order witness_before = nullptr;
 };
@@ -1283,10 +1354,17 @@ Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceV
     // Use the cheap batch proof first. Only final-selection callers can
     // discard extra paired windows after the tighter capacity proof.
     // The exhaustive oracle must not share any window pruning with production.
-    const bool may_prune = !merged && !exhaustive && !config.chimeric && scratch.bound_applicable;
+    // For unmerged pairs the detector compares the best ordinary score to
+    // the biological length. Once the deficit is strictly below the required
+    // drop, no later window can make a chimeric search necessary again.
+    const bool conditional = config.chimeric && config.chimeric_min_drop > 0 && read.mates.size() == 2;
+    const bool may_prune = !merged && !exhaustive && (!config.chimeric || conditional) && scratch.bound_applicable;
+    const auto past_cutoff = [&](std::int64_t score) {
+        return score + config.chimeric_min_drop > std::int64_t(read.budget.biological_bases);
+    };
     bool prune_windows = may_prune && windows.windows.size() <= scratch.bound_window_limit;
     const bool single_bound = may_prune && read.mates.size() == 1;
-    const bool selected_only = may_prune && scratch.settings.selected_alignments_only &&
+    const bool selected_only = may_prune && (scratch.settings.selected_alignments_only || conditional) &&
         !scratch.tracing() && config.outFilterMultimapScoreRange >= 0;
     const bool prove_capacity = single_bound || selected_only;
     std::uint64_t remaining = 0;
@@ -1349,7 +1427,8 @@ Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceV
                 best = std::max<std::int64_t>(best, path.score);
         }
 #endif
-        if (prune_windows && (out.best || best > 0)) {
+        const bool ordinary = !config.chimeric || (selected_only && past_cutoff(best));
+        if (prune_windows && ordinary && (out.best || best > 0)) {
             const auto threshold = best - std::max(0, config.outFilterMultimapScoreRange);
             auto reward = scratch.positive_sj_bonus;
             auto required = threshold;
@@ -1431,7 +1510,7 @@ Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceV
             if (!merged || !stream) candidates.ordered.reserve(1);
             emit(path);
 #if !defined(KRINON_KEEP_SEPARATE_MATE_EXONS) && !defined(KRINON_KEEP_UNSELECTED_PATHS)
-        } else if (GraphWorkspace::direct_paired && selected_only && prune_windows &&
+        } else if (GraphWorkspace::direct_paired && selected_only && prune_windows && ordinary &&
                    window.seeds.size() == 2 && emitCompletePair(engine, scratch.positive_sj_bonus, emit)) {
             // The complete mates supplied the only eligible result.
 #endif
@@ -1443,7 +1522,17 @@ Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceV
 #endif
             else scratch.solve(engine, links);
             if (scratch.results.size() == 0) continue;
-            const auto count = scratch.results.size();
+            auto count = scratch.results.size();
+            if (conditional && selected_only && prune_windows) {
+                // Apply the cutoff only after all replacements in the current
+                // window. The capacity proof includes every discarded entry.
+                const auto top = std::max<std::int64_t>(best, scratch.results[0].score);
+                if (past_cutoff(top)) {
+                    const auto minimum = top - config.outFilterMultimapScoreRange;
+                    while (count && scratch.results[count - 1].score < minimum) --count;
+                    if (!count) continue;
+                }
+            }
             if (!merged || !stream) candidates.ordered.reserve(count);
             for (std::size_t i = 0; i < count; ++i) emit(scratch.results[i], i, count);
         }
@@ -1543,8 +1632,10 @@ public:
 #ifndef KRINON_KEEP_PAIRED_WINDOW_BOUND
         settings.selected_alignments_only = config.selected_alignments_only;
 #endif
-        return std::unique_ptr<StageWorkspace>(std::make_unique<GraphWorkspace>(std::string(reference.semantic_id),
-            std::move(settings), std::string(backendId())));
+        auto workspace = std::make_unique<GraphWorkspace>(std::string(reference.semantic_id),
+            std::move(settings), std::string(backendId()));
+        if (config.common.chimeric) workspace->results.indexChimericPaths();
+        return std::unique_ptr<StageWorkspace>(std::move(workspace));
     }
     Status stitchPair(const PairedMappingRead& read, const WindowBatch& windows, const ReferenceView& view,
         const PairedStitchConfig&, const ScoreConfig&, StageWorkspace& workspace, CandidateSet& out) const override {

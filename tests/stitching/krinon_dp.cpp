@@ -359,6 +359,11 @@ int main() {
             krinon_stitch::Settings short_settings{paired.common, score, paired.force_end_extension,
                 paired.alignMatesGapMax, paired.protrusion_bases_max};
             short_settings.join_collinear_seeds = false;
+            auto chim = short_read;
+            chim.common.chimeric = true;
+            auto chim_settings = short_settings;
+            chim_settings.common = chim.common;
+            auto chim_workspace = checked(krinon_pair->createWorkspace(chim, score, view, limits, {}));
             auto selected_config = short_read;
             selected_config.selected_alignments_only = true;
             auto selected_workspace = checked(krinon_pair->createWorkspace(selected_config, score, view, limits, {}));
@@ -446,6 +451,50 @@ int main() {
                 checked(krinon_pair->stitchPair(input, windows, view, selected_config, score, *selected_workspace, b));
                 compareSelection(input.view(), oracle, b, common.outFilterMultimapScoreRange);
                 ++cases;
+                checked(krinon_pair->stitchPair(input, windows, view, chim, score, *chim_workspace, b));
+                checked(krinon_stitch::exhaustiveReference(input.view(), windows, view, *reference, chim_settings, oracle));
+                if (snapshot(oracle) != snapshot(b))
+                    throw std::runtime_error("indexed chimeric candidates changed traversal order");
+                ++cases;
+            }
+        }
+        // A repetitive pair fills the cap with equal-score alternatives.
+        // Two windows exercise reuse after removals and replacement at capacity.
+        {
+            auto input = preparePairedFastq("@repeat/1", std::string(60, 'A'), std::string(60, 'I'),
+                "@repeat/2", std::string(60, 'T'), std::string(60, 'I'), cases);
+            AlignmentWindow window{};
+            window.alive = true;
+            for (unsigned i = 0; i < 12; ++i) window.seeds.push_back(seed(0, 710 + i, 60));
+            for (unsigned i = 0; i < 12; ++i) window.seeds.push_back(seed(61, 810 + i, 60, 1));
+            AlignmentWindow later{};
+            later.alive = true;
+            later.id = WindowId{1};
+            later.seeds.push_back(seed(0, 739, 60));
+            const WindowBatch batch{view.generation, {window, later}, {}};
+            for (auto limit : {1u, 3u, 32u, 100u}) {
+                PairedStitchConfig cfg{common, {}, 0, 0, false, false};
+                cfg.common.chimeric = true;
+                cfg.common.alignTranscriptsPerWindowNmax = limit;
+                cfg.common.alignTranscriptsPerReadNmax = 10000;
+                krinon_stitch::Settings full{cfg.common, score};
+                full.join_collinear_seeds = false;
+                CandidateSet expected;
+                checked(krinon_stitch::exhaustiveReference(input.mapping.view(), batch, view, *reference, full, expected));
+                if (!expected.best || expected.candidates.size() != limit + 1)
+                    throw std::runtime_error("chimeric retention fixture did not fill the window");
+                const int gap = int(input.mapping.view().budget.biological_bases) -
+                    expected.candidates[expected.best->value].metrics.score;
+                for (int drop : {0, gap, gap + 1, 20}) {
+                    cfg.common.chimeric_min_drop = drop;
+                    auto work = checked(krinon_pair->createWorkspace(cfg, score, view, limits, {}));
+                    CandidateSet actual;
+                    checked(krinon_pair->stitchPair(input.mapping, batch, view, cfg, score, *work, actual));
+                    if (drop <= gap && snapshot(actual) != snapshot(expected))
+                        throw std::runtime_error("chimeric score cutoff lost an eligible segment");
+                    compareSelection(input.mapping.view(), expected, actual, cfg.common.outFilterMultimapScoreRange);
+                    ++cases;
+                }
             }
         }
         // Two predecessor seeds describe the same segment. Different arrivals

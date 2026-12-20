@@ -105,6 +105,10 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& request_options) {
             storage.forward.size()+reference->synthetic().size());
         auto stitch_config = options.align.stitch;
         stitch_config.common.chimeric=bool(chim);
+        // Merging or projection can change the score seen by the detector.
+        if (chim && options.align.chim.multiple && !merge && !options.align.original &&
+            options.mapping_backends.stitch == "krinon")
+            stitch_config.common.chimeric_min_drop = static_cast<int>(options.align.chim.nonchim_drop);
         if (options.attributes.strand) stitch_config.common.outSAMstrandField="intronMotif";
         // The SAM pipeline consumes only the final selection and its best score.
         stitch_config.selected_alignments_only = !chim && options.mapping_backends.stitch == "krinon";
