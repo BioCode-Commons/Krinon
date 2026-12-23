@@ -23,12 +23,14 @@ namespace krinon::star2711b {
 class Lines {
     using Path=std::filesystem::path;
     using Command=std::vector<std::string>;
+public:
     static bool native(const Command& cmd) {
         return cmd.empty() || cmd==Command{"cat"} || cmd==Command{"zcat"} ||
                cmd==Command{"gzip","-dc"} || cmd==Command{"gzip","-cd"} ||
                cmd==Command{"gunzip","-c"};
     }
 
+private:
     std::array<char,262144> buffer_;
     std::size_t begin_=0,end_=0;
     gzFile gzip_=nullptr;

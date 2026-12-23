@@ -91,6 +91,69 @@ add_library(krinon_stats STATIC statistics/star_statistics.cpp)
 target_link_libraries(krinon_stats PUBLIC krinon_contracts)
 find_package(ZLIB REQUIRED)
 target_link_libraries(krinon_input PRIVATE krinon_bam_input ZLIB::ZLIB Threads::Threads)
+option(KRINON_LEGACY_STREAM_INPUT "Use the previous serial stream parser" OFF)
+option(KRINON_ENABLE_RAPIDGZIP "Use rapidgzip when available for parallel gzip decoding" ON)
+option(KRINON_ENABLE_ISAL "Use ISA-L when available for native gzip input" OFF)
+if(KRINON_LEGACY_STREAM_INPUT)
+    target_compile_definitions(krinon_input PRIVATE KRINON_LEGACY_STREAM_INPUT)
+else()
+    target_sources(krinon_input PRIVATE reads/parallel_stream.cpp reads/stream_input.cpp)
+    if(KRINON_ENABLE_RAPIDGZIP)
+        find_path(KRINON_RAPIDGZIP_INCLUDE_DIR rapidgzip/ParallelGzipReader.hpp)
+        if(NOT KRINON_RAPIDGZIP_INCLUDE_DIR STREQUAL KRINON_RAPIDGZIP_CHECKED_DIR OR
+           NOT EXISTS "${KRINON_RAPIDGZIP_INCLUDE_DIR}/rapidgzip/ParallelGzipReader.hpp")
+            unset(KRINON_RAPIDGZIP_SUPPORTED CACHE)
+            set(KRINON_RAPIDGZIP_CHECKED_DIR "${KRINON_RAPIDGZIP_INCLUDE_DIR}" CACHE INTERNAL "Last tested rapidgzip headers")
+        endif()
+        if(EXISTS "${KRINON_RAPIDGZIP_INCLUDE_DIR}/rapidgzip/ParallelGzipReader.hpp")
+            # Check the C++ reader and checksum API, not just the top-level
+            # header. Some releases require additional third-party headers.
+            include(CheckCXXSourceCompiles)
+            function(krinon_check_rapidgzip)
+                set(CMAKE_CXX_STANDARD 20)
+                set(CMAKE_REQUIRED_INCLUDES "${KRINON_RAPIDGZIP_INCLUDE_DIR}")
+                set(CMAKE_REQUIRED_DEFINITIONS -DLIBRAPIDARCHIVE_WITH_ZLIB)
+                set(CMAKE_REQUIRED_LIBRARIES ZLIB::ZLIB Threads::Threads)
+                check_cxx_source_compiles([=[
+                    #include <filereader/Standard.hpp>
+                    #include <rapidgzip/ParallelGzipReader.hpp>
+                    int main(int, char** argv) {
+                        rapidgzip::ParallelGzipReader<> reader(
+                            std::make_unique<rapidgzip::StandardFileReader>(argv[0]), 2, 1u << 20);
+                        reader.setKeepIndex(false);
+                        reader.setCRC32Enabled(true);
+                        reader.read([](const auto& chunk, size_t pos, size_t n) {
+                            (void)chunk->encodedOffsetInBits;
+                            (void)chunk->encodedEndOffsetInBits;
+                            for (const auto& f : chunk->footers) (void)f.blockBoundary.encodedOffset;
+                            rapidgzip::deflate::DecodedData::Iterator it(*chunk, pos, n);
+                        }, 1024);
+                    }
+                ]=] KRINON_RAPIDGZIP_SUPPORTED)
+            endfunction()
+            krinon_check_rapidgzip()
+        endif()
+        if(KRINON_RAPIDGZIP_INCLUDE_DIR AND KRINON_RAPIDGZIP_SUPPORTED)
+            target_include_directories(krinon_input SYSTEM PRIVATE "${KRINON_RAPIDGZIP_INCLUDE_DIR}")
+            target_compile_definitions(krinon_input PRIVATE KRINON_HAVE_RAPIDGZIP LIBRAPIDARCHIVE_WITH_ZLIB)
+            message(STATUS "Parallel gzip input: rapidgzip")
+        else()
+            message(STATUS "Compatible rapidgzip headers not found, using one decoder per file")
+        endif()
+    endif()
+    if(KRINON_ENABLE_ISAL)
+        find_path(KRINON_ISAL_INCLUDE_DIR isa-l/igzip_lib.h)
+        find_library(KRINON_ISAL_LIBRARY NAMES isal)
+        if(KRINON_ISAL_INCLUDE_DIR AND KRINON_ISAL_LIBRARY)
+            target_include_directories(krinon_input PRIVATE ${KRINON_ISAL_INCLUDE_DIR})
+            target_link_libraries(krinon_input PRIVATE ${KRINON_ISAL_LIBRARY})
+            target_compile_definitions(krinon_input PRIVATE KRINON_HAVE_ISAL)
+            message(STATUS "Native gzip input: ISA-L")
+        else()
+            message(STATUS "ISA-L not found, using zlib for native gzip input")
+        endif()
+    endif()
+endif()
 add_library(krinon_output STATIC output/file_sink.cpp output/stream_sink.cpp
     output/bam_sink.cpp output/bam_codec.cpp output/bgzf.cpp output/bam_sort.cpp)
 target_link_libraries(krinon_output PRIVATE ZLIB::ZLIB Threads::Threads)

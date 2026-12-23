@@ -1,7 +1,11 @@
 #include "stream.hpp"
 #include "lines.hpp"
+#ifndef KRINON_LEGACY_STREAM_INPUT
+#include "parallel_stream.hpp"
+#endif
 #include "record.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cerrno>
@@ -184,6 +188,19 @@ bool requiresStream(const InputSpec& spec) {
 }
 
 Result<std::unique_ptr<IReadSource>> openStream(const InputSpec& spec) {
+#ifndef KRINON_LEGACY_STREAM_INPUT
+    // Pipes and arbitrary commands still need the interruptible line reader.
+    if (Lines::native(spec.readFilesCommand)) {
+        const auto regular=[](const Path& path) {
+            std::error_code ec;
+            return path!="-" && path!="/dev/stdin" && std::filesystem::is_regular_file(path,ec);
+        };
+        if (std::all_of(spec.groups.begin(),spec.groups.end(),[&](const auto& g) {
+            return regular(g.mate_paths[0]) && (spec.layout==Layout::SE || regular(g.mate_paths[1])) &&
+                   (g.barcode.empty() || regular(g.barcode));
+        })) return openParallelStream(spec);
+    }
+#endif
     return std::unique_ptr<IReadSource>(std::make_unique<StreamSource>(spec));
 }
 
