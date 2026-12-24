@@ -10,7 +10,8 @@ inline bool sameSeed(const SuffixSeedPiece& a, const SuffixSeedPiece& b,
                      const SuffixArrayIndex& index, const GenomeReferenceData& reference) {
     if (a.read_start != b.read_start || a.length != b.length ||
         a.multiplicity != b.multiplicity || a.fragment != b.fragment) return false;
-    if (a.direction == b.direction && a.sa_begin == b.sa_begin && a.sa_end == b.sa_end) return true;
+    if (a.direction == b.direction && a.sa_begin == b.sa_begin && a.sa_end == b.sa_end &&
+        a.sa_shift == b.sa_shift) return true;
     const auto real = reference.storage().forward.size();
     const auto synthetic = reference.synthetic().size();
     const auto forward_sj = 2 * real + 40;
@@ -20,7 +21,7 @@ inline bool sameSeed(const SuffixSeedPiece& a, const SuffixSeedPiece& b,
     for (unsigned side = 0; side < 2; ++side) {
         const auto& piece = *pieces[side];
         for (auto rank = piece.sa_begin; rank <= piece.sa_end; ++rank) {
-            auto position = index.suffixArray()[rank];
+            auto position = index.suffixArray()[rank] + piece.sa_shift;
             std::uint64_t strand = 0;
             if (position < real) {
             } else if (position < forward_sj) {

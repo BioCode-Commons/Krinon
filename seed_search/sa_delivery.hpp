@@ -9,8 +9,12 @@ namespace krinon::star2711b {
 // Native SA records are private to seed implementations and their transport.
 struct SuffixSeedPiece {
     std::uint64_t read_start, length, direction, multiplicity;
-    std::uint64_t sa_begin, sa_end, fragment;
+    std::uint64_t sa_begin, sa_end;
+    std::uint32_t fragment;
+    // A singleton may reuse the initial rank at a later text position.
+    std::uint32_t sa_shift = 0;
 };
+static_assert(sizeof(SuffixSeedPiece) == 7 * sizeof(std::uint64_t));
 struct SuffixSeedCounters {
     std::uint64_t all_alignments = 0, unique_alignments = 0, multiple_alignments = 0;
     std::uint64_t min_multimaps = 0, min_multimap_length = 0, max_unique_length = 0;

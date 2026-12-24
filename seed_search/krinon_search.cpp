@@ -500,7 +500,8 @@ void KrinonSeedSearch::preparePrefixes(Match match, std::uint64_t length,
 }
 
 bool KrinonSeedSearch::store(SuffixSeedSearchResult& out, Match match,
-    std::uint64_t offset, unsigned direction, MateId mate_id, std::uint64_t piece_limit) const {
+    std::uint64_t offset, unsigned direction, MateId mate_id, std::uint64_t piece_limit,
+    unsigned sa_shift) const {
     auto& counters = out.counters;
     const auto count = match.suffixes.end - match.suffixes.begin;
     if (count > config_.seedMultimapNmax) {
@@ -526,7 +527,7 @@ bool KrinonSeedSearch::store(SuffixSeedSearchResult& out, Match match,
     if (out.pieces.size() == piece_limit) return false;
     out.pieces.insert(out.pieces.begin() + position,
         {offset, match.length, direction, count, match.suffixes.begin,
-         match.suffixes.end - 1, static_cast<unsigned>(mate_id)});
+         match.suffixes.end - 1, static_cast<unsigned>(mate_id), sa_shift});
     if (count == 1) counters.max_unique_length = std::max(counters.max_unique_length, match.length);
     else if (counters.min_multimaps == 0 || count < counters.min_multimaps) {
         counters.min_multimaps = count;
@@ -790,6 +791,7 @@ Status KrinonSeedSearch::searchKernel(const MappingRead& read, SuffixSeedSearchR
                             if (remember && tails.visit(consumed, counters, completed)) break;
                             const auto remaining = size - consumed;
                             Match match;
+                            unsigned sa_shift = 0;
                             if (consumed == 0) {
                                 if (!initial_ready[direction]) resolve_initial(direction);
                                 match = initial_match[direction];
@@ -800,7 +802,16 @@ Status KrinonSeedSearch::searchKernel(const MappingRead& read, SuffixSeedSearchR
                                 Occurrence known_hit{};
                                 if (inside) known_hit = {index_->suffixArray()[prefix.suffixes.begin] + consumed,
                                                         prefix.length - consumed};
-                                match = longest(sequence.subspan(origin + consumed, remaining), known_hit);
+                                if (!Ordered && (for_single_windows || paired_bins) && inside &&
+                                    prefix.suffixes.end == prefix.suffixes.begin + 1 &&
+                                    known_hit.length >= 22 && sparse_.unique(known_hit.position, known_hit.length)) {
+                                    // The same mismatch or query end stops this shifted suffix.
+                                    // Uniqueness rules out both longer and tied matches.
+                                    match = {known_hit.length, prefix.suffixes};
+                                    sa_shift = static_cast<unsigned>(consumed);
+                                } else {
+                                    match = longest(sequence.subspan(origin + consumed, remaining), known_hit);
+                                }
                             }
                             if (match.length == 0)
                                 return Failure{ErrorKind::Index, Stage::Seed, read.fragment, 1,
@@ -830,7 +841,7 @@ Status KrinonSeedSearch::searchKernel(const MappingRead& read, SuffixSeedSearchR
                             }
 #endif
                             const auto offset = direction ? first + size - consumed - match.length : first + consumed;
-                            if (!store(out, match, offset, direction, split.mate, piece_limit))
+                            if (!store(out, match, offset, direction, split.mate, piece_limit, sa_shift))
                                 return Failure{ErrorKind::Capacity, Stage::Seed, read.fragment, 1,
                                                "seedPerReadNmax exceeded"};
                             if (direction == 0 && start == 0 && consumed == 0 &&

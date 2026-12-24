@@ -167,7 +167,7 @@ public:
                            piece.fragment == 0 ? MateId::First : MateId::Second, {}};
         auto reader = index_->suffixArray().reader<Width>(piece.sa_begin);
         for (auto rank = piece.sa_begin; rank <= piece.sa_end; ++rank) {
-            const auto position = reader.next();
+            const auto position = reader.next() + piece.sa_shift;
             if (position - first_position < count) {
                 block.genome_start = GenomeOffset{strand ? origin - position : position};
                 if (!callback(block, interval.orientation)) break;
@@ -200,7 +200,7 @@ public:
         const auto revert = revert_strand_;
         auto reader = index_->suffixArray().reader<Width>(piece.sa_begin);
         for (auto rank = piece.sa_begin; rank <= piece.sa_end; ++rank) {
-            const auto [start, strand] = locatePosition(piece, reader.next());
+            const auto [start, strand] = locatePosition(piece, reader.next() + piece.sa_shift);
             const auto orientation = Orientation(strand ^ piece.direction ^ revert);
             const auto read_start = piece.direction != strand ?
                 read_length-(piece.length+piece.read_start) : piece.read_start;
@@ -296,7 +296,7 @@ public:
     }
     [[gnu::always_inline]] inline std::pair<std::uint64_t, std::uint8_t>
     locate(const SuffixSeedPiece& piece, std::uint64_t rank) const {
-        return locatePosition(piece, suffix(rank));
+        return locatePosition(piece, suffix(rank) + piece.sa_shift);
     }
     [[gnu::always_inline]] inline std::pair<std::uint64_t, std::uint8_t>
     locatePosition(const SuffixSeedPiece& piece, std::uint64_t position) const {

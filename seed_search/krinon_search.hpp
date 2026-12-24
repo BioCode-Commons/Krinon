@@ -40,7 +40,8 @@ private:
     Status searchKernel(const MappingRead&, SuffixSeedSearchResult&, bool for_single_windows,
                         FirstMateCache*, std::optional<unsigned> paired_bins) const;
     bool store(SuffixSeedSearchResult&, Match,
-                 std::uint64_t, unsigned, MateId, std::uint64_t piece_limit) const;
+                 std::uint64_t, unsigned, MateId, std::uint64_t piece_limit,
+                 unsigned sa_shift = 0) const;
     void preparePrefixes(Match, std::uint64_t, std::uint64_t,
                          std::span<SuffixSeedPrefix>) const;
     struct Occurrence { std::uint64_t position, length; };

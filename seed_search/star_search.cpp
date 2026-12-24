@@ -238,7 +238,7 @@ Status StarSeedSearch::search(const MappingRead& read, StarSeedSearchResult& res
     }
 
     auto store = [&](std::uint64_t direction, std::uint64_t shift,
-                     Match match, std::uint64_t fragment) -> Status {
+                     Match match, unsigned fragment) -> Status {
         auto& count = result.counters;
         if (match.multiplicity > policy_.seedMultimapNmax) {
             if (count.min_multimaps == 0 || match.multiplicity < count.min_multimaps) {

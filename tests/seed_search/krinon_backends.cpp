@@ -6,6 +6,9 @@
 #include "../../window/star_window.hpp"
 #include "../../window/krinon_window.hpp"
 #include "../../common/binary.hpp"
+#include "../../common/sha256.hpp"
+#include "../../index/sparse_uniqueness.hpp"
+#include <cstdlib>
 #include "../../index/suffix_text.hpp"
 #include <chrono>
 #include <fstream>
@@ -25,6 +28,68 @@ void checked(Status result) {
     if (std::holds_alternative<Failure>(result))
         throw std::runtime_error(std::get<Failure>(result).message);
 }
+void checkShiftedDelivery(std::shared_ptr<const SuffixArrayIndex> index,
+                          std::shared_ptr<const GenomeReferenceData> reference,
+                          std::shared_ptr<const SeedSearchPlan> plan) {
+    // Replay the same three-base shift on both strands of a chromosome
+    // and of the first synthetic junction, independently of sparse sampling.
+    struct Replay final : ISuffixSeedSearch {
+        std::vector<SuffixSeedPiece> pieces;
+        Status search(const MappingRead&, SuffixSeedSearchResult& out) const override {
+            out.pieces = pieces;
+            return std::monostate{};
+        }
+    };
+    auto replay = std::make_unique<Replay>();
+    const auto real = reference->storage().forward.size();
+    const auto sj = 2 * real + 40;
+    const auto reverse_end = sj + 2 * reference->synthetic().size() + 20;
+    const auto& sa = index->suffixArray();
+    for (const auto p : std::array<std::uint64_t, 4>{0, 2 * real + 20 - 27, sj, reverse_end - 27}) {
+        std::uint64_t rank = 0;
+        while (rank < sa.size() && sa[rank] != p) ++rank;
+        if (rank == sa.size()) throw std::runtime_error("missing shifted seed fixture rank");
+        replay->pieces.push_back({3, 24, 0, 1, rank, rank, 0, 3});
+    }
+    auto finder = makeSuffixSeedFinder(index, reference, plan, std::move(replay), "shift-test");
+    auto work = checked(finder->createWorkspace({}, {}));
+    auto read = prepareSingleFastq("@shift", std::string(27, 'A'), std::string(27, 'I'), 0);
+    SeedBatch batch{};
+    checked(finder->find(read.mapping.view(), *work, batch));
+    const auto& junction = reference->junctions().front();
+    for (unsigned i = 0; i < 4; ++i) {
+        const auto handle = batch.seeds.at(i).occurrences;
+        const auto strand = i % 2 ? Orientation::Reverse : Orientation::Forward;
+        const auto start = i % 2 ? 0u : 3u;
+        const auto donor = reference->sjdbOverhang() - start;
+        const auto first = i < 2 ? start : junction.reported_intron.begin.value - donor;
+        const auto count = i < 2 ? 1u : 2u;
+        unsigned seen = 0;
+        const auto check = [&](const SeedHitBlock& b, Orientation orientation) {
+            const auto position = seen ? junction.acceptor_sequence_begin.value : first;
+            const auto length = i < 2 ? 24 : seen ? 24 - donor : donor;
+            if (orientation != strand || b.genome_start.value != position || b.length != length)
+                throw std::runtime_error("shifted seed projected to the wrong block");
+            ++seen;
+            return true;
+        };
+        const auto finish = [&] {
+            if (seen != count) throw std::runtime_error("wrong number of shifted seed blocks");
+            seen = 0;
+        };
+        auto cursor = checked(batch.occurrences->open(handle));
+        SeedHitPage page{};
+        checked(cursor->next(1, page));
+        for (const auto& hit : page.hits)
+            for (const auto& block : hit.blocks) check(block, hit.orientation);
+        finish();
+        checked(batch.occurrences->visitBlocks(handle, check));
+        finish();
+        checked(batch.occurrences->visitIntervalBlocks(handle, {0, real - 1, strand}, check));
+        finish();
+    }
+}
+
 std::string snapshot(const StarSeedSearchResult& result, bool metadata_only = false) {
     std::ostringstream out;
     const auto& c = result.counters;
@@ -36,7 +101,7 @@ std::string snapshot(const StarSeedSearchResult& result, bool metadata_only = fa
     if (metadata_only) return out.str();
     for (const auto& p : result.pieces)
         out << ';' << p.read_start << ',' << p.length << ',' << p.direction << ',' << p.multiplicity
-            << ',' << p.sa_begin << ',' << p.sa_end << ',' << p.fragment;
+            << ',' << p.sa_begin << ',' << p.sa_end << ',' << p.fragment << ',' << p.sa_shift;
     return out.str();
 }
 
@@ -543,6 +608,55 @@ void checkUniqueEnds(const std::filesystem::path& directory) {
         std::get<Failure>(warm).kind != ErrorKind::Capacity || limited_cache.valid ||
         fresh.pieces.empty() || fresh.pieces.back().fragment != 1 || snapshot(fresh) != snapshot(limited_result))
         throw std::runtime_error("reusing R2 changed capacity failure or retained partial state");
+
+#if defined(__unix__) && !defined(KRINON_LEGACY_SEED_SEARCH)
+    const auto* sparse_setting = std::getenv("KRINON_SPARSE_INDEX");
+    if (!sparse_setting || std::string_view(sparse_setting) != "0") {
+        auto query = clean;
+        query[100] = query[100] == 'A' ? 'C' : 'A';
+        auto single = prepareSingleFastq("@shift", query, std::string(query.size(), 'I'), 0);
+        SuffixSeedSearchResult expected, actual;
+        checked(search.searchImpl(single.mapping.view(), expected, true));
+
+        // Only the newly constructed search sees the optional table.
+        const auto& id = index->identity();
+        const auto& sa = index->suffixArray();
+        const auto header = SparseUniqueness::header(id.artifact_sha256, id.reference_semantic_id,
+                                                    index->physicalLength(), sa.size());
+        std::string bytes(SparseUniqueness::bytes(index->physicalLength()), char(255));
+        for (std::size_t i = 0; i < sa.size(); ++i)
+            if (!(sa[i] % SparseUniqueness::stride))
+                bytes[sa[i] / SparseUniqueness::stride] =
+                    char(std::max(extension->lcp()[i], extension->lcp()[i + 1]));
+        Sha256 digest;
+        digest.update(header);
+        digest.update(bytes);
+        std::ofstream(index->artifact().parent_path() / SparseUniqueness::filename, std::ios::binary)
+            << header << bytes << digest.finish();
+        KrinonSeedSearch shifted(index, reference, extension, search.config());
+        checked(shifted.searchImpl(single.mapping.view(), actual, true));
+        if (std::none_of(actual.pieces.begin(), actual.pieces.end(),
+                         [](const auto& p) { return p.sa_shift == 37 && p.length == 63; }) ||
+            snapshot(expected, true) != snapshot(actual, true) ||
+            !test::sameSeeds(expected, actual, *index, *reference))
+            throw std::runtime_error("missing or incorrect shifted window seed");
+
+        KrinonSeedSearch::FirstMateCache replay;
+        SuffixSeedSearchResult cached;
+        const auto compare = [&](const std::string& a, const std::string& b) {
+            auto pair = preparePairedFastq("@shift/1", a, std::string(a.size(), 'I'),
+                "@shift/2", b, std::string(b.size(), 'I'), 0);
+            checked(shifted.searchImpl(pair.mapping.view(), actual, false, nullptr, 8));
+            checked(shifted.searchImpl(pair.mapping.view(), cached, false, &replay, 8));
+            if (snapshot(actual) != snapshot(cached))
+                throw std::runtime_error("mate replay changed shifted seed intervals");
+        };
+        const auto second = reverseComplement(query);
+        compare(query, right);
+        compare(query, second); // Replay the shifted first mate.
+        compare(left, second);  // Reuse the second mate's original intervals.
+    }
+#endif
 }
 
 void checkLcpLimit(const std::filesystem::path& directory) {
@@ -737,6 +851,7 @@ int main(int argc, char** argv) {
         auto plan = std::make_shared<SeedSearchPlan>(SeedSearchPlan{
             {SeedContract::Star2711bEquivalent, HitOrder::Star2711b, true, true, true, 1,
              std::string(star_seed_search_domain)}, {}, config, {}});
+        checkShiftedDelivery(native_index, reference, plan);
         auto finder = checked(makeKrinonSeedFinder(bundle, plan));
         auto work = checked(finder->createWorkspace({}, {}));
         if (finder->outputContract().hit_order != HitOrder::BackendNative ||
