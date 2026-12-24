@@ -283,6 +283,11 @@ if(BUILD_TESTING)
 endif()
 
 if(BUILD_TESTING)
+    add_executable(krinon_index_rows_test tests/seed_search/index_rows.cpp)
+    target_link_libraries(krinon_index_rows_test PRIVATE krinon_seed)
+    add_test(NAME krinon_index_rows COMMAND krinon_index_rows_test)
+    set_tests_properties(krinon_index_rows PROPERTIES ENVIRONMENT "KRINON_SPARSE_INDEX=1")
+
     add_executable(krinon_backends_test tests/seed_search/krinon_backends.cpp)
     target_link_libraries(krinon_backends_test PRIVATE krinon_seed krinon_window krinon_input krinon_reference_service)
     add_test(NAME krinon_backends COMMAND krinon_backends_test
@@ -356,4 +361,10 @@ if(BUILD_TESTING)
     add_test(NAME chimeric COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/chimeric.py
         $<TARGET_FILE:krinon-refactored>)
+endif()
+
+if(BUILD_TESTING)
+    add_executable(seed_index_builder_test tests/index/seed_index_builder.cpp)
+    target_link_libraries(seed_index_builder_test PRIVATE krinon_seed_index_builder)
+    add_test(NAME seed_index_builder COMMAND seed_index_builder_test)
 endif()

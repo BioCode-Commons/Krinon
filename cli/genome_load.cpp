@@ -1,4 +1,5 @@
 #include "genome_load.hpp"
+#include "../index/sparse_uniqueness.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -24,18 +25,28 @@ GenomeLoad parseGenomeLoad(std::string_view mode) {
 }
 
 void manageGenomeCache(const std::filesystem::path& directory, bool preload, bool native,
-                       unsigned threads) {
+                       unsigned threads, bool capped) {
     using Path=std::filesystem::path;
     std::vector<Path> paths{directory/"reference.bin",directory/"index.sa"};
     if (native) {
         const char* setting=std::getenv("KRINON_SEED_LOOKUP");
-        const std::string_view mode=setting ? setting : "legacy";
+        const std::string_view mode=setting && !capped ? setting : "legacy";
         if (mode=="fmd") {
             paths.emplace_back(directory/"krinon-fmd.ext");
             const auto* search=std::getenv("KRINON_FMD_SEARCH");
             if (search && (std::string_view(search)=="jump8" || std::string_view(search)=="forward-key"))
                 paths.emplace_back(directory/"krinon-tail8.ext");
-        } else paths.emplace_back(directory/(mode=="tail8" ? "krinon-tail8.ext" : "krinon-search.ext"));
+        } else if (mode=="tail8") {
+            paths.emplace_back(directory/"krinon-tail8.ext");
+        } else {
+            paths.emplace_back(directory/"krinon-search.ext");
+            const auto* sparse=std::getenv("KRINON_SPARSE_INDEX");
+            const auto sidecar=directory/SparseUniqueness::filename;
+            std::error_code ec;
+            if (!capped && (!sparse || std::string_view(sparse)!="0") &&
+                std::filesystem::is_regular_file(sidecar,ec))
+                paths.emplace_back(sidecar);
+        }
     }
     for (const auto& path:paths) {
         struct File { int fd; ~File(){ if (fd>=0) ::close(fd); } };

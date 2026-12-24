@@ -61,7 +61,7 @@ if(OpenMP_CXX_FOUND)
     target_link_libraries(krinon_genomegenerate PUBLIC OpenMP::OpenMP_CXX)
 endif()
 add_library(krinon_sa_index STATIC index/suffix_array_index.cpp index/junction_insert.cpp index/junction_search.cpp
-    index/packed_suffix_array.cpp index/star_prefix.cpp index/physical_sequence.cpp index/extension.cpp index/krinon_extension.cpp)
+    index/packed_suffix_array.cpp index/sparse_uniqueness.cpp index/star_prefix.cpp index/physical_sequence.cpp index/extension.cpp index/krinon_extension.cpp)
 target_link_libraries(krinon_sa_index PUBLIC krinon_reference krinon_genomegenerate)
 
 add_library(krinon_seed STATIC seed_search/star_search.cpp seed_search/sa_delivery.cpp seed_search/krinon_search.cpp)

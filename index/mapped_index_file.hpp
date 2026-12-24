@@ -25,7 +25,7 @@ struct MappedIndexFile {
 #endif
     }
     static std::shared_ptr<MappedIndexFile> open(const std::filesystem::path& path,
-        std::uint64_t expected_size, std::uint64_t mapped_size = 0) {
+        std::uint64_t expected_size, std::uint64_t mapped_size = 0, bool on_demand = false) {
 #if defined(__unix__)
         auto result=std::make_shared<MappedIndexFile>();
         const int fd=::open(path.c_str(),O_RDONLY|O_CLOEXEC);
@@ -39,7 +39,7 @@ struct MappedIndexFile {
 #if defined(MAP_POPULATE)
         // Load pages here, as STAR does when reading SA/SAi, rather than move
         // all first-touch I/O into the measured alignment stage.
-        flags |= MAP_POPULATE;
+        if (!on_demand) flags |= MAP_POPULATE;
 #endif
         void* address=::mmap(nullptr,mapped_size,PROT_READ,flags,fd,0);
         ::close(fd);

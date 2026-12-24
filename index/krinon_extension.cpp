@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <bit>
 #include <fstream>
+#include <stdexcept>
 
 namespace krinon::star2711b {
 namespace {
@@ -236,6 +237,8 @@ Result<IndexExtensionLease> KrinonExtensionBackend::build(
 
 Status KrinonExtensionBackend::save(const IIndexExtension& extension,
                                    const std::filesystem::path& path) {
+    if (static_cast<const KrinonSearchExtension&>(extension).alignedRows())
+        return extensionError("cannot serialize alternate rows as KRSEARCH v3");
     const auto& value = static_cast<const KrinonSearchExtension&>(extension);
     // As with the core index, replace the artifact only after writing a new
     // file: a loaded extension may still map the destination's current inode.
@@ -290,6 +293,11 @@ Result<IndexExtensionLease> KrinonExtensionBackend::read(const std::filesystem::
     std::array<char, 8> magic{};
     std::uint32_t version;
     in.read(magic.data(), magic.size());
+    const std::string_view signature(magic.data(), magic.size());
+    if (signature == lanes::magic || signature == deep::magic) {
+        if (upgrade) return extensionError("only KRSEARCH files support prefix upgrades");
+        return readRows(path, signature == deep::magic);
+    }
     if (std::string_view(magic.data(), magic.size()) != "KRSEARCH" ||
         !binary::get32(in, version) || (version != 1 && version != 2 && version != 3) ||
         !binary::get32(in, out.config_.kmer_bases) ||
@@ -348,6 +356,85 @@ Result<IndexExtensionLease> KrinonExtensionBackend::read(const std::filesystem::
     if (version == 1) {
         out.directory_ = KrinonKmerDirectory::pack(starts, counts, lengths);
     }
+    return IndexExtensionLease(std::move(extension));
+}
+
+// Both alternate layouts use the v3 directory followed by aligned 32-byte
+// rows. Parse the mapped inode itself so a concurrent replacement cannot mix
+// a header from one generation with table bytes from another.
+Result<IndexExtensionLease> KrinonExtensionBackend::readRows(const std::filesystem::path& path,
+                                                             bool trees) {
+    using Size = std::uint64_t;
+    constexpr Size buckets = Size{1} << (2 * lanes::k);
+    constexpr Size header = 8 + 3 * 4 + 4 * (4 + 64); // four SHA-256 strings
+    constexpr Size directory = header + 8 + 12;
+    constexpr Size unaligned = directory + buckets * 8 + 12;
+    constexpr Size rows = unaligned + lanes::padding(unaligned);
+    constexpr Size lcp = rows + buckets * lanes::rowBytes + 8;
+    std::error_code ec;
+    const auto bytes = std::filesystem::file_size(path, ec);
+    if (ec || bytes <= lcp || bytes > lcp + (1ULL << 34) + deep::budget + 9 ||
+        std::endian::native != std::endian::little || sizeof(std::size_t) < 8)
+        return extensionError("unsupported or truncated aligned search extension");
+    std::shared_ptr<MappedIndexFile> file;
+    try {
+        // Capped searches need the directory and LCPs, but skip all rows.
+        file = MappedIndexFile::open(path, bytes, 0, rows_on_demand_);
+    } catch (const std::runtime_error& error) {
+        return extensionError(error.what());
+    }
+    if (!file) return extensionError("cannot map aligned search extension: " + path.string());
+    const auto* data = file->data;
+    const auto u32 = [&](Size i) { return deep::get<std::uint32_t>(data + i); };
+    const auto u64 = [&](Size i) { return deep::get<Size>(data + i); };
+    const auto signature = trees ? deep::magic : lanes::magic;
+    if (std::memcmp(data, signature.data(), 8) || u32(8) != 1 ||
+        u32(12) != lanes::k || u32(16) != lanes::samples)
+        return extensionError("invalid aligned search header");
+    auto extension = std::make_shared<KrinonSearchExtension>();
+    auto& out = *extension;
+    out.config_ = {lanes::k, lanes::samples};
+    auto& id = out.identity_;
+    id.backend_id = krinon_search_extension_id;
+    id.format_id = trees ? "krinon-half-deep" : "krinon-half-lanes";
+    id.format_version = 1;
+    Size offset = 20;
+    for (auto* field : {&id.artifact_sha256, &id.core_index_sha256,
+                        &id.reference_semantic_id, &id.build_options_sha256}) {
+        if (u32(offset) != 64) return extensionError("invalid aligned extension identity");
+        field->assign(reinterpret_cast<const char*>(data + offset + 4), 64);
+        if (field->find_first_not_of("0123456789abcdef") != std::string::npos)
+            return extensionError("invalid aligned extension digest");
+        offset += 68;
+    }
+    const auto rank_bits = u32(header), count_bits = u32(header + 4);
+    if (!rank_bits || rank_bits >= 60 || !count_bits || count_bits > 60 - rank_bits ||
+        u32(directory - 12) != 64 || u64(directory - 8) != buckets ||
+        u32(rows - 12) != 16 || u64(rows - 8) != buckets * lanes::samples)
+        return extensionError("invalid aligned directory or sample dimensions");
+    const Size size = u64(lcp - 8);
+    if (!size || size > bytes - lcp || size - 1 > ((Size{1} << rank_bits) - 1) ||
+        data[lcp] || data[lcp + size - 1])
+        return extensionError("invalid aligned LCP length or sentinel");
+    const Size remaining = bytes - lcp - size;
+    if (trees) {
+        if (remaining < 8) return extensionError("missing deep table header");
+        out.deep_bound_ = u32(lcp + size);
+        const Size extra = 2ULL * u32(lcp + size + 4);
+        if (out.deep_bound_ <= lanes::limit || out.deep_bound_ > deep::limit ||
+            !extra || extra > deep::budget || extra != remaining - 8)
+            return extensionError("invalid deep table dimensions");
+        out.deep_table_ = {data + lcp + size + 8, extra};
+    } else if (remaining) {
+        return extensionError("unexpected trailing data in lane extension");
+    }
+    const std::span all(data, file->size);
+    out.directory_ = KrinonKmerDirectory::fromWords(rank_bits, count_bits,
+        PackedSuffixArray::fromView(64, buckets, all.subspan(directory), file));
+    out.rows_ = all.subspan(rows, buckets * lanes::rowBytes);
+    out.lcp_owner_ = file;
+    out.lcp_ = all.subspan(lcp, size);
+    file->ready(file->size);
     return IndexExtensionLease(std::move(extension));
 }
 

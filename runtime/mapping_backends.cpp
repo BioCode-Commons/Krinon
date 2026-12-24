@@ -28,7 +28,7 @@ Result<std::shared_ptr<const ISeedFinder>> bindSeedBackend(std::string_view name
     std::shared_ptr<const SeedSearchPlan> plan) {
     if (name == "star") return StarSeedAlgorithmFactory{}.bind(std::move(index), std::move(reference), std::move(plan));
     if (name != "krinon") return unavailableBackend("unknown seed backend: " + std::string(name));
-    KrinonExtensionBackend backend;
+    KrinonExtensionBackend backend({}, plan->compatibility_policy.seedSearchLmax != 0);
     auto extension = backend.load({std::string(krinon_search_extension_id),
         directory / krinon_search_extension_file, {}}, index, reference);
     if (auto* error = std::get_if<Failure>(&extension)) return *error;

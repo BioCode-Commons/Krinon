@@ -24,3 +24,8 @@ target_link_libraries(krinon-build-search-extension PRIVATE krinon_sa_index)
 # Offline benchmark validation; not linked into the aligner or stage modules.
 add_executable(compare-sam-fragments tools/benchmark/compare_sam_fragments.cpp)
 target_link_libraries(compare-sam-fragments PRIVATE krinon_contracts)
+
+add_library(krinon_seed_index_builder STATIC tools/seed_index_builder.cpp)
+target_link_libraries(krinon_seed_index_builder PUBLIC krinon_sa_index Threads::Threads)
+add_executable(krinon-build-seed-index tools/build_seed_index.cpp)
+target_link_libraries(krinon-build-seed-index PRIVATE krinon_seed_index_builder)

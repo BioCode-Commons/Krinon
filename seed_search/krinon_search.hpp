@@ -2,6 +2,7 @@
 
 #include "sa_delivery.hpp"
 #include "../index/krinon_extension.hpp"
+#include "../index/sparse_uniqueness.hpp"
 
 namespace krinon::star2711b {
 
@@ -43,7 +44,14 @@ private:
     void preparePrefixes(Match, std::uint64_t, std::uint64_t,
                          std::span<SuffixSeedPrefix>) const;
     struct Occurrence { std::uint64_t position, length; };
-    Match longest(std::span<const BaseCode>, Occurrence known_hit = {}) const;
+    Match longest(std::span<const BaseCode>, Occurrence known_hit = {},
+                  std::uint64_t* adjacent_lcp_bound = nullptr) const;
+    struct EndpointLengths { unsigned left = 0, right = 0; };
+    inline Match probeRow(std::span<const BaseCode>, Occurrence, std::uint64_t bucket_code,
+                          SuffixInterval& domain, SuffixInterval& search, std::uint64_t& known,
+                          EndpointLengths& exact, std::uint64_t* adjacent_lcp_bound) const;
+    Match expandMatch(std::uint64_t best_length, std::uint64_t best_rank,
+                      SuffixInterval domain, std::uint64_t known) const;
     std::shared_ptr<const SuffixArrayIndex> index_;
     std::shared_ptr<const GenomeReferenceData> reference_;
     std::shared_ptr<const KrinonSearchExtension> extension_;
@@ -59,6 +67,7 @@ private:
     std::uint64_t shared_length_;
     std::unique_ptr<std::uint8_t[]> genome_;
     const std::uint8_t* lcp_;
+    SparseUniqueness sparse_;
 };
 
 Result<std::shared_ptr<const ISeedFinder>> makeKrinonSeedFinder(

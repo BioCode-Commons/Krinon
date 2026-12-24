@@ -328,7 +328,8 @@ int runAlignReads(int argc, char** argv) {
             throw std::invalid_argument("--genomeFileSizes differs from the Krinon reference and index");
         if (load==GenomeLoad::Remove || load==GenomeLoad::LoadAndExit) {
             krinon::star2711b::manageGenomeCache(genomeDir,load==GenomeLoad::LoadAndExit,
-                                                mapping_backends.seed=="krinon",runThreadN);
+                                                mapping_backends.seed=="krinon",runThreadN,
+                                                align.seeds.seedSearchLmax!=0);
             return 0;
         }
         align.share_index=load!=GenomeLoad::NoSharedMemory;
@@ -459,7 +460,8 @@ int runAlignReads(int argc, char** argv) {
             sam, std::move(command), runThreadN, backend, outFileNamePrefix, within,
             outSAMorder, mapping_backends, overlap, output, limit, std::move(groups), junctions, quant, attributes, input.reads, align}, runtime_profile);
         if (!result && load==GenomeLoad::LoadAndRemove)
-            manageGenomeCache(genomeDir,false,mapping_backends.seed=="krinon");
+            manageGenomeCache(genomeDir,false,mapping_backends.seed=="krinon",runThreadN,
+                              align.seeds.seedSearchLmax!=0);
         if (!result && bam_jobs.signal.format) {
             bam_jobs.source=outFileNamePrefix+"Aligned.sortedByCoord.out.bam";
             bam_jobs.process(outFileNamePrefix,runThreadN);

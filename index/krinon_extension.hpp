@@ -1,6 +1,8 @@
 #pragma once
 
 #include "extension.hpp"
+#include "lanes.hpp"
+#include "deep.hpp"
 #include "suffix_array_index.hpp"
 #include "../reference/genome.hpp"
 
@@ -85,6 +87,19 @@ class KrinonSearchExtension final : public IIndexExtension {
 public:
     const IndexExtensionIdentity& identity() const noexcept override { return identity_; }
     const KrinonExtensionConfig& config() const noexcept { return config_; }
+    const KrinonKmerDirectory& directory() const noexcept { return directory_; }
+    bool alignedRows() const noexcept { return !rows_.empty(); }
+    bool shortRow(std::uint64_t count) const noexcept {
+        return alignedRows() && count >= 2 && count <= lanes::limit;
+    }
+    bool deepRow(std::uint64_t count) const noexcept {
+        return count > lanes::limit && count <= deep_bound_;
+    }
+    // alignedRow() requires alignedRows() == true.
+    const std::uint8_t* alignedRow(std::uint64_t code) const noexcept {
+        return rows_.data() + code * lanes::rowBytes;
+    }
+    std::span<const std::uint8_t> deepTable() const noexcept { return deep_table_; }
     KrinonKmerEntry entry(std::uint64_t code) const noexcept { return directory_[code]; }
     SuffixInterval bucket(std::uint64_t code) const noexcept {
         const auto value = directory_[code];
@@ -92,8 +107,9 @@ public:
     }
     unsigned presentPrefix(std::uint64_t code) const noexcept { return directory_[code].prefix; }
     std::span<const std::uint8_t> lcp() const noexcept { return lcp_; }
+    // sampleBucket() and sample() require alignedRows() == false.
     KrinonSampleBucket sampleBucket(std::uint64_t code) const noexcept {
-        return {samples_.packedBytes().data() + code * config_.samples_per_bucket * 4};
+        return {samples_.packedBytes().data() + code * (4ULL * config_.samples_per_bucket)};
     }
     std::uint32_t sample(std::uint64_t code, unsigned number) const noexcept {
         return sampleBucket(code)[number];
@@ -102,6 +118,9 @@ public:
 private:
     friend class JunctionSearchTables;
     friend class KrinonExtensionBackend;
+    std::span<const std::uint8_t> rows_;
+    unsigned deep_bound_ = 0;
+    std::span<const std::uint8_t> deep_table_;
     IndexExtensionIdentity identity_;
     KrinonExtensionConfig config_;
     KrinonKmerDirectory directory_;
@@ -111,8 +130,10 @@ private:
 };
 
 class KrinonExtensionBackend final : public IIndexExtensionBackend {
+    Result<IndexExtensionLease> readRows(const std::filesystem::path&, bool trees);
 public:
-    explicit KrinonExtensionBackend(KrinonExtensionConfig config = {}) : config_(config) {}
+    explicit KrinonExtensionBackend(KrinonExtensionConfig config = {}, bool rows_on_demand = false)
+        : config_(config), rows_on_demand_(rows_on_demand) {}
     std::string_view backendId() const noexcept override { return krinon_search_extension_id; }
     Result<IndexExtensionLease> build(const IndexExtensionRequest&, SearchIndexLease,
                                      ReferenceLease) override;
@@ -126,6 +147,7 @@ private:
     void identify(KrinonSearchExtension&);
     void buildDirectory(KrinonSearchExtension&, const SuffixArrayIndex&, const GenomeReferenceData&);
     KrinonExtensionConfig config_;
+    bool rows_on_demand_;
 };
 
 } // namespace krinon::star2711b
