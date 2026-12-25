@@ -1,4 +1,5 @@
 #include "sam_options.hpp"
+#include "../runtime/single_alignment.hpp"
 
 #include <algorithm>
 #include <charconv>

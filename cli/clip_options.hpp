@@ -1,13 +1,14 @@
 #pragma once
 
-#include "../reads/clip.hpp"
 #include <array>
 #include <memory>
-#include <vector>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace krinon::star2711b {
+
+struct ReadClipping;
 
 class ClipOptions {
   public:

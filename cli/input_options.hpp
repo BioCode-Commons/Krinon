@@ -1,7 +1,6 @@
 #pragma once
 
-#include "../reads/input_config.hpp"
-#include "../sam/attributes.hpp"
+#include "../runtime/single_alignment.hpp"
 
 #include <string>
 #include <string_view>

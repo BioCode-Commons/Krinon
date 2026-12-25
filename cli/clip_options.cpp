@@ -1,4 +1,5 @@
 #include "clip_options.hpp"
+#include "../runtime/align_config.hpp"
 
 #include <charconv>
 #include <cmath>
