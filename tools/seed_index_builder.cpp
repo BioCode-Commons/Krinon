@@ -1,5 +1,6 @@
 #include "seed_index_builder.hpp"
 #include "seed_index_rows.hpp"
+#include "layer_row.hpp"
 #include "../common/binary.hpp"
 #include "../common/file_identity.hpp"
 #include "../common/sha256.hpp"
@@ -125,16 +126,28 @@ void verifyReference(const fs::path& dir, const GenomeReferenceData& reference) 
     }
 }
 
+constexpr Size alignedHeader = 8 + 3 * 4 + 4 * (4 + 64);
+
 void verify(const SuffixArrayIndex& core, const GenomeReferenceData& reference,
-            const KrinonSearchExtension& src) {
+            const KrinonSearchExtension& src, bool convertDeep) {
     const auto& id = src.identity();
-    require(id.format_version == 3 && id.format_id == "krinon-search-extension" &&
-            core.identity().format_version == 4 && core.algorithmId() == "sais-v1" &&
+    if (convertDeep)
+        require(id.format_version == 1 && id.format_id == "krinon-half-deep",
+                "--layout layer requires a deep or hybrid source");
+    else
+        require(id.format_version == 3 && id.format_id == "krinon-search-extension",
+                "expected a v3 search extension");
+    require(core.identity().format_version == 4 && core.algorithmId() == "sais-v1" &&
             core.suffixLengthMax() >= 255 && core.suffixArray().size() == src.suffixCount(),
-            "expected a v3 search extension and v4 SAIS core with suffix length >=255");
+            "expected a v4 SAIS core with suffix length >=255");
     require(id.reference_semantic_id == reference.semanticId() && id.reference_semantic_id.size() == 64 &&
             checked(identifyFile(core.artifact())).sha256 == id.core_index_sha256,
             "reference or suffix array identity mismatch");
+    if (convertDeep) {
+        require(sha256(std::as_bytes(src.alignedFile().subspan(alignedHeader))) == id.artifact_sha256,
+                "deep search extension checksum mismatch");
+        return;
+    }
     const auto& directory = src.directory();
     Sha256 hash;
     hash.update(std::to_string(directory.rankBits()) + ":" + std::to_string(directory.countBits()) + ":");
@@ -250,6 +263,54 @@ void writeRows(const File& out, const Plan& plan, Size rows, Size extra, unsigne
     });
 }
 
+// The old directory, unselected rows, LCP bytes and tree are copied exactly.
+// Output is streamed with pwrite, never mapped alongside the source.
+void writeLayer(const fs::path& dir, const SuffixArrayIndex& core, const GenomeReferenceData& ref,
+                const KrinonSearchExtension& src, unsigned threads) {
+    const auto input = src.alignedFile();
+    const Size rows = src.alignedRow(0) - input.data();
+    const Size after = rows + lanes::rowBytes * buckets;
+    File out(dir / krinon_search_extension_file);
+    out.write(0, input.data(), rows);
+    out.write(0, layer::magic.data(), layer::magic.size());
+    constexpr std::uint32_t maskField = layer::all;
+    out.write(rows - 16, &maskField, sizeof(maskField));
+    Sha256 options;
+    options.update(std::string(layer::magic) + ":" + src.identity().artifact_sha256 + ":" +
+                   std::to_string(maskField));
+    const auto optionHash = options.finish();
+    out.write(alignedHeader - 64, optionHash.data(), optionHash.size());
+    const auto& sa = core.suffixArray();
+    const auto text = makeStarPhysicalSequence(ref, 0);
+    std::atomic<Size> next{};
+    parallel(threads, [&](unsigned) {
+        std::vector<Byte> buffer(chunk);
+        for (;;) {
+            const auto block = next.fetch_add(1, std::memory_order_relaxed);
+            if (block >= blocks) break;
+            const auto first = block * rowsPerBlock;
+            std::memcpy(buffer.data(), src.alignedRow(first), chunk);
+            for (Size j = 0; j < rowsPerBlock; ++j) {
+                const auto e = src.entry(first + j);
+                if (!layer::group(e.count)) continue;
+                require(e.prefix == lanes::k && e.begin <= sa.size() && e.count <= sa.size() - e.begin,
+                        "invalid layer bucket");
+                layer::encode(buffer.data() + j * lanes::rowBytes, e.count, [&](unsigned i) {
+                    const auto pos = sa[e.begin + i];
+                    require(pos < text.size() && text.size() - pos >= lanes::k + 4,
+                            "layer suffix outside physical sequence");
+                    return text.data() + pos + lanes::k;
+                });
+            }
+            out.write(rows + block * chunk, buffer.data(), chunk);
+        }
+    });
+    out.write(after, input.data() + after, input.size() - after);
+    const auto digest = out.digest(alignedHeader, input.size());
+    out.write(8 + 3 * 4 + 4, digest.data(), digest.size());
+    out.finish();
+}
+
 void writeSearch(const fs::path& dir, const SuffixArrayIndex& core, const GenomeReferenceData& ref,
                  const KrinonSearchExtension& src, bool trees, unsigned threads) {
     const auto& directory = src.directory();
@@ -333,12 +394,16 @@ void build(const fs::path& source, const fs::path& output, unsigned threads, Lay
     KrinonExtensionBackend reader;
     const auto ext = std::static_pointer_cast<const KrinonSearchExtension>(
         checked(reader.load({std::string(krinon_search_extension_id), extPath, {}}, core, reference)));
-    verify(*core, *reference, *ext);
+    verify(*core, *reference, *ext, layout == Layout::Layer);
 
     Publication publication(target);
     const auto& stage = publication.staging;
     if (layout == Layout::Sparse) fs::create_symlink(extPath, stage / krinon_search_extension_file);
-    else writeSearch(stage, *core, *reference, *ext, layout != Layout::Lanes, threads);
+    else if (layout == Layout::Layer) {
+        writeLayer(stage, *core, *reference, *ext, threads);
+        if (fs::is_regular_file(src / SparseUniqueness::filename))
+            fs::create_symlink(src / SparseUniqueness::filename, stage / SparseUniqueness::filename);
+    } else writeSearch(stage, *core, *reference, *ext, layout != Layout::Lanes, threads);
     if (layout == Layout::Sparse || layout == Layout::Hybrid) writeSparse(stage, *core, *ext, threads);
 
     // The core loader treats its sidecar as optional provenance. Use the

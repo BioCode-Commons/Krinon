@@ -19,4 +19,21 @@ inline constexpr unsigned offset(unsigned lane, unsigned count) noexcept {
     return lane * count / capacity;
 }
 
+// Both the builder and a layer lookup that needs the old sample order
+// read from the suffix start. A terminal symbol sorts after every
+// canonical completion, so fill the remaining digits with T.
+template<class Suffix>
+inline std::uint16_t sampleKey(Suffix suffix) noexcept {
+    unsigned value = 0;
+    for (unsigned i = 0; i < tail; ++i) {
+        const auto base = suffix[k + i];
+        if (base >= 4) {
+            const auto remaining = 2 * (tail - i);
+            return (value << remaining) | ((1u << remaining) - 1);
+        }
+        value = (value << 2) | base;
+    }
+    return value;
+}
+
 } // namespace krinon::star2711b::lanes

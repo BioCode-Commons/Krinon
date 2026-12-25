@@ -294,9 +294,9 @@ Result<IndexExtensionLease> KrinonExtensionBackend::read(const std::filesystem::
     std::uint32_t version;
     in.read(magic.data(), magic.size());
     const std::string_view signature(magic.data(), magic.size());
-    if (signature == lanes::magic || signature == deep::magic) {
+    if (signature == lanes::magic || signature == deep::magic || signature == layer::magic) {
         if (upgrade) return extensionError("only KRSEARCH files support prefix upgrades");
-        return readRows(path, signature == deep::magic);
+        return readRows(path, signature);
     }
     if (std::string_view(magic.data(), magic.size()) != "KRSEARCH" ||
         !binary::get32(in, version) || (version != 1 && version != 2 && version != 3) ||
@@ -359,11 +359,11 @@ Result<IndexExtensionLease> KrinonExtensionBackend::read(const std::filesystem::
     return IndexExtensionLease(std::move(extension));
 }
 
-// Both alternate layouts use the v3 directory followed by aligned 32-byte
+// All alternate layouts use the v3 directory followed by aligned 32-byte
 // rows. Parse the mapped inode itself so a concurrent replacement cannot mix
 // a header from one generation with table bytes from another.
 Result<IndexExtensionLease> KrinonExtensionBackend::readRows(const std::filesystem::path& path,
-                                                             bool trees) {
+                                                             std::string_view signature) {
     using Size = std::uint64_t;
     constexpr Size buckets = Size{1} << (2 * lanes::k);
     constexpr Size header = 8 + 3 * 4 + 4 * (4 + 64); // four SHA-256 strings
@@ -387,7 +387,7 @@ Result<IndexExtensionLease> KrinonExtensionBackend::readRows(const std::filesyst
     const auto* data = file->data;
     const auto u32 = [&](Size i) { return deep::get<std::uint32_t>(data + i); };
     const auto u64 = [&](Size i) { return deep::get<Size>(data + i); };
-    const auto signature = trees ? deep::magic : lanes::magic;
+    const bool trees = signature != lanes::magic;
     if (std::memcmp(data, signature.data(), 8) || u32(8) != 1 ||
         u32(12) != lanes::k || u32(16) != lanes::samples)
         return extensionError("invalid aligned search header");
@@ -397,6 +397,15 @@ Result<IndexExtensionLease> KrinonExtensionBackend::readRows(const std::filesyst
     auto& id = out.identity_;
     id.backend_id = krinon_search_extension_id;
     id.format_id = trees ? "krinon-half-deep" : "krinon-half-lanes";
+    if (signature == layer::magic) {
+        // The last four padding bytes before the row dimensions store the
+        // group mask. The released format always converts all three groups.
+        static_assert(rows >= unaligned + 4);
+        out.layer_mask_ = u32(rows - 16);
+        if (out.layer_mask_ != layer::all)
+            return extensionError("invalid layer mask");
+        id.format_id = layer::format;
+    }
     id.format_version = 1;
     Size offset = 20;
     for (auto* field : {&id.artifact_sha256, &id.core_index_sha256,
@@ -431,6 +440,7 @@ Result<IndexExtensionLease> KrinonExtensionBackend::readRows(const std::filesyst
     const std::span all(data, file->size);
     out.directory_ = KrinonKmerDirectory::fromWords(rank_bits, count_bits,
         PackedSuffixArray::fromView(64, buckets, all.subspan(directory), file));
+    out.aligned_file_ = all;
     out.rows_ = all.subspan(rows, buckets * lanes::rowBytes);
     out.lcp_owner_ = file;
     out.lcp_ = all.subspan(lcp, size);

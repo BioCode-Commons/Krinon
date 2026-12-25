@@ -5,7 +5,7 @@
 
 namespace krinon::star2711b::seed_index {
 
-enum class Layout { Hybrid, Deep, Lanes, Sparse };
+enum class Layout { Hybrid, Deep, Lanes, Sparse, Layer };
 
 // Publish a new directory only after all files have been completed.
 // Unchanged artifacts remain symlinks to the original genome directory.

@@ -2,6 +2,7 @@
 
 #include "extension.hpp"
 #include "lanes.hpp"
+#include "layer.hpp"
 #include "deep.hpp"
 #include "suffix_array_index.hpp"
 #include "../reference/genome.hpp"
@@ -89,6 +90,9 @@ public:
     const KrinonExtensionConfig& config() const noexcept { return config_; }
     const KrinonKmerDirectory& directory() const noexcept { return directory_; }
     bool alignedRows() const noexcept { return !rows_.empty(); }
+    // Offline conversions verify and copy the exact mapped file generation.
+    std::span<const std::uint8_t> alignedFile() const noexcept { return aligned_file_; }
+    unsigned layerMask() const noexcept { return layer_mask_; }
     bool shortRow(std::uint64_t count) const noexcept {
         return alignedRows() && count >= 2 && count <= lanes::limit;
     }
@@ -119,6 +123,7 @@ private:
     friend class JunctionSearchTables;
     friend class KrinonExtensionBackend;
     std::span<const std::uint8_t> rows_;
+    unsigned layer_mask_ = 0;
     unsigned deep_bound_ = 0;
     std::span<const std::uint8_t> deep_table_;
     IndexExtensionIdentity identity_;
@@ -126,11 +131,11 @@ private:
     KrinonKmerDirectory directory_;
     PackedSuffixArray samples_;
     std::shared_ptr<const void> lcp_owner_;
-    std::span<const std::uint8_t> lcp_;
+    std::span<const std::uint8_t> lcp_, aligned_file_;
 };
 
 class KrinonExtensionBackend final : public IIndexExtensionBackend {
-    Result<IndexExtensionLease> readRows(const std::filesystem::path&, bool trees);
+    Result<IndexExtensionLease> readRows(const std::filesystem::path&, std::string_view signature);
 public:
     explicit KrinonExtensionBackend(KrinonExtensionConfig config = {}, bool rows_on_demand = false)
         : config_(config), rows_on_demand_(rows_on_demand) {}

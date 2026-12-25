@@ -1,6 +1,7 @@
 #pragma once
 
 #include "sa_delivery.hpp"
+#include "byte_seed_suffix.hpp"
 #include "../index/krinon_extension.hpp"
 #include "../index/sparse_uniqueness.hpp"
 
@@ -57,15 +58,32 @@ private:
     std::shared_ptr<const GenomeReferenceData> reference_;
     std::shared_ptr<const KrinonSearchExtension> extension_;
     SeedConfig config_;
-    // Physical suffix coordinates stay unchanged. When the ordinary
-    // forward sequence already ends in padding, the first part is borrowed
-    // from reference_. Only the remaining physical text needs storage.
-    const std::uint8_t* textAt(std::uint64_t position) const noexcept {
-        return position < shared_length_ ? forward_ + position
-                                       : genome_.get() + (position - shared_length_);
+    // A null genome_ selects the original reference for both strands.
+    // The copied layout can still share just the ordinary forward strand.
+    template<bool ranked>
+    detail::ByteSeedSuffix mapText(std::uint64_t position) const noexcept {
+        if (genome_) {
+            return {position < shared_length_ ? forward_ + position
+                                              : genome_.get() + (position - shared_length_), false};
+        }
+        const auto synthetic_begin = 2 * shared_length_ + 40;
+        if (position < synthetic_begin)
+            return detail::sharedSeedSuffix<ranked>(forward_, shared_length_, position);
+        return detail::sharedSeedSuffix<ranked>(forward_ + shared_length_, synthetic_length_,
+                                                position - synthetic_begin);
     }
+    // Arbitrary physical coordinates can name padding between strands.
+    detail::ByteSeedSuffix textAt(std::uint64_t position) const noexcept {
+        return mapText<false>(position);
+    }
+    // The suffix array contains only canonical starts, never the gaps.
+    detail::ByteSeedSuffix rankedTextAt(std::uint64_t position) const noexcept {
+        return mapText<true>(position);
+    }
+    void copyPhysicalText();
     const std::uint8_t* forward_;
     std::uint64_t shared_length_;
+    std::uint64_t synthetic_length_;
     std::unique_ptr<std::uint8_t[]> genome_;
     const std::uint8_t* lcp_;
     SparseUniqueness sparse_;

@@ -26,20 +26,9 @@ class RowBuilder {
         return pos;
     }
 
-    // A terminal symbol sorts after every canonical completion. Filling the
-    // remaining digits with T gives a monotone, possibly ambiguous key.
     std::uint16_t key(std::uint64_t rank) const {
-        const auto p = position(rank, lanes::k + lanes::tail - 1) + lanes::k;
-        unsigned value = 0;
-        for (unsigned i = 0; i < lanes::tail; ++i) {
-            const auto base = text[p + i];
-            if (base >= 4) {
-                const auto remaining = 2 * (lanes::tail - i);
-                return (value << remaining) | ((1u << remaining) - 1);
-            }
-            value = (value << 2) | base;
-        }
-        return value;
+        const auto p = position(rank, lanes::k + lanes::tail - 1);
+        return lanes::sampleKey(text.data() + p);
     }
 
     // At each boundary encode the first unequal binary digit. A terminal

@@ -1,9 +1,16 @@
 #include "krinon_search.hpp"
+#include "shared_seed_compare.hpp"
 #include "lane_bounds.hpp"
+#include "layer_bounds.hpp"
+#include "sampled_bound.hpp"
 
 #include <algorithm>
+#include <cinttypes>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iterator>
+#include <string_view>
 #include <utility>
 
 namespace krinon::star2711b {
@@ -73,6 +80,12 @@ inline std::uint64_t extendMatch(std::span<const BaseCode> query,
     return matched;
 }
 
+inline std::uint64_t extendMatch(std::span<const BaseCode> query,
+                                 detail::ByteSeedSuffix text, std::uint64_t matched) noexcept {
+    if (!text.shared) return extendMatch(query, text.first, matched);
+    return detail::extendShared(query, text, matched);
+}
+
 inline std::uint64_t encodePrefix(const BaseCode* query, unsigned length) noexcept {
     std::uint64_t code = 0;
     for (unsigned i = 0; i < length; ++i)
@@ -88,7 +101,7 @@ KrinonSeedSearch::KrinonSeedSearch(std::shared_ptr<const SuffixArrayIndex> index
     : index_(std::move(index)), reference_(std::move(reference)),
       extension_(std::move(extension)), config_(config),
       forward_(reinterpret_cast<const std::uint8_t*>(reference_->storage().forward.data())),
-      shared_length_(0),
+      shared_length_(0), synthetic_length_(reference_->synthetic().size()),
       lcp_(extension_->lcp().data()) {
 #ifndef KRINON_COPY_FORWARD_SEED_TEXT
     const auto forward = reference_->storage().forward;
@@ -98,6 +111,27 @@ KrinonSeedSearch::KrinonSeedSearch(std::shared_ptr<const SuffixArrayIndex> index
     if (!config_.seedSearchLmax && !forward.empty() && forward.back() == BaseCode::GenomePadding)
         shared_length_ = forward.size();
 #endif
+    const auto* mode = std::getenv("KRINON_SEED_REVERSE");
+    const std::string_view requested = mode ? mode : "shared";
+    // Shared comparisons require canonical queries and a verified prefix.
+    // A finite suffix sort can break the latter assumption for long queries.
+    const char* fallback = nullptr;
+    if (requested != "shared") fallback = requested == "copy" ? "none" : "invalid_mode";
+    else if (config_.seedSearchLmax) fallback = "capped";
+    else if (!shared_length_) fallback = "unshared_forward";
+    else if (index_->suffixLengthMax() != UINT32_MAX) fallback = "truncated_suffix";
+    if (fallback) copyPhysicalText();
+    std::fprintf(stderr, "KRINON_SEED_REVERSE requested=%s actual=%s reason=%s saved_bytes=%" PRIu64 "\n",
+        requested == "shared" ? "shared" : requested == "copy" ? "copy" : "invalid",
+        genome_ ? "copy" : "shared", fallback ? fallback : "none",
+        genome_ ? std::uint64_t{0} : index_->physicalLength() - shared_length_);
+    if (const auto mask = extension_->layerMask())
+        std::fprintf(stderr, "KRINON_LAYER group=%u\n", mask);
+    if (reuseSeeds && !config_.seedSearchLmax && !config_.ordered_multihits)
+        sparse_.load(*index_, *reference_, *extension_);
+}
+
+void KrinonSeedSearch::copyPhysicalText() {
     const auto bytes = index_->physicalLength() - shared_length_;
     genome_ = std::make_unique_for_overwrite<std::uint8_t[]>(bytes);
     // Match the core SA's physical coordinates once, before workers start.
@@ -118,8 +152,6 @@ KrinonSeedSearch::KrinonSeedSearch(std::shared_ptr<const SuffixArrayIndex> index
         std::fill_n(destination, 20, static_cast<std::uint8_t>(BaseCode::GenomePadding));
         destination += 20;
     }
-    if (reuseSeeds && !config_.seedSearchLmax && !config_.ordered_multihits)
-        sparse_.load(*index_, *reference_, *extension_);
 }
 
 KrinonSeedSearch::Match KrinonSeedSearch::longest(std::span<const BaseCode> query,
@@ -135,6 +167,16 @@ KrinonSeedSearch::Match KrinonSeedSearch::longest(std::span<const BaseCode> quer
     const auto length = static_cast<unsigned>(std::min<std::size_t>(query.size(), k));
     const auto bucket_code = encodePrefix(query.data(), length) << (2 * (k - length));
     const auto directory = extension_->entry(bucket_code);
+    // Only converted rows lack the old 16 sample keys. A layer probe may
+    // leave a bracket for the ordinary search, so restore the optional
+    // write after the final rank and matched length are known on every exit.
+    bool restoreBound = false;
+    const auto finish = [&](Match result) {
+        if (restoreBound)
+            lanes::restoreSampleBound(query, directory, result.length, result.suffixes,
+                                      domain.end == domain.begin + 1, lcp_, *adjacent_lcp_bound);
+        return result;
+    };
     if (length < k || directory.count == 0) {
         const auto matched = std::min(length, directory.prefix);
         if (matched == 0) return {};
@@ -162,7 +204,7 @@ KrinonSeedSearch::Match KrinonSeedSearch::longest(std::span<const BaseCode> quer
             if (adjacent_lcp_bound) *adjacent_lcp_bound = k - 1;
             if (query.size() == k) return {k, bucket};
             if (known_hit.length) return {known_hit.length, bucket};
-            const auto* text = textAt(suffixes[bucket.begin]);
+            const auto text = rankedTextAt(suffixes[bucket.begin]);
             return {extendMatch(query, text, known), bucket};
         }
         if (query.size() == k) return {k, bucket};
@@ -173,9 +215,12 @@ KrinonSeedSearch::Match KrinonSeedSearch::longest(std::span<const BaseCode> quer
             // use the entire ordinary SA interval.
             if (!config_.seedSearchLmax && query.size() <= 255 &&
                 (extension_->shortRow(count) || extension_->deepRow(count))) {
+                restoreBound = adjacent_lcp_bound && !config_.ordered_multihits &&
+                               count <= config_.seedMultimapNmax &&
+                               (extension_->layerMask() & layer::group(count));
                 const auto result = probeRow(query, known_hit, bucket_code, domain, search, known,
                                              exact, adjacent_lcp_bound);
-                if (result.length) return result;
+                if (result.length) return finish(result);
             }
         } else if (count > samples) {
             const auto sampled = extension_->sampleBucket(bucket_code);
@@ -243,7 +288,7 @@ KrinonSeedSearch::Match KrinonSeedSearch::longest(std::span<const BaseCode> quer
             if (suffixes[rank] != position) continue;
             if ((rank == domain.begin || lcp_[rank] < length) &&
                 (rank + 1 == domain.end || lcp_[rank + 1] < length))
-                return {length, {rank, rank + 1}};
+                return finish({length, {rank, rank + 1}});
             break;
         }
     }
@@ -256,7 +301,7 @@ KrinonSeedSearch::Match KrinonSeedSearch::longest(std::span<const BaseCode> quer
     std::uint64_t best_length = 0;
     while (upper - lower > 1) {
         const auto middle = lower + (upper - lower) / 2;
-        const auto* text = textAt(suffixes[middle]);
+        const auto text = rankedTextAt(suffixes[middle]);
         const auto matched = extendMatch(query, text, std::min(lower_equal, upper_equal));
         if (matched == query.size()) {
             best_length = matched;
@@ -287,7 +332,7 @@ KrinonSeedSearch::Match KrinonSeedSearch::longest(std::span<const BaseCode> quer
         // Endpoints moved by the binary search already have an exact
         // mismatch position. Only the original endpoints need probing.
         if (!exact.left && (!reuseSeeds || lower == search.begin)) {
-            const auto* left = textAt(suffixes[lower]);
+            const auto left = rankedTextAt(suffixes[lower]);
             lower_equal = extendMatch(query, left, lower_equal);
         }
         if (lower_equal == query.size()) {
@@ -295,14 +340,14 @@ KrinonSeedSearch::Match KrinonSeedSearch::longest(std::span<const BaseCode> quer
             best_rank = lower;
         } else {
             if (!exact.right && (!reuseSeeds || upper == search.end - 1)) {
-                const auto* right = textAt(suffixes[upper]);
+                const auto right = rankedTextAt(suffixes[upper]);
                 upper_equal = extendMatch(query, right, upper_equal);
             }
             best_length = std::max(lower_equal, upper_equal);
             best_rank = lower_equal == best_length ? lower : upper;
         }
     }
-    return expandMatch(best_length, best_rank, domain, known);
+    return finish(expandMatch(best_length, best_rank, domain, known));
 }
 
 // A nonzero length is a certified answer. Otherwise the caller searches the
@@ -321,7 +366,7 @@ inline KrinonSeedSearch::Match KrinonSeedSearch::probeRow(
         if (probe.verify) {
             if (probe.count == 1) {
                 const auto matched = known_hit.length > probe.last ? known_hit.length :
-                    extendMatch(query, textAt(suffixes[rank]), known);
+                    extendMatch(query, rankedTextAt(suffixes[rank]), known);
                 if (matched > probe.last) {
                     if (adjacent_lcp_bound) *adjacent_lcp_bound = probe.last;
                     return {matched, {rank, rank + 1}};
@@ -331,7 +376,7 @@ inline KrinonSeedSearch::Match KrinonSeedSearch::probeRow(
             // The next split is beyond the query. A full match proves
             // every rank in this subtree and excludes all outside it.
             const auto matched = known_hit.length == query.size() ? known_hit.length :
-                extendMatch(query, textAt(suffixes[rank]), known);
+                extendMatch(query, rankedTextAt(suffixes[rank]), known);
             if (matched == query.size() && probe.count <= config_.seedMultimapNmax)
                 return {matched, {rank, rank + probe.count}};
             return expandMatch(matched, rank, domain, known);
@@ -341,11 +386,46 @@ inline KrinonSeedSearch::Match KrinonSeedSearch::probeRow(
         search = {rank, rank + probe.count};
         return {};
     }
+    const auto* row = extension_->alignedRow(bucket_code);
+    std::uint16_t recovered[lanes::capacity];
+    if (extension_->layerMask() & layer::group(count)) {
+        if (count > config_.seedMultimapNmax || config_.ordered_multihits) {
+            // Preserve the old probe order for truncated or ordered results.
+            // Resolve the strand at the SA start, before applying the offset.
+            for (unsigned i = 0; i < lanes::capacity; ++i) {
+                const auto rank = bucket.begin + lanes::offset(i, count);
+                recovered[i] = lanes::sampleKey(rankedTextAt(suffixes[rank]));
+            }
+            row = reinterpret_cast<const std::uint8_t*>(recovered);
+        } else {
+            const unsigned length = query.size() - lanes::k;
+            const unsigned digits = std::min(4u, length);
+            const unsigned key = encodePrefix(query.data() + lanes::k, digits) << (8 - 2*digits);
+            const auto hit = layer::lookup(row, count, key, length);
+            const auto start = bucket.begin + hit.first;
+            const auto width = hit.end - hit.first;
+            known = lanes::k + hit.matched;
+            domain = search = {start, start + width};
+            if (hit.complete) return {known, domain};
+            if (width == 1) {
+                const auto matched = known_hit.length >= known ? known_hit.length :
+                    extendMatch(query, rankedTextAt(suffixes[start]), known);
+                return {matched, domain};
+            }
+            if (width <= 8) {
+                const auto result = layer::scan(width, known, query.size(), lcp_ + start,
+                    [&](unsigned i, unsigned offset) {
+                        return extendMatch(query, rankedTextAt(suffixes[start + i]), offset);
+                    });
+                return {result.matched, {start + result.first, start + result.end}};
+            }
+            return {};
+        }
+    }
     const auto n = std::min<unsigned>(lanes::tail, query.size() - lanes::k);
     const unsigned tail = encodePrefix(query.data() + lanes::k, n);
     const auto keys = lanes::completions(tail, n);
     const auto low = keys.first;
-    const auto* row = extension_->alignedRow(bucket_code);
     const auto valid = std::min<unsigned>(count, lanes::capacity);
     const auto [first, end] = lanes::bounds(row, valid, low, keys.end - 1);
     if (count > lanes::capacity) {
@@ -362,7 +442,7 @@ inline KrinonSeedSearch::Match KrinonSeedSearch::probeRow(
                 if (adjacent_lcp_bound) *adjacent_lcp_bound = through - 1;
                 if (through == query.size()) return {through, search};
                 const auto matched = known_hit.length >= through ? known_hit.length :
-                    extendMatch(query, textAt(suffixes[lo]), through);
+                    extendMatch(query, rankedTextAt(suffixes[lo]), through);
                 return {matched, search};
             }
             if (hi - lo <= config_.seedMultimapNmax) {
@@ -392,7 +472,7 @@ inline KrinonSeedSearch::Match KrinonSeedSearch::probeRow(
             // name the first suffix, even if its key needs verification.
             if (!first) {
                 const auto matched = exact.right ? exact.right :
-                    extendMatch(query, textAt(suffixes[search.begin]), known);
+                    extendMatch(query, rankedTextAt(suffixes[search.begin]), known);
                 return expandMatch(matched, search.begin, domain, known);
             }
         }
@@ -409,7 +489,7 @@ inline KrinonSeedSearch::Match KrinonSeedSearch::probeRow(
             const auto key = lanes::keyAt(row, end);
             auto length = lanes::prefixLength(low, key);
             if (length > best && lanes::paddedSuccessor(key))
-                length = extendMatch(query, textAt(suffixes[bucket.begin + end]), known);
+                length = extendMatch(query, rankedTextAt(suffixes[bucket.begin + end]), known);
             if (length > best) {
                 best = length;
                 rank = bucket.begin + end;
@@ -423,7 +503,7 @@ inline KrinonSeedSearch::Match KrinonSeedSearch::probeRow(
             // Any real match covering this prefix has this rank,
             // even if some T digits could have been padding.
             const auto matched = known_hit.length >= through ? known_hit.length :
-                extendMatch(query, textAt(suffixes[rank]), known);
+                extendMatch(query, rankedTextAt(suffixes[rank]), known);
             if (matched >= through) {
                 if (adjacent_lcp_bound) *adjacent_lcp_bound = through - 1;
                 return {matched, {rank, rank + 1}};
@@ -823,7 +903,7 @@ Status KrinonSeedSearch::searchKernel(const MappingRead& read, SuffixSeedSearchR
                                 if (match.length > 255) {
                                     const auto query = sequence.subspan(origin + consumed, match.length);
                                     const auto shares = [&](std::uint64_t rank) {
-                                        const auto* text = textAt(sa[rank]);
+                                        const auto text = rankedTextAt(sa[rank]);
                                         for (std::size_t i = 255; i < query.size(); ++i)
                                             if (text[i] != static_cast<std::uint8_t>(query[i])) return false;
                                         return true;

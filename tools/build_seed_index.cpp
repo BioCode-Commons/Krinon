@@ -14,9 +14,10 @@ int main(int argc, char** argv) try {
         const std::string_view key(argv[i]);
         if (key == "--help") {
             std::cout << "krinon-build-seed-index --genomeDir DIR --outputDir NEW_DIR "
-                         "[--runThreadN 1] [--layout deep|hybrid|lanes|sparse]\n"
+                         "[--runThreadN 1] [--layout deep|hybrid|lanes|sparse|layer]\n"
                          "deep (default) builds 32-byte rows with trees for large buckets.\n"
                          "hybrid adds the sparse uniqueness table to deep.\n"
+                         "layer converts deep or hybrid rows for buckets of size 17..128.\n"
                          "lanes omits trees. sparse adds only the uniqueness table to v3.\n"
                          "The new directory links files from DIR. Keep DIR available and unchanged.\n";
             return 0;
@@ -35,6 +36,7 @@ int main(int argc, char** argv) try {
             else if (value == "deep") layout = Layout::Deep;
             else if (value == "lanes") layout = Layout::Lanes;
             else if (value == "sparse") layout = Layout::Sparse;
+            else if (value == "layer") layout = Layout::Layer;
             else throw std::invalid_argument("unknown --layout");
         } else throw std::invalid_argument("unknown option: " + std::string(key));
     }
