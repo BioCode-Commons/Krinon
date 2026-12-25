@@ -1,47 +1,33 @@
 #include "stitch_detail.hpp"
 
+#include <algorithm>
+
 // Algorithm transcribed from STAR 2.7.11b/source/blocksOverlap.cpp.
 // Keep branch order, score arithmetic, and candidate tie rules aligned with STAR.
 namespace krinon::star2711b::stitch_detail {
 
-uint blocksOverlap(const Transcript &t1, const Transcript &t2) {//calculate overlap between blocks of two transcripts
-
-    uint i1=0, i2=0, nOverlap=0;
-    while (i1<t1.nExons && i2<t2.nExons) {//scan through all exons
-        uint rs1=t1.exons[i1][EX_R];
-        uint rs2=t2.exons[i2][EX_R];
-        uint re1=t1.exons[i1][EX_R]+t1.exons[i1][EX_L];//1st base after the end
-        uint re2=t2.exons[i2][EX_R]+t2.exons[i2][EX_L];
-        uint gs1=t1.exons[i1][EX_G];
-        uint gs2=t2.exons[i2][EX_G];
-
-        if (rs1>=re2) {//t1 block is on the right to t2, no hope of overlap
-            i2++;
-        } else if (rs2>=re1) {//t2 block is on the right to t1, no hope of overlap
-            i1++;
-        } else if (gs1-rs1 != gs2-rs2) {//no overlap
-            if (re1>=re2) i2++;//1 is on the right of 2
-            if (re2>=re1) i1++;//2 is on the right of 1
-        } else {//overlap
-            nOverlap += min(re1,re2) - max(rs1,rs2);
-            if (re1>=re2) i2++;//1 is on the right of 2
-            if (re2>=re1) i1++;//2 is on the right of 1
-        };
-    };
-
-    //debug
-//     uint nO1=0;
-//     for (uint ir=0;ir<t1.Lread;ir++) {
-//         if (t1.gMap[ir]==t2.gMap[ir] && t1.gMap[ir]>0) nO1++;
-//     };
-//
-//     if (nOverlap!=nO1) {
-//         exit(255);
-//     };
-//
-
-    return nOverlap;
-};
-
+// Exons are ordered along the read. Intersect their half-open read
+// intervals only when both map to the same genomic diagonal.
+uint blocksOverlap(const Transcript& first, const Transcript& second) {
+    uint overlap = 0;
+    uint i = 0, j = 0;
+    while (i < first.nExons && j < second.nExons) {
+        const auto& a = first.exons[i];
+        const auto& b = second.exons[j];
+        const auto end_a = a[EX_R] + a[EX_L];
+        const auto end_b = b[EX_R] + b[EX_L];
+        if (a[EX_R] >= end_b) {
+            ++j;
+        } else if (b[EX_R] >= end_a) {
+            ++i;
+        } else {
+            if (a[EX_G] - a[EX_R] == b[EX_G] - b[EX_R])
+                overlap += std::min(end_a, end_b) - std::max(a[EX_R], b[EX_R]);
+            if (end_a <= end_b) ++i;
+            if (end_b <= end_a) ++j;
+        }
+    }
+    return overlap;
+}
 
 } // namespace krinon::star2711b::stitch_detail

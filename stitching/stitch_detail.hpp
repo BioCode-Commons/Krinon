@@ -2,16 +2,8 @@
 
 #include "../common/novel_junctions.hpp"
 
-#include <algorithm>
 #include <array>
-#include <cmath>
 #include <cstddef>
-#include <cstring>
-#include <iostream>
-#include <limits>
-#include <memory>
-#include <sstream>
-#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -19,14 +11,12 @@ namespace krinon::star2711b::stitch_detail {
 
 using uint = unsigned long long;
 using intScore = int;
-using namespace std;
 
 constexpr unsigned MAX_N_EXONS = 20;
 constexpr unsigned MAX_SJ_REPEAT_SEARCH = 255;
 constexpr uint DEF_readSeqLengthMax = 650;
 constexpr unsigned char MARK_FRAG_SPACER_BASE = 11;
 constexpr int scoreMatch = 1;
-constexpr int EXIT_CODE_INPUT_FILES = 1;
 
 #define EXTEND_ORDER 1
 constexpr std::size_t EX_R = 0, EX_G = 1, EX_L = 2, EX_iFrag = 3, EX_sjA = 4;
@@ -47,7 +37,7 @@ struct Genome {
 struct Parameters {
     struct { bool yes = true; } alignSoftClipAtReferenceEnds;
     struct { bool flushRight = false; } alignInsertionFlush;
-    struct { std::array<std::array<bool, 2>, 2> ext{}; std::string in; } alignEndsType;
+    struct { std::array<std::array<bool, 2>, 2> ext{}; } alignEndsType;
     struct { uint nBasesMax = 0; } alignEndsProtrude;
     struct { int type = 0; } outSAMstrandField;
     struct { int segmentMin = 0; } pCh;
@@ -101,14 +91,12 @@ struct Transcript {
         nIns += other->nIns; lIns += other->lIns;
         nUnique += other->nUnique;
     }
-    int variationAdjust(const Genome&, const char*) const { return 0; }
 };
 
 struct ReadAlign {
     uint outFilterMismatchNmaxTotal = 0;
     std::array<uint, 2> readLength{};
     std::array<int, 2> maxScoreMate{};
-    uint iRead = 0;
 };
 
 inline int binarySearch2(uint start, uint end, const uint* starts,
@@ -126,9 +114,6 @@ inline int binarySearch2(uint start, uint end, const std::vector<uint>& starts,
                          const std::vector<uint>& ends, int count) {
     return binarySearch2(start, end, starts.data(), ends.data(), count);
 }
-inline void exitWithError(const std::string& message) {
-    throw std::invalid_argument(message);
-}
 uint blocksOverlap(const Transcript& first, const Transcript& second);
 bool extendAlign(const char* read, const char* genome, uint read_start,
                  uint genome_start, int read_step, int genome_step, uint length,
@@ -139,7 +124,7 @@ intScore stitchAlignToTranscript(uint rAend, uint gAend, uint rBstart,
     uint gBstart, uint length, uint fragment, uint sjdb_id, Parameters& parameters,
     const char* read, const Genome& genome, Transcript* transcript,
     uint mismatch_limit);
-void stitchWindowAligns(uint index, uint count, int score, bool included[],
+void stitchWindowAligns(uint index, uint count, int score,
     uint read_end, uint genome_end, Transcript transcript, uint read_length,
     uiWA* alignments, const char* read, const Genome& genome, Parameters& parameters,
     Transcript** results, uint* result_count, ReadAlign* aligner);

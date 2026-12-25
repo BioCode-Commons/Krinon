@@ -68,7 +68,7 @@ add_library(krinon_seed STATIC seed_search/star_search.cpp seed_search/sa_delive
 target_link_libraries(krinon_seed PUBLIC krinon_sa_index)
 add_library(krinon_window STATIC window/star_window.cpp window/krinon_window.cpp)
 target_link_libraries(krinon_window PUBLIC krinon_contracts)
-add_library(krinon_stitching STATIC stitching/single_stitch.cpp stitching/paired_stitch.cpp
+add_library(krinon_stitching STATIC stitching/star_stitch.cpp
     stitching/extend_alignment.cpp stitching/blocks_overlap.cpp
     stitching/stitch_segments.cpp stitching/stitch_window.cpp
     stitching/krinon_stitch.cpp stitching/krinon_transition.cpp stitching/krinon_bound.cpp)

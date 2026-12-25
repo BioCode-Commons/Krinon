@@ -1,96 +1,98 @@
 #include "stitch_detail.hpp"
 
+#include <algorithm>
+
 // Algorithm transcribed from STAR 2.7.11b/source/extendAlign.cpp.
 // Keep branch order, score arithmetic, and candidate tie rules aligned with STAR.
 namespace krinon::star2711b::stitch_detail {
 
-bool extendAlign( const char* R, const char* G, uint rStart, uint gStart, int dR, int dG, uint L, uint Lprev, uint nMMprev, uint nMMmax, double pMMmax, bool extendToEnd, Transcript* trA ) {
+// Extend in the supplied read and genome directions. Local extension
+// records the best prefix that still fits the mismatch budget. Forced
+// extension must reach the read boundary or the mate spacer.
+bool extendAlign(const char* read, const char* genome, uint read_start, uint genome_start, int read_step,
+                 int genome_step, uint length, uint previous_length, uint previous_mismatches,
+                 uint maximum_mismatches, double mismatch_fraction, bool extendToEnd, Transcript* result) {
 
-// find the maximum score
+    int score = 0, nMatch = 0, nMM = 0;
+    result->maxScore = 0;
 
-int iS,iG;
+    read = read + read_start;
+    genome = genome + genome_start;
 
-int Score=0, nMatch=0, nMM=0;
-trA->maxScore=0;
+    if (extendToEnd) { // end to end extension
 
-R=R+rStart;
-G=G+gStart;
+        int extended;
+        for (extended = 0; extended < (int)length; extended++) {
+            const auto read_offset = read_step * extended;
+            const auto genome_offset = genome_step * extended;
 
-if (extendToEnd) {//end to end extension
+            if ((genome_start + genome_offset) == (uint)(-1) ||
+                genome[genome_offset] == 5) { // prohibit extension through chr boundary
+                result->extendL = 0;
+                result->maxScore = -999999999;
+                result->nMatch = 0;
+                result->nMM = maximum_mismatches + 1;
+                return true;
+            }
+            if (read[read_offset] == MARK_FRAG_SPACER_BASE)
+                break; // no extension through the spacer between fragments
 
-    int iExt;
-    for (iExt=0;iExt<(int) L;iExt++) {
-        iS=dR*iExt;
-        iG=dG*iExt;
+            if (read[read_offset] > 3 || genome[genome_offset] > 3)
+                continue; // no penalties for Ns in reads or genome
 
-        if ((gStart+iG)==(uint)(-1) || G[iG]==5) {//prohibit extension through chr boundary
-            trA->extendL=0;
-            trA->maxScore=-999999999;
-            trA->nMatch=0;
-            trA->nMM=nMMmax+1;
+            if (genome[genome_offset] == read[read_offset]) { // Match
+                nMatch++;
+                score += scoreMatch;
+            } else {
+                nMM++;
+                score -= scoreMatch;
+            }
+        }
+
+        if (extended > 0) {
+            result->extendL = extended;
+            result->maxScore = score;
+            result->nMatch = nMatch;
+            result->nMM = nMM;
             return true;
-//             return false;
-        };
-        if (R[iS]==MARK_FRAG_SPACER_BASE) break; //no extension through the spacer between fragments
-
-        if (R[iS]>3 || G[iG]>3) continue;//no penalties for Ns in reads or genome
-
-        if (G[iG]==R[iS]) {//Match
-            nMatch++;
-            Score += scoreMatch;
         } else {
+            return false;
+        }
+    }
+
+    for (int i = 0; i < (int)length; i++) {
+        const auto read_offset = read_step * i;
+        const auto genome_offset = genome_step * i;
+
+        if ((genome_start + genome_offset) == (uint)(-1) || genome[genome_offset] == 5 ||
+            read[read_offset] == MARK_FRAG_SPACER_BASE)
+            break; // no extension through chr boundary, or through the spacer between fragments
+        if (read[read_offset] > 3 || genome[genome_offset] > 3)
+            continue; // no penalties for Ns in reads or genome
+
+        if (genome[genome_offset] == read[read_offset]) { // Match
+            nMatch++;
+            score += scoreMatch;
+            // The fractional budget can grow as the prefix gets longer.
+            // Missing it here does not rule out the next maximum.
+            if (score > result->maxScore &&
+                nMM + previous_mismatches <= std::min(mismatch_fraction * double(previous_length + i + 1),
+                                                      double(maximum_mismatches))) {
+                result->extendL = i + 1;
+                result->maxScore = score;
+                result->nMatch = nMatch;
+                result->nMM = nMM;
+            }
+        } else {
+            if (nMM + previous_mismatches >=
+                std::min(mismatch_fraction * double(previous_length + length), double(maximum_mismatches)))
+                break;
             nMM++;
-            Score -= scoreMatch;
-        };
-    };
+            score -= scoreMatch;
+        }
+    }
 
-    if (iExt>0) {
-        trA->extendL=iExt;
-        trA->maxScore=Score;
-        trA->nMatch=nMatch;
-        trA->nMM=nMM;
-        return true;
-    } else {
-        return false;
-    };
-
-};
-
-
-for (int i=0;i<(int) L;i++) {
-    iS=dR*i;
-    iG=dG*i;
-
-    if ((gStart+iG)==(uint)(-1) || G[iG]==5 || R[iS]==MARK_FRAG_SPACER_BASE) break; //no extension through chr boundary, or through the spacer between fragments
-    if (R[iS]>3 || G[iG]>3) continue;//no penalties for Ns in reads or genome
-
-    if (G[iG]==R[iS]) {//Match
-        nMatch++;
-        Score += scoreMatch;
-        if (Score>trA->maxScore) {//record new maximum
-            if (nMM+nMMprev <= min(pMMmax*double(Lprev+i+1), double(nMMmax)) ) {//check nMM, if too many mismatches - do not record this maximum. Do not break - there might be still hope to make a long extension
-                trA->extendL=i+1;
-                trA->maxScore=Score;
-                trA->nMatch=nMatch;
-                trA->nMM=nMM;
-            };
-        };
-    } else {//MM
-        if (nMM+nMMprev >= min(pMMmax*double(Lprev+L), double(nMMmax)) ) {//there is no hope to extend it further, break
-            break;
-        };
-
-        nMM++;
-        Score -= scoreMatch;
-    };
-};
-
-// decide of the extension worked
-bool extDone =  trA->extendL > 0;
-
-return extDone;
-
-};
-
+    return result->extendL > 0;
+}
 
 } // namespace krinon::star2711b::stitch_detail
