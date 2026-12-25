@@ -91,6 +91,12 @@ with tempfile.TemporaryDirectory() as tmp:
     assert (root / "GTFliftOver_1.gtf").read_text() == "".join(expected)
     assert (root / "GTFliftOver_1.gtf.unlifted").read_text() == rows[2]
 
+    # A missing value must leave the next flag untouched, even across option groups.
+    for flag in ("--quantMode", "--twopassMode", "--outFileNamePrefix", "--readMatesLengthsIn"):
+        failed = subprocess.run([exe, flag, "--outStd", "Log"], cwd=root, capture_output=True)
+        assert failed.returncode == 2
+        assert failed.stderr == f"alignReads: missing value for {flag}\n".encode(), failed.stderr
+
     # Flush long attributes without changing whitespace at the end of column 5.
     tail = "\t.\t+\t.\t" + "a" * 4096 + "\n"
     (root / "in.gtf").write_text(("\told  src exon 10 29" + tail) * 160)

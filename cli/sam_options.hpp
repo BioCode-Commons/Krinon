@@ -1,6 +1,10 @@
 #pragma once
 
-#include "../runtime/single_alignment.hpp"
+#include "../output/options.hpp"
+#include "../sam/attributes.hpp"
+#include "../solo/config.hpp"
+
+#include <string_view>
 
 namespace krinon::star2711b {
 
