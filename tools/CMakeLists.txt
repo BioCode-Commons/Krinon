@@ -29,3 +29,6 @@ add_library(krinon_seed_index_builder STATIC tools/seed_index_builder.cpp)
 target_link_libraries(krinon_seed_index_builder PUBLIC krinon_sa_index Threads::Threads)
 add_executable(krinon-build-seed-index tools/build_seed_index.cpp)
 target_link_libraries(krinon-build-seed-index PRIVATE krinon_seed_index_builder)
+
+add_executable(mapping-stage-profile tools/trace/mapping_stage_profile.cpp)
+target_link_libraries(mapping-stage-profile PRIVATE krinon_backend_selection krinon_defaults krinon_input krinon_parallel)

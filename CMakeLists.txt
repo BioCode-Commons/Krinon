@@ -25,6 +25,7 @@ endif()
 
 include(CTest)
 find_package(Threads REQUIRED)
+find_package(ZLIB REQUIRED)
 find_package(OpenMP QUIET COMPONENTS C CXX)
 
 # Third-party implementation is isolated from the index adapters.
@@ -36,6 +37,7 @@ if(OpenMP_C_FOUND)
     target_link_libraries(krinon_libsais PUBLIC OpenMP::OpenMP_C)
 endif()
 
+# Common headers, build options and support libraries
 add_library(krinon_contracts INTERFACE)
 target_compile_features(krinon_contracts INTERFACE cxx_std_20)
 target_include_directories(krinon_contracts INTERFACE
@@ -46,6 +48,7 @@ target_link_libraries(krinon_utils PUBLIC krinon_contracts)
 add_library(krinon_timing STATIC profiling/stage_progress.cpp)
 target_link_libraries(krinon_timing PUBLIC krinon_contracts)
 
+# Reference construction, annotation and searchable indices
 add_library(krinon_reference STATIC reference/genome.cpp reference/synthetic_junction.cpp)
 target_link_libraries(krinon_reference PUBLIC krinon_utils Threads::Threads)
 add_library(krinon_annotation STATIC annotation/chain.cpp annotation/gtf_loader.cpp annotation/junction_file.cpp
@@ -60,10 +63,13 @@ target_link_libraries(krinon_genomegenerate PUBLIC krinon_contracts krinon_libsa
 if(OpenMP_CXX_FOUND)
     target_link_libraries(krinon_genomegenerate PUBLIC OpenMP::OpenMP_CXX)
 endif()
-add_library(krinon_sa_index STATIC index/suffix_array_index.cpp index/junction_insert.cpp index/junction_search.cpp
-    index/packed_suffix_array.cpp index/sparse_uniqueness.cpp index/star_prefix.cpp index/physical_sequence.cpp index/extension.cpp index/krinon_extension.cpp)
+add_library(krinon_sa_index STATIC
+    index/suffix_array_index.cpp index/junction_insert.cpp index/junction_search.cpp
+    index/packed_suffix_array.cpp index/sparse_uniqueness.cpp index/star_prefix.cpp
+    index/physical_sequence.cpp index/extension.cpp index/krinon_extension.cpp)
 target_link_libraries(krinon_sa_index PUBLIC krinon_reference krinon_genomegenerate)
 
+# Mapping algorithms
 add_library(krinon_seed STATIC seed_search/star_search.cpp seed_search/sa_delivery.cpp seed_search/krinon_search.cpp)
 target_link_libraries(krinon_seed PUBLIC krinon_sa_index)
 add_library(krinon_window STATIC window/star_window.cpp window/krinon_window.cpp)
@@ -73,23 +79,25 @@ add_library(krinon_stitching STATIC stitching/star_stitch.cpp
     stitching/stitch_segments.cpp stitching/stitch_window.cpp
     stitching/krinon_stitch.cpp stitching/krinon_transition.cpp stitching/krinon_bound.cpp)
 target_link_libraries(krinon_stitching PUBLIC krinon_reference)
-add_library(krinon_chimeric STATIC chimeric/junction.cpp chimeric/search.cpp chimeric/detector.cpp
-    chimeric/records.cpp chimeric/segments.cpp)
-target_link_libraries(krinon_chimeric PUBLIC krinon_contracts krinon_sam)
 add_library(krinon_selection STATIC selection/star_select.cpp)
 target_link_libraries(krinon_selection PUBLIC krinon_contracts)
 
+# Input, projection, reductions and output
 add_library(krinon_bam_input STATIC bam/reader.cpp)
 target_link_libraries(krinon_bam_input PUBLIC krinon_contracts PRIVATE ZLIB::ZLIB Threads::Threads)
-add_library(krinon_input STATIC reads/batch_limits.cpp reads/alignment_input.cpp reads/dispatch.cpp reads/fastq.cpp reads/fastq_prepare.cpp reads/clip.cpp reads/stream.cpp)
+add_library(krinon_input STATIC
+    reads/batch_limits.cpp reads/alignment_input.cpp reads/dispatch.cpp
+    reads/fastq.cpp reads/fastq_prepare.cpp reads/clip.cpp reads/stream.cpp)
 target_link_libraries(krinon_input PUBLIC krinon_contracts)
 add_library(krinon_sam STATIC sam/attributes.cpp sam/original_coordinates.cpp sam/variants.cpp sam/encode.cpp sam/star_single.cpp sam/star_paired.cpp)
 target_link_libraries(krinon_sam PUBLIC krinon_contracts)
+add_library(krinon_chimeric STATIC chimeric/junction.cpp chimeric/search.cpp chimeric/detector.cpp
+    chimeric/records.cpp chimeric/segments.cpp)
+target_link_libraries(krinon_chimeric PUBLIC krinon_contracts krinon_sam)
 add_library(krinon_sj STATIC splice_junction/star_junction.cpp splice_junction/table_writer.cpp)
 target_link_libraries(krinon_sj PUBLIC krinon_contracts)
 add_library(krinon_stats STATIC statistics/star_statistics.cpp)
 target_link_libraries(krinon_stats PUBLIC krinon_contracts)
-find_package(ZLIB REQUIRED)
 target_link_libraries(krinon_input PRIVATE krinon_bam_input ZLIB::ZLIB Threads::Threads)
 option(KRINON_LEGACY_STREAM_INPUT "Use the previous serial stream parser" OFF)
 option(KRINON_ENABLE_RAPIDGZIP "Use rapidgzip when available for parallel gzip decoding" ON)
@@ -159,6 +167,7 @@ add_library(krinon_output STATIC output/file_sink.cpp output/stream_sink.cpp
 target_link_libraries(krinon_output PRIVATE ZLIB::ZLIB Threads::Threads)
 target_link_libraries(krinon_output PUBLIC krinon_sam krinon_stats)
 
+# Per-fragment composition for each read layout
 add_library(krinon_single_mapping STATIC pipeline/single_end/mapping_composition.cpp pipeline/single_end/anchor_pair.cpp)
 target_link_libraries(krinon_single_mapping PUBLIC krinon_seed krinon_window krinon_stitching)
 add_library(krinon_paired_mapping STATIC pipeline/paired_end/mapping_composition.cpp)
@@ -172,13 +181,17 @@ add_library(krinon_paired_pipeline STATIC pipeline/paired_end/pipeline.cpp
 target_link_libraries(krinon_paired_pipeline PUBLIC krinon_paired_mapping krinon_single_mapping
     krinon_selection krinon_sam krinon_sj krinon_stats krinon_chimeric)
 
+# Quantification and parallel execution
 add_library(krinon_quantification STATIC quantification/gene_counts.cpp quantification/transcript_index.cpp
     quantification/transcript_velocity.cpp)
 target_link_libraries(krinon_quantification PUBLIC krinon_sam krinon_stats)
 add_library(krinon_parallel STATIC runtime/alignment_scheduler.cpp runtime/deferred_reads.cpp runtime/quant_sink.cpp
     runtime/transcript_writer.cpp runtime/sam_sink.cpp runtime/variant_mapping.cpp)
-add_library(krinon_solo STATIC solo/barcode.cpp solo/complex.cpp solo/umi.cpp solo/multimappers.cpp solo/cell_stats.cpp solo/matrix.cpp solo/processor.cpp
-    solo/cells.cpp solo/load_matrix.cpp solo/read_tags.cpp solo/junctions.cpp solo/velocity.cpp solo/smartseq.cpp solo/transcript_3p.cpp)
+add_library(krinon_solo STATIC
+    solo/barcode.cpp solo/complex.cpp solo/umi.cpp solo/multimappers.cpp
+    solo/cell_stats.cpp solo/matrix.cpp solo/processor.cpp solo/cells.cpp
+    solo/load_matrix.cpp solo/read_tags.cpp solo/junctions.cpp solo/velocity.cpp
+    solo/smartseq.cpp solo/transcript_3p.cpp)
 target_link_libraries(krinon_solo PUBLIC krinon_quantification Threads::Threads)
 target_link_libraries(krinon_parallel PUBLIC krinon_quantification krinon_solo)
 target_link_libraries(krinon_parallel PUBLIC krinon_input krinon_output
@@ -206,7 +219,6 @@ add_executable(krinon-refactored cli/main.cpp cli/genome_generate.cpp cli/bam_op
 target_link_libraries(krinon-refactored PRIVATE krinon_runtime krinon_sa_index krinon_bam)
 
 include(tools/CMakeLists.txt)
-include(tests/CMakeLists.txt)
-
-add_executable(mapping-stage-profile tools/trace/mapping_stage_profile.cpp)
-target_link_libraries(mapping-stage-profile PRIVATE krinon_backend_selection krinon_defaults krinon_input krinon_parallel)
+if(BUILD_TESTING)
+    include(tests/CMakeLists.txt)
+endif()
