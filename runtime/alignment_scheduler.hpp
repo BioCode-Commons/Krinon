@@ -15,6 +15,17 @@ struct ParallelAlignReport {
     std::uint64_t fragments = 0, sam_records = 0;
 };
 
+// A worker keeps input fragments until it finishes this batch. Barcode and
+// original-read storage follow the output, including through deferred writes.
+struct CompletedBatch {
+    OutputBatch output;
+    std::vector<FragmentJunctions> junctions;
+    std::vector<StatsDelta> statistics;
+    std::uint64_t sam_records = 0;
+
+    CompletedBatch(ReadBatch& input, unsigned worker);
+};
+
 // Worker-owned reduction state for concurrent file output. Preserve SJ
 // observation order at finalization without serializing the mapping/I/O loop.
 struct WorkerAlignmentReduction {
@@ -32,7 +43,7 @@ Result<ParallelAlignReport> finishConcurrentAlignment(
     std::span<WorkerAlignmentReduction>, IOutputSink&, const SjOutputConfig&,
     const ReferenceMetadata&);
 
-using WorkspaceFactory = std::function<Result<std::unique_ptr<StageWorkspace>>() >;
+using WorkspaceFactory = std::function<Result<std::unique_ptr<StageWorkspace>>()>;
 using FragmentComputer = std::function<Result<FragmentEffects>(
     RawFragment&&, StageWorkspace&, LegacyRandomState&)>;
 

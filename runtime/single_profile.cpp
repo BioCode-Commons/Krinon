@@ -150,31 +150,21 @@ std::vector<WorkerAlignmentReduction> SingleStageProfile::run(IReadSource& sourc
                         }
                         if (!task) break;
                         const auto previous_records = timing.records;
-                        OutputBatch output{task->id, {}};
-                        output.barcodes = std::move(task->barcodes);
-                        output.worker = worker;
-                        if (!task->fragments.empty())
-                            output.file_group = task->fragments.front().id.file_group;
-                        output.originals = std::move(task->originals);
-                        std::vector<FragmentJunctions> batch_junctions;
-                        std::vector<StatsDelta> batch_statistics;
-                        output.fragments.reserve(task->fragments.size());
-                        batch_junctions.reserve(task->fragments.size());
-                        batch_statistics.reserve(task->fragments.size());
+                        CompletedBatch batch(*task, worker);
                         for (auto& raw : task->fragments) {
                             if (stopped.load()) return;
-                            state.process(raw, sink, output, batch_junctions, batch_statistics);
+                            state.process(raw, sink, batch.output, batch.junctions, batch.statistics);
                         }
                         const auto writing = Clock::now();
                         if (concurrent_output) {
-                            checked(sink.submit(std::move(output)));
+                            checked(sink.submit(std::move(batch.output)));
                         } else {
                             const auto waiting = Clock::now();
                             std::unique_lock lock(output_mutex);
                             timing.commit_wait_seconds += elapsed(waiting);
-                            checked(sink.submit(std::move(output)));
+                            checked(sink.submit(std::move(batch.output)));
                         }
-                        reductions[worker].add(task->id, batch_junctions, batch_statistics,
+                        reductions[worker].add(task->id, batch.junctions, batch.statistics,
                                                timing.records - previous_records);
                         timing.sam_seconds += elapsed(writing);
                     }

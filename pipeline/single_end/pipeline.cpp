@@ -2,10 +2,10 @@
 #include "../../sam/original_coordinates.hpp"
 #include "../../chimeric/detector.hpp"
 #include "selection_memo.hpp"
-#include <chrono>
 #include "../../statistics/interface.hpp"
 
 #include <array>
+#include <chrono>
 #include <utility>
 
 namespace krinon::star2711b {
@@ -16,6 +16,9 @@ Failure pipelineError(std::string message,
     return Failure{ErrorKind::Config, Stage::Plan, fragment, 1,
                    std::move(message)};
 }
+
+// Admission is based on the cost of recomputing an uncached read.
+constexpr auto minimumMemoCost = std::chrono::microseconds(14);
 
 struct MemoScratch {
     resolved_detail::ValueBuffer bytes;
@@ -47,7 +50,7 @@ Result<FragmentEffects> finalizeEffects(const PreparedSingleRead& read,
     const CandidateSet& raw, const SelectionResult& hits,
     const FilterDecision& filtered, const ReferenceView& source,
     const SinglePipelineConfig& config, const ISingleSamProjector& projector,
-    StageWorkspace& workspace, bool collect_quality) {
+    StageWorkspace& workspace) {
     const auto& mapping = read.mapping.view();
     struct Converted { CandidateSet candidates; SelectionResult selection; FilterDecision decision; };
     std::optional<Converted> converted;
@@ -86,15 +89,15 @@ Result<FragmentEffects> finalizeEffects(const PreparedSingleRead& read,
         std::get<FragmentJunctions>(std::move(junctions)),
         std::get<ProjectedOutput>(std::move(output)),
         std::get<StatsDelta>(std::move(statistics)),
-        collect_quality ? deriveQualityHistogram(qualities) : QualityHistogramDelta{}};
+        deriveQualityHistogram(qualities)};
 }
 
 class SingleReadPipeline final : public ISingleReadPipeline {
 public:
     SingleReadPipeline(ReferenceLease reference, SingleKernelBundle bundle,
-        SinglePipelineConfig config, bool collect_quality, bool memoize)
+        SinglePipelineConfig config, bool memoize)
         : reference_(std::move(reference)), bundle_(std::move(bundle)),
-          config_(std::move(config)), collect_quality_(collect_quality),
+          config_(std::move(config)),
           semantic_id_(reference_->view().semantic_id),
           memo_(memoize ? std::make_unique<SelectionMemo>() : nullptr) {}
 
@@ -118,14 +121,12 @@ public:
 
     Result<FragmentEffects> computeSingle(PreparedSingleRead&& read,
         StageWorkspace& workspace, LegacyRandomState& random) const override {
-        if (!memo_) {
-            auto result = traceSingle(std::move(read), workspace, random);
-            if (auto* failure = std::get_if<Failure>(&result)) return *failure;
-            return std::move(std::get<SingleReadComputation>(result).effects);
-        }
         CandidateSet candidates{};
         SelectionResult selection{};
         FilterDecision decision{};
+
+        // Only traceSingle needs to transfer the read and candidates to its caller.
+        if (!memo_) return run(read, workspace, random, candidates, selection, decision);
 
         auto& stages = static_cast<SinglePipelineWorkspace&>(workspace);
         auto& scratch = *stages.scratch;
@@ -136,13 +137,11 @@ public:
                 return pipelineError("invalid reusable single-end selection", read.original.id);
             stages.sam->reset();
             return finalizeEffects(read, saved.candidates, saved.selection, saved.decision,
-                reference_->view(), config_, *bundle_.sam, *stages.sam, collect_quality_);
+                reference_->view(), config_, *bundle_.sam, *stages.sam);
         }
-        // Admission uses the fresh computation cost. Cheap reads would
-        // otherwise evict much more expensive repeated sequences.
         const auto started = std::chrono::steady_clock::now();
-        auto effects = run(read, workspace, random, candidates, selection, decision, collect_quality_);
-        if (std::chrono::steady_clock::now() - started >= std::chrono::microseconds(14) &&
+        auto effects = run(read, workspace, random, candidates, selection, decision);
+        if (std::chrono::steady_clock::now() - started >= minimumMemoCost &&
             !std::holds_alternative<Failure>(effects)) {
             const auto encoded = resolved_detail::encode(candidates, selection, decision, scratch.bytes);
             if (encoded.reason == resolved_detail::EncodeReason::Success)
@@ -156,7 +155,7 @@ public:
         CandidateSet candidates{};
         SelectionResult selection{};
         FilterDecision decision{};
-        auto effects = run(read, workspace, random, candidates, selection, decision, true);
+        auto effects = run(read, workspace, random, candidates, selection, decision);
         if (const auto* failure = std::get_if<Failure>(&effects)) return *failure;
         return SingleReadComputation{std::move(read), std::move(candidates),
             std::move(selection), decision, std::get<FragmentEffects>(std::move(effects))};
@@ -166,7 +165,7 @@ private:
     Result<FragmentEffects> run(const PreparedSingleRead& read,
         StageWorkspace& workspace, LegacyRandomState& random,
         CandidateSet& candidates, SelectionResult& selection,
-        FilterDecision& decision, bool collect_quality) const {
+        FilterDecision& decision) const {
         auto* stages = static_cast<SinglePipelineWorkspace*>(&workspace);
         stages->reset();
         const auto& mapping = read.mapping.view();
@@ -182,27 +181,26 @@ private:
         if (const auto* failure = std::get_if<Failure>(&filtered)) return *failure;
         decision = std::get<FilterDecision>(std::move(filtered));
         return finalizeEffects(read, candidates, selection, decision, reference_->view(),
-            config_, *bundle_.sam, *stages->sam, collect_quality);
+            config_, *bundle_.sam, *stages->sam);
     }
 
     ReferenceLease reference_;
     SingleKernelBundle bundle_;
     SinglePipelineConfig config_;
-    bool collect_quality_;
     std::string semantic_id_;
     std::unique_ptr<SelectionMemo> memo_;
 };
 
 Result<std::shared_ptr<const ISingleReadPipeline>> compose(
     ReferenceLease reference, SingleKernelBundle bundle,
-    const SinglePipelineConfig& config, bool collect_quality, bool memoize = false) {
+    const SinglePipelineConfig& config, bool memoize = false) {
     if (!reference || !bundle.mapper || !bundle.selection || !bundle.sam)
         return pipelineError("single pipeline needs reference, mapper, selection and SAM kernels");
     if (!reference->view().metadata || !reference->view().sequence)
         return pipelineError("single pipeline needs a complete reference view");
     return std::shared_ptr<const ISingleReadPipeline>(
         std::make_shared<SingleReadPipeline>(std::move(reference),
-                                             std::move(bundle), config, collect_quality, memoize));
+                                             std::move(bundle), config, memoize));
 }
 
 } // namespace
@@ -210,14 +208,14 @@ Result<std::shared_ptr<const ISingleReadPipeline>> compose(
 Result<std::shared_ptr<const ISingleReadPipeline>> composeSinglePipeline(
     ReferenceLease reference, SingleKernelBundle bundle,
     const SinglePipelineConfig& config) {
-    return compose(std::move(reference), std::move(bundle), config, true);
+    return compose(std::move(reference), std::move(bundle), config);
 }
 
 Result<std::shared_ptr<const ISingleReadPipeline>> composeMemoizedFastqPipeline(
     ReferenceLease reference, SingleKernelBundle bundle, const SinglePipelineConfig& config) {
     if (config.select.outMultimapperOrder != "Old_2.4")
         return pipelineError("selection reuse requires deterministic multimapper order");
-    return compose(std::move(reference), std::move(bundle), config, true, true);
+    return compose(std::move(reference), std::move(bundle), config, true);
 }
 
 } // namespace krinon::star2711b
