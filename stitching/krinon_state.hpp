@@ -55,6 +55,8 @@ struct WindowScoreBound {
     std::array<std::int64_t, 2> mates{};
 };
 struct SeedLinks {
+    // Bit j in next[i] permits i -> j. starts and finishes use the same
+    // window-local seed indices. Only windows with at most 64 seeds qualify.
     std::uint64_t next[64], starts, finishes;
 };
 // Short-read scoring only (insertion open and base costs both -2).
@@ -97,7 +99,7 @@ struct PathState {
     Segment last;
     Counts counts;
     std::uint64_t history = absent, first_read = 0, first_genome = 0;
-    std::uint64_t read_end = 0, genome_end = 0;
+    std::uint64_t read_end = 0, genome_end = 0; // Inclusive ends of the open tail.
     std::uint32_t first_seed = 0, last_seed = 0, blocks = 0;
     Score score = 0;
     bool operator==(const PathState&) const = default;

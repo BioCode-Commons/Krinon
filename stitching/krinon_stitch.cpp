@@ -781,13 +781,44 @@ public:
             settings.common.outFilterMultimapScoreRange >= 0;
     }
     void solve(TransitionEngine& engine, const SeedLinks* links = nullptr, std::optional<Score> selected_best = {}) {
+        // Small seed sets can be enumerated directly. On overflow restart from
+        // the same mate scores, build successful joins, then propagate distinct
+        // path states in seed order. Both paths apply the same retention rules.
+        if (tryDirect(engine, links, selected_best)) return;
+
+        using Clock = std::chrono::steady_clock;
+        const auto started = diagnostics ? Clock::now() : Clock::time_point{};
+        buildGraph(engine, links);
+        const auto built = diagnostics ? Clock::now() : Clock::time_point{};
+        const auto count = engine.window.seeds.size();
+        if (count <= 2) finishSmallGraph(engine);
+        else searchGraph(engine, links);
+        results.complete();
+
+        const auto edges = std::uint64_t(graph.exons.size() + graph.connectors.size());
+        edges_seen += edges;
+        peak_edges = std::max(peak_edges, edges);
+        const auto labels = count <= 2 ? count + (sparse_single ? success_edges.size() : pairs.size())
+                                       : states.size();
+        peak_labels = std::max(peak_labels, std::uint64_t(labels));
+        if (diagnostics) {
+            using Nanoseconds = std::chrono::nanoseconds;
+            build_ns += std::chrono::duration_cast<Nanoseconds>(built - started).count();
+            const auto elapsed = std::chrono::duration_cast<Nanoseconds>(Clock::now() - built).count();
+            search_ns += elapsed;
+            if (count <= 2) finish_ns += elapsed;
+        }
+    }
+
+private:
+    bool tryDirect(TransitionEngine& engine, const SeedLinks* links, std::optional<Score> selected_best) {
         // At most 31 nonempty subsets fit even the smallest fixed workspace.
         if (!diagnostics && (sparse_single || direct_paired) && engine.window.seeds.size() <= direct_seed_limit) {
             if (!sparse_single && shareSplices(engine.window))
                 solveDirect<false, false, true>(engine, nullptr, nullptr, selected_best);
             else
                 solveDirect<false>(engine, nullptr, nullptr, selected_best);
-            return;
+            return true;
         }
         if (sparse_single && !diagnostics) {
             Successors successors;
@@ -795,7 +826,7 @@ public:
             if (links ? successors.filtered(*links, engine.window.seeds.size(), limit)
                       : successors.build(engine.window, limit)) {
                 solveDirect<true>(engine, &successors);
-                return;
+                return true;
             }
         }
 #ifndef KRINON_KEEP_PAIRED_LARGE_GRAPH
@@ -816,12 +847,17 @@ public:
 #endif
             if (shareSplices(engine.window)
                 ? solveDirect<true, true, true>(engine, &successors, bounds, selected_best)
-                : solveDirect<true, true>(engine, &successors, bounds, selected_best)) return;
+                : solveDirect<true, true>(engine, &successors, bounds, selected_best)) return true;
             mate_scores = saved;
         }
 #endif
-        using Clock = std::chrono::steady_clock;
-        const auto started = diagnostics ? Clock::now() : Clock::time_point{};
+        return false;
+    }
+
+    // Reset the reusable adjacency storage and evaluate each permitted seed
+    // pair once. Single-end edges also carry the tail lengths for which that
+    // precomputed transition remains valid.
+    void buildGraph(TransitionEngine& engine, const SeedLinks* links) {
         const auto& seeds = engine.window.seeds;
         const auto count = seeds.size();
         histories.reset(); extensions.reset(); transitions.reset(); graph.reset();
@@ -902,50 +938,58 @@ public:
             success_begin[count] = success_edges.size();
             deferred_begin[count] = deferred_pairs.size();
         }
-        const auto built = diagnostics ? Clock::now() : Clock::time_point{};
-        if (diagnostics) build_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(built - started).count();
-        // These graphs have no competing arrivals. They still use the same
-        // successful edges and final policy, but need no label hash table.
-        if (count <= 2) {
-            if (sparse_single) for (std::size_t i = 0; i < count; ++i)
+    }
+
+    // At most one pair can join. Visit the pair before either singleton to
+    // preserve the tie order of the full traversal without a label table.
+    void finishSmallGraph(TransitionEngine& engine) {
+        const auto count = engine.window.seeds.size();
+        if (sparse_single) {
+            for (std::size_t i = 0; i < count; ++i)
                 states.push_back({initial[i], absent, initial_edges[i]});
-            const auto emit = [&](const PathState& path, std::initializer_list<std::uint32_t> chain) {
-                const auto anchor = engine.window.last_anchor;
-                if (anchor && *anchor > path.last_seed && path.counts.anchors == 0) return;
-                FinishedPath finished;
-                ++finals;
-                if (finish(path, engine, finished)) {
-                    if (sparse_single) {
-                        if (chain.size() == 1) finished.witness = *chain.begin();
-                        else {
-                            finished.witness = states.size();
-                            states.push_back({path, *chain.begin(), absent});
-                        }
-                    } else finished.seeds.assign(chain);
-                    results.retain(std::move(finished), settings.common.outFilterMultimapScoreRange, mate_scores);
-                } else ++rejected_finals;
-            };
-            if (count == 2) {
+        }
+        const auto emit = [&](const PathState& path, std::initializer_list<std::uint32_t> chain) {
+            const auto anchor = engine.window.last_anchor;
+            if (anchor && *anchor > path.last_seed && path.counts.anchors == 0) return;
+            FinishedPath finished;
+            ++finals;
+            if (finish(path, engine, finished)) {
                 if (sparse_single) {
-                    if (!success_edges.empty()) { ++expanded; ++normal_edge_reuses; emit(graph.follow(initial[0], success_edges.front().step, histories), {0, 1}); }
-                } else {
-                    const auto pair = pairs.find(1);
-                    if (pair != pairs.end()) { ++expanded; emit(graph.follow(initial[0], pair->second, histories), {0, 1}); }
+                    if (chain.size() == 1) finished.witness = *chain.begin();
+                    else {
+                        finished.witness = states.size();
+                        states.push_back({path, *chain.begin(), absent});
+                    }
+                } else finished.seeds.assign(chain);
+                results.retain(std::move(finished), settings.common.outFilterMultimapScoreRange, mate_scores);
+            } else ++rejected_finals;
+        };
+        if (count == 2) {
+            if (sparse_single) {
+                if (!success_edges.empty()) {
+                    ++expanded;
+                    ++normal_edge_reuses;
+                    emit(graph.follow(initial[0], success_edges.front().step, histories), {0, 1});
+                }
+            } else {
+                const auto pair = pairs.find(1);
+                if (pair != pairs.end()) {
+                    ++expanded;
+                    emit(graph.follow(initial[0], pair->second, histories), {0, 1});
                 }
             }
-            emit(initial[0], {0});
-            if (count == 2 && engine.window.last_anchor != 0) emit(initial[1], {1});
-            results.complete();
-            edges_seen += graph.exons.size() + graph.connectors.size();
-            peak_edges = std::max(peak_edges, std::uint64_t(graph.exons.size() + graph.connectors.size()));
-            peak_labels = std::max(peak_labels, std::uint64_t(count + (sparse_single ? success_edges.size() : pairs.size())));
-            if (diagnostics) {
-                const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - built).count();
-                finish_ns += elapsed;
-                search_ns += elapsed;
-            }
-            return;
         }
+        emit(initial[0], {0});
+        if (count == 2 && engine.window.last_anchor != 0) emit(initial[1], {1});
+    }
+
+    // Different seed chains can reach the same path state. Keep the witness
+    // required for tie breaking, then expand that state only once. A longer
+    // tail outside a cached domain must be scored again before it can join.
+    void searchGraph(TransitionEngine& engine, const SeedLinks* links) {
+        using Clock = std::chrono::steady_clock;
+        const auto& seeds = engine.window.seeds;
+        const auto count = seeds.size();
         const auto record = [&](const PathState& path, std::uint64_t parent, std::uint64_t exon) {
             const auto hash = hashPath(path);
             const auto duplicate = [&](std::uint64_t id) {
@@ -1069,12 +1113,9 @@ public:
                 }
             }
         }
-        results.complete();
-        edges_seen += graph.exons.size() + graph.connectors.size();
-        peak_edges = std::max(peak_edges, std::uint64_t(graph.exons.size() + graph.connectors.size()));
-        peak_labels = std::max(peak_labels, std::uint64_t(states.size()));
-        if (diagnostics) search_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - built).count();
     }
+
+public:
     void solveExhaustive(TransitionEngine& engine) {
         histories.reset(); extensions.reset(); transitions.reset();
         results.reset(engine);
@@ -1340,6 +1381,44 @@ struct MergedStream {
     Score best = std::numeric_limits<Score>::min();
 };
 
+// Discarding a low-scoring window must never create space for an alignment
+// beyond STAR's per-read stop point. First try the uniform per-window bound,
+// then count possible paths in the live windows. If neither suffices, retry
+// the uniform bound on the unprocessed suffix as candidates are retained.
+struct WindowCapacity {
+    bool safe = false;
+    std::uint64_t remaining = 0;
+
+    void countPaths(const WindowBatch& batch, const StitchCommonConfig& config) {
+        // Each nonempty subset yields at most one path. Leave one window
+        // free for the stop check, then charge only its live predecessors.
+        const auto width = config.alignTranscriptsPerWindowNmax;
+        const auto limit = config.alignTranscriptsPerReadNmax;
+        std::uint64_t space = limit > width ? limit - width : 0;
+        std::uint64_t previous = 0;
+        for (const auto& window : batch.windows) {
+            if (!window.alive || window.seeds.empty()) continue;
+            ++remaining;
+            space -= std::min(previous, space);
+            const auto n = window.seeds.size();
+            previous = n < 64 ? std::min<std::uint64_t>(width, (1ULL << n) - 1) : width;
+        }
+        safe = space > 0;
+    }
+
+    void checkSuffix(std::uint64_t retained, const StitchCommonConfig& config) {
+        // Called after the stop check, so retained < limit. Division avoids
+        // overflow in retained + remaining * width < limit.
+        const auto width = config.alignTranscriptsPerWindowNmax;
+        const auto limit = config.alignTranscriptsPerReadNmax;
+        if (width && remaining <= (limit - retained - 1) / width) safe = true;
+        --remaining;
+    }
+};
+
+// Traverse live windows in delivery order. Only prune after proving capacity
+// and score safety, then emit retained paths in the original tie order.
+// Merged reads may stream paths directly to the paired overlap refiner.
 template<bool merged = false>
 Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceView& view,
     const GenomeReferenceData& reference, GraphWorkspace& scratch, CandidateSet& out,
@@ -1349,41 +1428,20 @@ Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceV
     out.markers = windows.markers;
     scratch.mate_scores = {};
     const auto& config = scratch.settings.common;
-    // A discarded low-scoring window must not free capacity that the original
-    // traversal would have consumed before reaching a later window.
-    // Use the cheap batch proof first. Only final-selection callers can
-    // discard extra paired windows after the tighter capacity proof.
-    // The exhaustive oracle must not share any window pruning with production.
-    // For unmerged pairs the detector compares the best ordinary score to
-    // the biological length. Once the deficit is strictly below the required
-    // drop, no later window can make a chimeric search necessary again.
+    // For unmerged pairs a high enough ordinary score permanently excludes
+    // the chimeric search. Exhaustive comparisons always bypass pruning.
     const bool conditional = config.chimeric && config.chimeric_min_drop > 0 && read.mates.size() == 2;
     const bool may_prune = !merged && !exhaustive && (!config.chimeric || conditional) && scratch.bound_applicable;
     const auto past_cutoff = [&](std::int64_t score) {
         return score + config.chimeric_min_drop > std::int64_t(read.budget.biological_bases);
     };
-    bool prune_windows = may_prune && windows.windows.size() <= scratch.bound_window_limit;
     const bool single_bound = may_prune && read.mates.size() == 1;
     const bool selected_only = may_prune && (scratch.settings.selected_alignments_only || conditional) &&
         !scratch.tracing() && config.outFilterMultimapScoreRange >= 0;
     const bool prove_capacity = single_bound || selected_only;
-    std::uint64_t remaining = 0;
-    if (prove_capacity && !prune_windows) {
-        // Each nonempty seed subset gives at most one result. Only the
-        // windows preceding the last live one can trigger the stop rule.
-        const auto width = config.alignTranscriptsPerWindowNmax;
-        const auto limit = config.alignTranscriptsPerReadNmax;
-        std::uint64_t space = limit > width ? limit - width : 0;
-        std::uint64_t previous = 0;
-        for (const auto& window : windows.windows) {
-            if (!window.alive || window.seeds.empty()) continue;
-            ++remaining;
-            space -= std::min(previous, space);
-            const auto n = window.seeds.size();
-            previous = n < 64 ? std::min<std::uint64_t>(width, (1ULL << n) - 1) : width;
-        }
-        prune_windows = space > 0;
-    }
+    WindowCapacity capacity{may_prune && windows.windows.size() <= scratch.bound_window_limit};
+    if (prove_capacity && !capacity.safe) capacity.countPaths(windows, config);
+
     for (const auto& window : windows.windows) {
         if (!window.alive || window.seeds.empty()) continue;
         const auto retained = merged && stream ? stream->retained : out.candidates.size();
@@ -1393,17 +1451,11 @@ Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceV
                 "alignTranscriptsPerReadNmax", "remaining stitch windows were skipped"});
             break;
         }
-        if (prove_capacity && !prune_windows) {
-            // remaining includes this window. C + remaining * W < P proves
-            // that even the unpruned suffix cannot reach the legacy stop rule.
-            // Division avoids overflow; the capacity check above ensures C < P.
-            if (config.alignTranscriptsPerWindowNmax && remaining <=
-                (config.alignTranscriptsPerReadNmax - out.candidates.size() - 1) /
-                    config.alignTranscriptsPerWindowNmax)
-                prune_windows = true; // Valid for the entire remaining suffix.
-            --remaining;
-            if (single_bound && !prune_windows && out.best) scratch.recordSingleWindowCapacityBlock();
+        if (prove_capacity && !capacity.safe) {
+            capacity.checkSuffix(retained, config);
+            if (single_bound && !capacity.safe && out.best) scratch.recordSingleWindowCapacityBlock();
         }
+        const bool prune_windows = capacity.safe;
         SeedLinks permitted;
         const SeedLinks* links = nullptr;
         std::int64_t best = out.best ? out.candidates[out.best->value].metrics.score : 0;
