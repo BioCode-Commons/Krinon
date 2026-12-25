@@ -1,60 +1,115 @@
 # File responsibilities
 
-265 maintained files. Generated build products, Git metadata and Python caches are excluded.
+[Build and test](README.md) · [Architecture guide in Chinese](ARCHITECTURE.zh-CN.md) · [Validation report in Chinese](VALIDATION.zh-CN.md)
 
-[Benchmark results, correctness report and reproduction commands](README.md)
+The tables cover tracked project files. Generated outputs and Python caches are excluded.
 
 ## Project files
 
 | File | Responsibility |
 | --- | --- |
+| [ARCHITECTURE.zh-CN.md](ARCHITECTURE.zh-CN.md) | Execution flow, data ownership, coordinates and algorithm entry points. |
 | [CMakeLists.txt](CMakeLists.txt) | Defaults to Release with the compiler's default CPU target and defines the libraries, command, tools and tests. |
 | [FILES.md](FILES.md) | Complete English file responsibility inventory. |
 | [FILES.zh-CN.md](FILES.zh-CN.md) | Complete Chinese file responsibility inventory. |
-| [README.md](README.md) | Reports single-end performance and correctness and gives commands to reproduce the measurements. |
+| [README.md](README.md) | Build and test commands, project navigation and historical performance measurements. |
+| [VALIDATION.zh-CN.md](VALIDATION.zh-CN.md) | Refactoring scope, reproducible comparisons, timings and limitations. |
 
 ## annotation
 
 | File | Responsibility |
 | --- | --- |
-| [annotation/config.hpp](annotation/config.hpp) | GTF and SJDB annotation settings (declarations and types). |
+| [annotation/chain.cpp](annotation/chain.cpp) | GTF coordinate conversion through chain blocks. |
+| [annotation/chain.hpp](annotation/chain.hpp) | `liftOverGtf` for GTF coordinate conversion through chain blocks. |
+| [annotation/config.hpp](annotation/config.hpp) | GTF and SJDB annotation settings. |
 | [annotation/gtf_loader.cpp](annotation/gtf_loader.cpp) | Parses GTF attributes and exon rows, preserves encounter IDs, and derives ordered junction proposals. |
 | [annotation/gtf_loader.hpp](annotation/gtf_loader.hpp) | Declares the GTF catalog loader and exon-to-junction derivation adapter. |
 | [annotation/junction_database.cpp](annotation/junction_database.cpp) | Computes splice motifs/repeat shifts, resolves proposal priorities, deduplicates and assigns SJDB entries. |
-| [annotation/junction_database.hpp](annotation/junction_database.hpp) | Declares junction normalization/preparation; retains the unimplemented synthetic-sequence compatibility adapter declaration. |
-| [annotation/model.hpp](annotation/model.hpp) | Gene, transcript, exon, and splice annotation values (declarations and types). |
+| [annotation/junction_database.hpp](annotation/junction_database.hpp) | Declares junction normalization/preparation. Retains the unimplemented synthetic-sequence compatibility adapter declaration. |
+| [annotation/junction_file.cpp](annotation/junction_file.cpp) | Loading externally supplied splice junction coordinates. |
+| [annotation/junction_file.hpp](annotation/junction_file.hpp) | `readJunctions` for loading externally supplied splice junction coordinates. |
+| [annotation/model.hpp](annotation/model.hpp) | Gene, transcript, exon, and splice annotation values. |
 | [annotation/service.hpp](annotation/service.hpp) | Annotation loading, annotation table writing and junction preparation contracts only. |
 | [annotation/table_writer.cpp](annotation/table_writer.cpp) | Writes annotation tables and sjdbInfo/sjdbList files with legacy coordinate and ordering rules. |
 | [annotation/table_writer.hpp](annotation/table_writer.hpp) | Declares STAR-compatible gene/transcript/exon/GTF-junction and prepared SJDB table writers. |
+| [annotation/transform.cpp](annotation/transform.cpp) | Reference transformation with variants and original coordinate blocks. |
+| [annotation/transform.hpp](annotation/transform.hpp) | `ReferenceTransform` for reference transformation with variants and original coordinate blocks. |
+
+## bam
+
+| File | Responsibility |
+| --- | --- |
+| [bam/duplicates.cpp](bam/duplicates.cpp) | Grouped duplicate detection and marking for paired BAM reads. |
+| [bam/processing.hpp](bam/processing.hpp) | Signal track and duplicate marking options and entry points. |
+| [bam/reader.cpp](bam/reader.cpp) | Streaming BAM record decoding and validation. |
+| [bam/reader.hpp](bam/reader.hpp) | `Reader` for streaming BAM record decoding and validation. |
+| [bam/signal.cpp](bam/signal.cpp) | Coverage aggregation and bedGraph or wiggle output. |
+
+## chimeric
+
+| File | Responsibility |
+| --- | --- |
+| [chimeric/config.hpp](chimeric/config.hpp) | Detection thresholds, output modes and paired geometry. |
+| [chimeric/detector.cpp](chimeric/detector.cpp) | Chimeric detection, acceptance and reporting for a fragment. |
+| [chimeric/detector.hpp](chimeric/detector.hpp) | `Detector` for chimeric detection, acceptance and reporting for a fragment. |
+| [chimeric/junction.cpp](chimeric/junction.cpp) | Scoring and locating the breakpoint between two segments. |
+| [chimeric/junction.hpp](chimeric/junction.hpp) | `Segment`, `Arm`, `Junction` for scoring and locating the breakpoint between two segments. |
+| [chimeric/records.cpp](chimeric/records.cpp) | SAM and BAM representation of split alignments. |
+| [chimeric/records.hpp](chimeric/records.hpp) | `RecordInput`, `Records` for SAM and BAM representation of split alignments. |
+| [chimeric/search.cpp](chimeric/search.cpp) | Search for compatible segment pairs under the score cutoff. |
+| [chimeric/segments.cpp](chimeric/segments.cpp) | Chimeric segment geometry and candidate preparation. |
 
 ## cli
 
 | File | Responsibility |
 | --- | --- |
+| [cli/align_options.cpp](cli/align_options.cpp) | Parsing seed, window, scoring and filtering settings. |
+| [cli/align_options.hpp](cli/align_options.hpp) | `parseAlignOption` for parsing seed, window, scoring and filtering settings. |
 | [cli/align_paired.cpp](cli/align_paired.cpp) | Paired-end CLI parsing, runtime-only profiling and result reporting. |
-| [cli/align_paired.hpp](cli/align_paired.hpp) | Paired-end command-line entry (declarations and types). |
-| [cli/align_reads.cpp](cli/align_reads.cpp) | Parses STAR-style arguments and output paths, selects single-end defaults and dispatches by read layout. |
+| [cli/align_paired.hpp](cli/align_paired.hpp) | Paired-end command-line entry. |
+| [cli/align_reads.cpp](cli/align_reads.cpp) | AlignmentCommand parses and validates options before dispatching by read layout or run mode. |
 | [cli/align_reads.hpp](cli/align_reads.hpp) | Declare the STAR-style alignment entry point. |
 | [cli/align_single.cpp](cli/align_single.cpp) | Parses the single-end command, applies index-dependent defaults and reports timing and output counts. |
-| [cli/align_single.hpp](cli/align_single.hpp) | Single-end command-line entry (declarations and types). |
+| [cli/align_single.hpp](cli/align_single.hpp) | Single-end command-line entry. |
+| [cli/bam_options.cpp](cli/bam_options.cpp) | BAM postprocessing options and dispatch. |
+| [cli/bam_options.hpp](cli/bam_options.hpp) | `BamProcessing` for BAM postprocessing options and dispatch. |
+| [cli/clip_options.cpp](cli/clip_options.cpp) | Per-mate adapter and end trimming configuration. |
+| [cli/clip_options.hpp](cli/clip_options.hpp) | `ClipOptions` for per-mate adapter and end trimming configuration. |
 | [cli/genome_generate.cpp](cli/genome_generate.cpp) | GenomeGenerate and non-destructive index upgrade commands, verification and consistent build manifests. |
-| [cli/genome_generate.hpp](cli/genome_generate.hpp) | GenomeGenerate command-line entry (declarations and types). |
+| [cli/genome_generate.hpp](cli/genome_generate.hpp) | GenomeGenerate command-line entry. |
+| [cli/genome_load.cpp](cli/genome_load.cpp) | Prefetching or releasing shared reference and index pages. |
+| [cli/genome_load.hpp](cli/genome_load.hpp) | `GenomeLoad` for prefetching or releasing shared reference and index pages. |
+| [cli/input_options.cpp](cli/input_options.cpp) | Resolving manifests, input formats, file prefixes and reader commands. |
+| [cli/input_options.hpp](cli/input_options.hpp) | `InputOptions` for resolving manifests, input formats, file prefixes and reader commands. |
+| [cli/lift_over.cpp](cli/lift_over.cpp) | Command handling for GTF coordinate conversion. |
+| [cli/lift_over.hpp](cli/lift_over.hpp) | `runLiftOver` for command handling for GTF coordinate conversion. |
 | [cli/main.cpp](cli/main.cpp) | Dispatches CLI commands and explains how the index and explicit options select mapping backends. |
+| [cli/parameters.cpp](cli/parameters.cpp) | Parameter file expansion, precedence and argument lifetime. |
+| [cli/parameters.hpp](cli/parameters.hpp) | `Parameters` for parameter file expansion, precedence and argument lifetime. |
+| [cli/sam_options.cpp](cli/sam_options.cpp) | SAM attribute, read group and output validation. |
+| [cli/sam_options.hpp](cli/sam_options.hpp) | `parseSamOption`, `finishSamOptions` for SAM attribute, read group and output validation. |
+| [cli/solo.cpp](cli/solo.cpp) | Single-cell options, barcode inputs and matrix filtering commands. |
+| [cli/solo.hpp](cli/solo.hpp) | `prepareSolo` for single-cell options, barcode inputs and matrix filtering commands. |
 
 ## common
 
 | File | Responsibility |
 | --- | --- |
 | [common/backend_options.hpp](common/backend_options.hpp) | Versioned backend option schema and resolved values shared by reference/index adapters. |
-| [common/binary.hpp](common/binary.hpp) | Binary serialization helpers (declarations and types). |
-| [common/compatibility_limits.hpp](common/compatibility_limits.hpp) | STAR compatibility and capacity limits (declarations and types). |
-| [common/file_identity.cpp](common/file_identity.cpp) | File hashing and identity checks (implementation). |
-| [common/file_identity.hpp](common/file_identity.hpp) | File hashing and identity checks (declarations and types). |
-| [common/sha256.cpp](common/sha256.cpp) | SHA-256 digest calculation (implementation). |
-| [common/sha256.hpp](common/sha256.hpp) | SHA-256 digest calculation (declarations and types). |
+| [common/barcode.hpp](common/barcode.hpp) | Barcode payloads indexed by fragment ordinal. |
+| [common/binary.hpp](common/binary.hpp) | Binary serialization helpers. |
+| [common/compatibility_limits.hpp](common/compatibility_limits.hpp) | STAR compatibility and capacity limits. |
+| [common/directories.hpp](common/directories.hpp) | Output directory creation and permissions. |
+| [common/fastx.hpp](common/fastx.hpp) | Original reads and tags retained for downstream output. |
+| [common/file_identity.cpp](common/file_identity.cpp) | File hashing and identity checks. |
+| [common/file_identity.hpp](common/file_identity.hpp) | File hashing and identity checks. |
+| [common/novel_junctions.hpp](common/novel_junctions.hpp) | Accepted intron intervals shared by both BySJout passes. |
+| [common/sha256.cpp](common/sha256.cpp) | SHA-256 digest calculation. |
+| [common/sha256.hpp](common/sha256.hpp) | SHA-256 digest calculation. |
 | [common/stage.hpp](common/stage.hpp) | Algorithm-stage termination markers and diagnostics, independent of any concrete stage. |
-| [common/types.hpp](common/types.hpp) | Coordinates, identifiers, result, and error types (declarations and types). |
-| [common/unavailable.hpp](common/unavailable.hpp) | Explicit unavailable-operation errors (declarations and types). |
+| [common/temporary_file.hpp](common/temporary_file.hpp) | Ownership and closing of temporary file handles. |
+| [common/types.hpp](common/types.hpp) | Coordinates, identifiers, result, and error types. |
+| [common/unavailable.hpp](common/unavailable.hpp) | Explicit unavailable-operation errors. |
 | [common/workspace.hpp](common/workspace.hpp) | Kernel/workspace identity, lifetime and memory-budget contracts without reference or runtime dependencies. |
 
 ## index
@@ -62,24 +117,33 @@
 | File | Responsibility |
 | --- | --- |
 | [index/backend.hpp](index/backend.hpp) | Format-independent search index identity, capabilities, leases and build/load/update backend contracts. |
-| [index/extension.cpp](index/extension.cpp) | Optional index-extension binding and identity checks (implementation). |
-| [index/extension.hpp](index/extension.hpp) | Optional index-extension binding and identity checks (declarations and types). |
+| [index/deep.hpp](index/deep.hpp) | Block layout and offsets for deeper prefix trees. |
+| [index/extension.cpp](index/extension.cpp) | Optional index-extension binding and identity checks. |
+| [index/extension.hpp](index/extension.hpp) | Optional index-extension binding and identity checks. |
+| [index/junction_insert.cpp](index/junction_insert.cpp) | Merging added sequence and junction suffixes into existing ranks. |
+| [index/junction_insert.hpp](index/junction_insert.hpp) | `insertJunctions` for merging added sequence and junction suffixes into existing ranks. |
+| [index/junction_search.cpp](index/junction_search.cpp) | In-memory search tables after reference insertion. |
+| [index/junction_search.hpp](index/junction_search.hpp) | `JunctionSearchTables` for in-memory search tables after reference insertion. |
 | [index/krinon_extension.cpp](index/krinon_extension.cpp) | Build and persist the independent Krinon search extension. |
 | [index/krinon_extension.hpp](index/krinon_extension.hpp) | Packed prefix, sampled tail and LCP extension contracts. |
-| [index/mapped_index_file.hpp](index/mapped_index_file.hpp) | Shared ownership of preloaded read-only index mappings; used by core SA and Krinon extension tables. |
-| [index/native_index.hpp](index/native_index.hpp) | Reserved STAR native SA/prefix/synthetic-layout contracts; product indexing uses SuffixArrayIndex. |
+| [index/lanes.hpp](index/lanes.hpp) | Sampled keys and tree entries in fixed-size extension rows. |
+| [index/layer.hpp](index/layer.hpp) | Prefix group offsets including terminal symbols. |
+| [index/mapped_index_file.hpp](index/mapped_index_file.hpp) | Shared ownership of preloaded read-only index mappings. Used by core SA and Krinon extension tables. |
+| [index/native_index.hpp](index/native_index.hpp) | Reserved STAR native SA/prefix/synthetic-layout contracts. Product indexing uses SuffixArrayIndex. |
 | [index/packed_suffix_array.cpp](index/packed_suffix_array.cpp) | Packed construction, mapped views with readable tails, shared ownership, and direct STAR-style packed entry access. |
-| [index/packed_suffix_array.hpp](index/packed_suffix_array.hpp) | LSB-first packed SA/SAi access, a sequential 33-bit reader and interval-start prefetch; owning or read-only mapped storage. |
-| [index/physical_sequence.cpp](index/physical_sequence.cpp) | Physical reference sequence for suffix sorting (implementation). |
-| [index/physical_sequence.hpp](index/physical_sequence.hpp) | Physical reference sequence for suffix sorting (declarations and types). |
-| [index/sais.cpp](index/sais.cpp) | SA-IS suffix-array construction (implementation). |
-| [index/sais.hpp](index/sais.hpp) | SA-IS suffix-array construction (declarations and types). |
+| [index/packed_suffix_array.hpp](index/packed_suffix_array.hpp) | LSB-first packed SA/SAi access, a sequential 33-bit reader and interval-start prefetch. Owning or read-only mapped storage. |
+| [index/physical_sequence.cpp](index/physical_sequence.cpp) | Physical reference sequence for suffix sorting. |
+| [index/physical_sequence.hpp](index/physical_sequence.hpp) | Physical reference sequence for suffix sorting. |
+| [index/sais.cpp](index/sais.cpp) | SA-IS suffix-array construction. |
+| [index/sais.hpp](index/sais.hpp) | SA-IS suffix-array construction. |
+| [index/sparse_uniqueness.cpp](index/sparse_uniqueness.cpp) | Sparse uniqueness information for suffix reuse. |
+| [index/sparse_uniqueness.hpp](index/sparse_uniqueness.hpp) | `SparseUniqueness` for sparse uniqueness information for suffix reuse. |
 | [index/star_prefix.cpp](index/star_prefix.cpp) | STAR multilevel packed SAi construction, direct loading and legacy range diagnostics. |
-| [index/star_rank.cpp](index/star_rank.cpp) | STAR-equivalent suffix-rank normalization (implementation). |
-| [index/star_rank.hpp](index/star_rank.hpp) | STAR-equivalent suffix-rank normalization (declarations and types). |
-| [index/suffix_array.hpp](index/suffix_array.hpp) | Replaceable suffix-array builder interface (declarations and types). |
-| [index/suffix_array_index.cpp](index/suffix_array_index.cpp) | Build/load/save v4 indexes, translate v2/v3, preload and retain mapped files; no payload SHA or per-entry SA/SAi validation on load. |
-| [index/suffix_array_index.hpp](index/suffix_array_index.hpp) | SA index/backend and multilevel packed STAR prefix interface; legacy range materialization is diagnostic only. |
+| [index/star_rank.cpp](index/star_rank.cpp) | STAR-equivalent suffix-rank normalization. |
+| [index/star_rank.hpp](index/star_rank.hpp) | STAR-equivalent suffix-rank normalization. |
+| [index/suffix_array.hpp](index/suffix_array.hpp) | Replaceable suffix-array builder interface. |
+| [index/suffix_array_index.cpp](index/suffix_array_index.cpp) | Build/load/save v4 indexes, translate v2/v3, preload and retain mapped files. No payload SHA or per-entry SA/SAi validation on load. |
+| [index/suffix_array_index.hpp](index/suffix_array_index.hpp) | SA index/backend and multilevel packed STAR prefix interface. Legacy range materialization is diagnostic only. |
 | [index/suffix_text.hpp](index/suffix_text.hpp) | Borrowed physical suffix traversal over the shared reference. |
 | [index/wide_suffix_array.cpp](index/wide_suffix_array.cpp) | Internal 64-bit SA-IS construction and STAR rank helpers, preserving the existing public interfaces. |
 | [index/wide_suffix_array.hpp](index/wide_suffix_array.hpp) | Internal 64-bit SA-IS construction and STAR rank helpers, preserving the existing public interfaces. |
@@ -88,53 +152,90 @@
 
 | File | Responsibility |
 | --- | --- |
-| [output/file_sink.cpp](output/file_sink.cpp) | Concurrent SAM range reservation and pwrite; final SJ/statistics output. |
+| [output/bam_codec.cpp](output/bam_codec.cpp) | BAM header and alignment encoding. |
+| [output/bam_codec.hpp](output/bam_codec.hpp) | `BamCodec` for BAM header and alignment encoding. |
+| [output/bam_sink.cpp](output/bam_sink.cpp) | BAM output dispatch and finalization. |
+| [output/bam_sink.hpp](output/bam_sink.hpp) | `makeBamSink` for BAM output dispatch and finalization. |
+| [output/bam_sort.cpp](output/bam_sort.cpp) | Coordinate partitioning, bounded sorting and ordered emission. |
+| [output/bam_sort.hpp](output/bam_sort.hpp) | `BamSort` for coordinate partitioning, bounded sorting and ordered emission. |
+| [output/bgzf.cpp](output/bgzf.cpp) | Blocked gzip compression for BAM output. |
+| [output/bgzf.hpp](output/bgzf.hpp) | `BgzfEncoder` for blocked gzip compression for BAM output. |
+| [output/file_sink.cpp](output/file_sink.cpp) | Concurrent SAM range reservation and pwrite. Final SJ/statistics output. |
+| [output/options.hpp](output/options.hpp) | Output streams, ordering, limits and compression choices. |
 | [output/sink.hpp](output/sink.hpp) | Output sink contract with an optional concurrentWrites capability. |
+| [output/stream_sink.cpp](output/stream_sink.cpp) | Alignment sink selection and standard output handling. |
+| [output/target.hpp](output/target.hpp) | File and standard output targets. |
 
 ## pipeline
 
 | File | Responsibility |
 | --- | --- |
-| [pipeline/effects.hpp](pipeline/effects.hpp) | Per-fragment output, junction, and statistics effects (declarations and types). |
-| [pipeline/paired_end/mapping_composition.cpp](pipeline/paired_end/mapping_composition.cpp) | Composition of the paired-read candidate mapper (implementation). |
-| [pipeline/paired_end/mapping_interface.hpp](pipeline/paired_end/mapping_interface.hpp) | Paired candidate mapper contract and composition parameters; consumes the stitching-owned kernel interface. |
-| [pipeline/paired_end/overlap.hpp](pipeline/paired_end/overlap.hpp) | Optional PE merge/remap/refine contract using only the single candidate mapper; no concrete refiner is installed. |
-| [pipeline/paired_end/overlap_config.hpp](pipeline/paired_end/overlap_config.hpp) | Paired-read overlap settings (declarations and types). |
-| [pipeline/paired_end/overlap_state.hpp](pipeline/paired_end/overlap_state.hpp) | Overlap-refinement state values (declarations and types). |
-| [pipeline/paired_end/pipeline.cpp](pipeline/paired_end/pipeline.cpp) | Paired-read mapping, selection, and projection pipeline (implementation). |
-| [pipeline/paired_end/pipeline.hpp](pipeline/paired_end/pipeline.hpp) | Paired-read mapping, selection, and projection pipeline (declarations and types). |
-| [pipeline/paired_end/result.hpp](pipeline/paired_end/result.hpp) | Paired-read computation and trace values (declarations and types). |
+| [pipeline/effects.hpp](pipeline/effects.hpp) | Per-fragment output, junction, and statistics effects. |
+| [pipeline/paired_end/chimeric_candidates.hpp](pipeline/paired_end/chimeric_candidates.hpp) | Capturing merged-read candidates before projection to the two mates. |
+| [pipeline/paired_end/mapping_composition.cpp](pipeline/paired_end/mapping_composition.cpp) | Composition of the paired-read candidate mapper. |
+| [pipeline/paired_end/mapping_interface.hpp](pipeline/paired_end/mapping_interface.hpp) | Paired candidate mapper contract and composition parameters. Consumes the stitching-owned kernel interface. |
+| [pipeline/paired_end/overlap.hpp](pipeline/paired_end/overlap.hpp) | Optional PE merge/remap/refine contract using only the single candidate mapper. No concrete refiner is installed. |
+| [pipeline/paired_end/overlap_config.hpp](pipeline/paired_end/overlap_config.hpp) | Paired-read overlap settings. |
+| [pipeline/paired_end/overlap_state.hpp](pipeline/paired_end/overlap_state.hpp) | Overlap-refinement state values. |
+| [pipeline/paired_end/pipeline.cpp](pipeline/paired_end/pipeline.cpp) | Paired-read mapping, selection, and projection pipeline. |
+| [pipeline/paired_end/pipeline.hpp](pipeline/paired_end/pipeline.hpp) | Paired-read mapping, selection, and projection pipeline. |
+| [pipeline/paired_end/result.hpp](pipeline/paired_end/result.hpp) | Paired-read computation and trace values. |
+| [pipeline/paired_end/star_overlap.cpp](pipeline/paired_end/star_overlap.cpp) | Mate overlap, merged mapping and projection back to the pair. |
 | [pipeline/single_end/anchor_pair.cpp](pipeline/single_end/anchor_pair.cpp) | Handles a unique full-length match directly. Skips other windows only when their score bounds exclude all qualifying alignments. |
 | [pipeline/single_end/anchor_pair.hpp](pipeline/single_end/anchor_pair.hpp) | Declares the candidate mapper and the checks for using window score bounds. |
-| [pipeline/single_end/mapping_composition.cpp](pipeline/single_end/mapping_composition.cpp) | Composition of the single-read candidate mapper (implementation). |
-| [pipeline/single_end/mapping_interface.hpp](pipeline/single_end/mapping_interface.hpp) | Single candidate mapper contract and composition parameters; consumes the stitching-owned kernel interface. |
+| [pipeline/single_end/mapping_composition.cpp](pipeline/single_end/mapping_composition.cpp) | Composition of the single-read candidate mapper. |
+| [pipeline/single_end/mapping_interface.hpp](pipeline/single_end/mapping_interface.hpp) | Single candidate mapper contract and composition parameters. Consumes the stitching-owned kernel interface. |
 | [pipeline/single_end/pipeline.cpp](pipeline/single_end/pipeline.cpp) | Maps, selects and filters alignments. Reuses cached results for identical inputs and projects each read's own output. |
 | [pipeline/single_end/pipeline.hpp](pipeline/single_end/pipeline.hpp) | Defines the single-end pipeline interface and options for reusing selection results. |
 | [pipeline/single_end/resolved_codec.cpp](pipeline/single_end/resolved_codec.cpp) | Encodes and restores selected candidates, alignment details and filtering decisions for repeated reads. |
 | [pipeline/single_end/resolved_codec.hpp](pipeline/single_end/resolved_codec.hpp) | Defines the cache value buffer, decoded result storage and size limits for the single-end codec. |
-| [pipeline/single_end/result.hpp](pipeline/single_end/result.hpp) | Single-read computation and trace values (declarations and types). |
+| [pipeline/single_end/result.hpp](pipeline/single_end/result.hpp) | Single-read computation and trace values. |
 | [pipeline/single_end/selection_memo.hpp](pipeline/single_end/selection_memo.hpp) | Caches selection results in bounded, independently locked buffers and verifies the sequence and mismatch budget on lookup. |
 
 ## profiling
 
 | File | Responsibility |
 | --- | --- |
-| [profiling/stage_progress.cpp](profiling/stage_progress.cpp) | Opt-in periodic stage timing reports (implementation). |
-| [profiling/stage_progress.hpp](profiling/stage_progress.hpp) | Opt-in periodic stage timing reports (declarations and types). |
+| [profiling/stage_progress.cpp](profiling/stage_progress.cpp) | Opt-in periodic stage timing reports. |
+| [profiling/stage_progress.hpp](profiling/stage_progress.hpp) | Opt-in periodic stage timing reports. |
+
+## quantification
+
+| File | Responsibility |
+| --- | --- |
+| [quantification/gene_counts.cpp](quantification/gene_counts.cpp) | Gene interval lookup and stranded read counts. |
+| [quantification/gene_counts.hpp](quantification/gene_counts.hpp) | `GeneIndex`, `GeneCounts` for gene interval lookup and stranded read counts. |
+| [quantification/transcript_index.cpp](quantification/transcript_index.cpp) | Mapping genomic alignments to compatible transcripts. |
+| [quantification/transcript_index.hpp](quantification/transcript_index.hpp) | `TranscriptIndex` for mapping genomic alignments to compatible transcripts. |
+| [quantification/transcript_options.hpp](quantification/transcript_options.hpp) | Transcript output and projection policies. |
+| [quantification/transcript_velocity.cpp](quantification/transcript_velocity.cpp) | Classifying transcript evidence for RNA velocity. |
 
 ## reads
 
 | File | Responsibility |
 | --- | --- |
-| [reads/dispatch.cpp](reads/dispatch.cpp) | Raw batch conversion into SE or PE typed batches (implementation). |
-| [reads/fastq.cpp](reads/fastq.cpp) | NuSTAR-style bounded pread blocks, newline framing, concurrent batch claims and safe buffer recycling. |
+| [reads/alignment_input.cpp](reads/alignment_input.cpp) | Recovering reads, orientations and auxiliary tags from SAM or BAM. |
+| [reads/alignment_input.hpp](reads/alignment_input.hpp) | `openAlignmentInput` for recovering reads, orientations and auxiliary tags from SAM or BAM. |
+| [reads/batch_limits.cpp](reads/batch_limits.cpp) | Enforcement of input size and fragment limits. |
+| [reads/clip.cpp](reads/clip.cpp) | Adapter matching and fixed or adaptive clipping. |
+| [reads/clip.hpp](reads/clip.hpp) | `MateClipping`, `ReadClipping` for adapter matching and fixed or adaptive clipping. |
+| [reads/dispatch.cpp](reads/dispatch.cpp) | Raw batch conversion into SE or PE typed batches. |
+| [reads/fastq.cpp](reads/fastq.cpp) | Parallel pread, line boundaries, batch tickets and safe recycling of leased blocks. |
 | [reads/fastq_prepare.cpp](reads/fastq_prepare.cpp) | Preserves read names, base encodings, reverse complements, PE spacer geometry and mismatch budgets. |
 | [reads/fastq_prepare.hpp](reads/fastq_prepare.hpp) | Default single/paired FASTQ preparation entry points, separate from configurable preparer contracts. |
-| [reads/input_config.hpp](reads/input_config.hpp) | Input layout, file groups, and read limits (declarations and types). |
-| [reads/model.hpp](reads/model.hpp) | Raw and prepared mapping read models (declarations and types). |
-| [reads/prepare.hpp](reads/prepare.hpp) | Abstract configurable SE/PE batch preparation contracts; the product currently uses fastq_prepare.cpp. |
-| [reads/prepare_config.hpp](reads/prepare_config.hpp) | Read preparation settings (declarations and types). |
-| [reads/raw.hpp](reads/raw.hpp) | Raw FASTQ batches and replaceable reader interface (declarations and types). |
+| [reads/input_config.hpp](reads/input_config.hpp) | Input layout, file groups, and read limits. |
+| [reads/lines.hpp](reads/lines.hpp) | Line-oriented input interface. |
+| [reads/model.hpp](reads/model.hpp) | Raw and prepared mapping read models. |
+| [reads/parallel_stream.cpp](reads/parallel_stream.cpp) | Bounded parallel parsing of streamed records. |
+| [reads/parallel_stream.hpp](reads/parallel_stream.hpp) | `openParallelStream` for bounded parallel parsing of streamed records. |
+| [reads/prepare.hpp](reads/prepare.hpp) | Abstract configurable SE/PE batch preparation contracts. The product currently uses fastq_prepare.cpp. |
+| [reads/prepare_config.hpp](reads/prepare_config.hpp) | Read preparation settings. |
+| [reads/raw.hpp](reads/raw.hpp) | Raw FASTQ batches and replaceable reader interface. |
+| [reads/record.hpp](reads/record.hpp) | Shared header, quality and barcode preparation. |
+| [reads/stream.cpp](reads/stream.cpp) | Stream selection and serial parsing. |
+| [reads/stream.hpp](reads/stream.hpp) | `requiresStream`, `openStream` for stream selection and serial parsing. |
+| [reads/stream_input.cpp](reads/stream_input.cpp) | Line readers for file, gzip and command streams. |
+| [reads/stream_input.hpp](reads/stream_input.hpp) | `StreamInput` for line readers for file, gzip and command streams. |
 
 ## reference
 
@@ -144,92 +245,156 @@
 | [reference/genome.hpp](reference/genome.hpp) | Owns reference sequence storage and exposes read-only genome views. |
 | [reference/synthetic_junction.cpp](reference/synthetic_junction.cpp) | Builds synthetic junction sequence and padding while preserving the persisted reference layout. |
 | [reference/synthetic_junction.hpp](reference/synthetic_junction.hpp) | Declares construction of synthetic donor/acceptor reference bytes from prepared junction entries. |
-| [reference/view.hpp](reference/view.hpp) | Reference views, metadata, and leases (declarations and types). |
+| [reference/view.hpp](reference/view.hpp) | Reference views, metadata, and leases. |
 
 ## runtime
 
 | File | Responsibility |
 | --- | --- |
-| [runtime/alignment_scheduler.cpp](runtime/alignment_scheduler.cpp) | Dynamic worker scheduling, immediate batch output, ordered SJ reduction and cancellation. |
+| [runtime/align_config.hpp](runtime/align_config.hpp) | Derivation of window geometry and stitching settings from run options. |
+| [runtime/alignment_scheduler.cpp](runtime/alignment_scheduler.cpp) | Parallel mapping, BySJout replay, cancellation and ordered junction reduction. |
 | [runtime/alignment_scheduler.hpp](runtime/alignment_scheduler.hpp) | Parallel alignment entry and worker-local statistics/junction reductions. |
-| [runtime/backend_names.hpp](runtime/backend_names.hpp) | Backend identifiers for run planning (declarations and types). |
-| [runtime/commit.hpp](runtime/commit.hpp) | Reserved worker commit/deduplication contract; the implemented product commit path is alignment_scheduler.cpp. |
+| [runtime/alignment_setup.hpp](runtime/alignment_setup.hpp) | Shared seed plan, SAM configuration, input and sink assembly and worker ownership. |
+| [runtime/backend_names.hpp](runtime/backend_names.hpp) | Backend identifiers for run planning. |
+| [runtime/commit.hpp](runtime/commit.hpp) | Reserved worker commit/deduplication contract. The implemented product commit path is alignment_scheduler.cpp. |
 | [runtime/defaults.cpp](runtime/defaults.cpp) | Sets scoring, selection, filtering and SAM defaults. Disables separate joins between collinear seeds for the standard single-end run. |
 | [runtime/defaults.hpp](runtime/defaults.hpp) | Declares the default STAR compatibility parameter profile used by product runs. |
-| [runtime/execution_config.hpp](runtime/execution_config.hpp) | Runtime execution settings (declarations and types). |
-| [runtime/mapping_backends.cpp](runtime/mapping_backends.cpp) | Selects Krinon for single-end reads when the search extension is present and no backend was specified. Binds each mapping stage. |
+| [runtime/deferred_reads.cpp](runtime/deferred_reads.cpp) | Temporary storage and replay of reads deferred by BySJout. |
+| [runtime/deferred_reads.hpp](runtime/deferred_reads.hpp) | `DeferredReads` for temporary storage and replay of reads deferred by BySJout. |
+| [runtime/execution_config.hpp](runtime/execution_config.hpp) | Runtime execution settings. |
+| [runtime/mapping_backends.cpp](runtime/mapping_backends.cpp) | Choosing defaults from the index and binding the three mapping stages. |
 | [runtime/mapping_backends.hpp](runtime/mapping_backends.hpp) | Declares backend options, default selection by index and the stage binding interfaces. |
-| [runtime/paired_alignment.cpp](runtime/paired_alignment.cpp) | Product PE component composition and parallel execution using paired preparation and a joint mapper. |
+| [runtime/paired_alignment.cpp](runtime/paired_alignment.cpp) | Paired pipeline assembly, optional merged-read mapper and worker launch. |
 | [runtime/paired_alignment.hpp](runtime/paired_alignment.hpp) | Paired FASTQ-to-SAM run options, report and entry function. |
-| [runtime/paired_plan.hpp](runtime/paired_plan.hpp) | Paired-read run plan (declarations and types). |
-| [runtime/paired_runner.cpp](runtime/paired_runner.cpp) | Reserved generic paired-end runner stub that returns unavailable; the product uses paired_alignment.cpp. |
+| [runtime/paired_plan.hpp](runtime/paired_plan.hpp) | Paired-read run plan. |
+| [runtime/paired_runner.cpp](runtime/paired_runner.cpp) | Reserved generic paired-end runner stub that returns unavailable. The product uses paired_alignment.cpp. |
 | [runtime/paired_runner.hpp](runtime/paired_runner.hpp) | Reserved generic paired-end runner contract. |
-| [runtime/plan.hpp](runtime/plan.hpp) | Runtime stage plan value types (declarations and types). |
-| [runtime/planner.cpp](runtime/planner.cpp) | Generic single-pass planning stub; prepare currently returns unavailable. |
+| [runtime/plan.hpp](runtime/plan.hpp) | Runtime stage plan value types. |
+| [runtime/planner.cpp](runtime/planner.cpp) | Generic single-pass planning stub. Prepare currently returns unavailable. |
 | [runtime/planner.hpp](runtime/planner.hpp) | Generic single-pass planning contract. |
+| [runtime/quant_config.hpp](runtime/quant_config.hpp) | Gene, transcript and single-cell quantification settings. |
+| [runtime/quant_sink.cpp](runtime/quant_sink.cpp) | Counting and transcript output before SAM record selection. |
+| [runtime/quant_sink.hpp](runtime/quant_sink.hpp) | `attachQuantification` for counting and transcript output before SAM record selection. |
 | [runtime/reference_service.cpp](runtime/reference_service.cpp) | Coordinates reference construction/loading, GTF/SJDB preparation, annotation tables and publishing a new reference generation. |
 | [runtime/reference_service.hpp](runtime/reference_service.hpp) | Reference build/load/annotation requests and orchestration service, combining reference and annotation modules. |
-| [runtime/report.hpp](runtime/report.hpp) | Run report value types (declarations and types). |
+| [runtime/report.hpp](runtime/report.hpp) | Run report value types. |
+| [runtime/reporting_reference.hpp](runtime/reporting_reference.hpp) | Choice and lifetime of the reference used for reported coordinates. |
 | [runtime/resources.hpp](runtime/resources.hpp) | Owns shared reference/index/seed-plan/configuration lifetimes without importing full layout configuration. |
-| [runtime/run_config.hpp](runtime/run_config.hpp) | Resolved run options and provenance (declarations and types). |
-| [runtime/single_alignment.cpp](runtime/single_alignment.cpp) | Loads the index, configures single-end window filtering and result caching, runs workers and reports timings. |
+| [runtime/run_config.hpp](runtime/run_config.hpp) | Resolved run options and provenance. |
+| [runtime/sam_sink.cpp](runtime/sam_sink.cpp) | SAM attributes, output filters and unmapped read export. |
+| [runtime/sam_sink.hpp](runtime/sam_sink.hpp) | `addSamOptions` for SAM attributes, output filters and unmapped read export. |
+| [runtime/single_alignment.cpp](runtime/single_alignment.cpp) | Single-end assembly, candidate and memoization policy, and normal or timed execution. |
 | [runtime/single_alignment.hpp](runtime/single_alignment.hpp) | Single FASTQ-to-SAM run options, report and entry function. |
-| [runtime/single_plan.hpp](runtime/single_plan.hpp) | Single-read run plan (declarations and types). |
-| [runtime/single_runner.cpp](runtime/single_runner.cpp) | Reserved generic single-end runner stub that returns unavailable; the product uses single_alignment.cpp. |
+| [runtime/single_plan.hpp](runtime/single_plan.hpp) | Single-read run plan. |
+| [runtime/single_profile.cpp](runtime/single_profile.cpp) | Per-stage timing and worker reductions for single-end runs. |
+| [runtime/single_profile.hpp](runtime/single_profile.hpp) | `SingleStageProfile` for per-stage timing and worker reductions for single-end runs. |
+| [runtime/single_runner.cpp](runtime/single_runner.cpp) | Reserved generic single-end runner stub that returns unavailable. The product uses single_alignment.cpp. |
 | [runtime/single_runner.hpp](runtime/single_runner.hpp) | Reserved generic single-end runner contract. |
+| [runtime/transcript_writer.cpp](runtime/transcript_writer.cpp) | Transcript alignment selection and BAM output. |
+| [runtime/transcript_writer.hpp](runtime/transcript_writer.hpp) | `TranscriptWriter` for transcript alignment selection and BAM output. |
+| [runtime/two_pass.cpp](runtime/two_pass.cpp) | Adding reference sequences and junctions to the active index. |
+| [runtime/two_pass.hpp](runtime/two_pass.hpp) | Two-pass orchestration and discovery file handoff. |
+| [runtime/variant_mapping.cpp](runtime/variant_mapping.cpp) | Variant annotation and WASP remapping. |
+| [runtime/variant_mapping.hpp](runtime/variant_mapping.hpp) | `withVariants` for variant annotation and WASP remapping. |
 
 ## sam
 
 | File | Responsibility |
 | --- | --- |
-| [sam/config.hpp](sam/config.hpp) | SAM output settings (declarations and types). |
+| [sam/attributes.cpp](sam/attributes.cpp) | SAM header fields, tags and read group handling. |
+| [sam/attributes.hpp](sam/attributes.hpp) | `SamAttributes`, `AttributeWriter` for SAM header fields, tags and read group handling. |
+| [sam/config.hpp](sam/config.hpp) | SAM output settings. |
 | [sam/encode.cpp](sam/encode.cpp) | Serializes SAM headers, records, ordered auxiliary fields and unmapped FASTX payloads. |
 | [sam/encode.hpp](sam/encode.hpp) | Encoded fragment value type and SAM header/record encoding API without file-writing ownership. |
-| [sam/model.hpp](sam/model.hpp) | Projected SAM output value types (declarations and types). |
-| [sam/paired_projector.hpp](sam/paired_projector.hpp) | Paired-read SAM projector interface (declarations and types). |
-| [sam/single_projector.hpp](sam/single_projector.hpp) | Single-read SAM projector interface (declarations and types). |
-| [sam/star_paired.cpp](sam/star_paired.cpp) | STAR-compatible paired-read SAM projection (implementation). |
-| [sam/star_paired.hpp](sam/star_paired.hpp) | STAR-compatible paired-read SAM projection (declarations and types). |
-| [sam/star_single.cpp](sam/star_single.cpp) | STAR-compatible single-read SAM projection (implementation). |
-| [sam/star_single.hpp](sam/star_single.hpp) | STAR-compatible single-read SAM projection (declarations and types). |
+| [sam/model.hpp](sam/model.hpp) | Projected SAM output value types. |
+| [sam/original_coordinates.cpp](sam/original_coordinates.cpp) | Projection from transformed reference coordinates to the original genome. |
+| [sam/original_coordinates.hpp](sam/original_coordinates.hpp) | `OriginalCoordinates` for projection from transformed reference coordinates to the original genome. |
+| [sam/paired_projector.hpp](sam/paired_projector.hpp) | Paired-read SAM projector interface. |
+| [sam/single_projector.hpp](sam/single_projector.hpp) | Single-read SAM projector interface. |
+| [sam/star_paired.cpp](sam/star_paired.cpp) | STAR-compatible paired-read SAM projection. |
+| [sam/star_paired.hpp](sam/star_paired.hpp) | STAR-compatible paired-read SAM projection. |
+| [sam/star_single.cpp](sam/star_single.cpp) | STAR-compatible single-read SAM projection. |
+| [sam/star_single.hpp](sam/star_single.hpp) | STAR-compatible single-read SAM projection. |
+| [sam/variants.cpp](sam/variants.cpp) | VCF indexing and allele overlap annotation. |
+| [sam/variants.hpp](sam/variants.hpp) | `VariantIndex` for VCF indexing and allele overlap annotation. |
 
 ## seed_search
 
 | File | Responsibility |
 | --- | --- |
-| [seed_search/base_compare.hpp](seed_search/base_compare.hpp) | Bounded machine-word comparison for the STAR singleton-extension branch; preserves first mismatch and reverse-genome N ordering. |
-| [seed_search/config.hpp](seed_search/config.hpp) | Seed search parameters (declarations and types). |
+| [seed_search/base_compare.hpp](seed_search/base_compare.hpp) | Bounded machine-word comparison for the STAR singleton-extension branch. Preserves first mismatch and reverse-genome N ordering. |
+| [seed_search/byte_seed_suffix.hpp](seed_search/byte_seed_suffix.hpp) | Directional byte access to a suffix. |
+| [seed_search/config.hpp](seed_search/config.hpp) | Seed search parameters. |
 | [seed_search/delivery.hpp](seed_search/delivery.hpp) | Defines seed batches and interfaces for visiting hits, coordinates and matching blocks within selected regions. |
 | [seed_search/interface.hpp](seed_search/interface.hpp) | Declares the seed finder, its factory and a specialized entry point for single-end window construction. |
-| [seed_search/junction_projection.hpp](seed_search/junction_projection.hpp) | Reserved STAR synthetic-hit split declaration; shared product hit projection is implemented in sa_delivery.cpp. |
+| [seed_search/junction_projection.hpp](seed_search/junction_projection.hpp) | Reserved STAR synthetic-hit split declaration. Shared product hit projection is implemented in sa_delivery.cpp. |
 | [seed_search/krinon_search.cpp](seed_search/krinon_search.cpp) | Finds exact suffix intervals, reuses completed searches and derives reverse coordinates for eligible unique full-length hits. |
 | [seed_search/krinon_search.hpp](seed_search/krinon_search.hpp) | Declares Krinon seed queries, search state and the single-end search interface. |
+| [seed_search/lane_bounds.hpp](seed_search/lane_bounds.hpp) | Lookup bounds for rows of sorted keys. |
+| [seed_search/layer_bounds.hpp](seed_search/layer_bounds.hpp) | Refining suffix ranges with layered prefix rows. |
 | [seed_search/native_capability.hpp](seed_search/native_capability.hpp) | Checks whether the selected finder and reference support native byte-oriented seed search. |
 | [seed_search/native_trace.hpp](seed_search/native_trace.hpp) | Optional STAR SA-rank seed trace values, separated from the index and logical hit interfaces. |
-| [seed_search/plan.hpp](seed_search/plan.hpp) | Seed-search binding plan (declarations and types). |
+| [seed_search/plan.hpp](seed_search/plan.hpp) | Seed-search binding plan. |
 | [seed_search/sa_delivery.cpp](seed_search/sa_delivery.cpp) | Projects suffix array hits into genomic coordinates, splits junction hits and skips blocks outside selected windows. |
-| [seed_search/sa_delivery.hpp](seed_search/sa_delivery.hpp) | Native suffix seed records and shared delivery interface. |
-| [seed_search/star_search.cpp](seed_search/star_search.cpp) | Existing STAR-compatible multilevel SAi/MMP search and backward seed insertion; binds shared suffix delivery. |
-| [seed_search/star_search.hpp](seed_search/star_search.hpp) | STAR-equivalent seed search (declarations and types). |
+| [seed_search/sa_delivery.hpp](seed_search/sa_delivery.hpp) | Reusable splits, inclusive suffix intervals, mapping markers and finder factories. |
+| [seed_search/sampled_bound.hpp](seed_search/sampled_bound.hpp) | Identifying ranks already probed by the sampled index. |
+| [seed_search/shared_seed_compare.hpp](seed_search/shared_seed_compare.hpp) | Strand-aware prefix comparison against shared reference bytes. |
+| [seed_search/star_search.cpp](seed_search/star_search.cpp) | Existing STAR-compatible multilevel SAi/MMP search and backward seed insertion. Binds shared suffix delivery. |
+| [seed_search/star_search.hpp](seed_search/star_search.hpp) | STAR-equivalent seed search. |
 
 ## selection
 
 | File | Responsibility |
 | --- | --- |
-| [selection/config.hpp](selection/config.hpp) | Candidate selection and read filtering settings (declarations and types). |
-| [selection/interface.hpp](selection/interface.hpp) | Shared alignment selection interface (declarations and types). |
-| [selection/model.hpp](selection/model.hpp) | Selection/filter results and private RNG state; RNG snapshot/restore functions remain declarations. |
-| [selection/star_select.cpp](selection/star_select.cpp) | Candidate ordering, multimapper choice, and filtering (implementation). |
-| [selection/star_select.hpp](selection/star_select.hpp) | Candidate ordering, multimapper choice, and filtering (declarations and types). |
+| [selection/config.hpp](selection/config.hpp) | Candidate selection and read filtering settings. |
+| [selection/interface.hpp](selection/interface.hpp) | Shared alignment selection interface. |
+| [selection/model.hpp](selection/model.hpp) | Selection/filter results and private RNG state. RNG snapshot/restore functions remain declarations. |
+| [selection/star_select.cpp](selection/star_select.cpp) | Candidate ordering, multimapper choice, and filtering. |
+| [selection/star_select.hpp](selection/star_select.hpp) | Candidate ordering, multimapper choice, and filtering. |
+
+## solo
+
+| File | Responsibility |
+| --- | --- |
+| [solo/barcode.cpp](solo/barcode.cpp) | Cell barcode matching, support and correction. |
+| [solo/barcode.hpp](solo/barcode.hpp) | `Barcodes` for cell barcode matching, support and correction. |
+| [solo/cell_stats.cpp](solo/cell_stats.cpp) | Per-cell read assignments and quality statistics. |
+| [solo/cell_stats.hpp](solo/cell_stats.hpp) | `CellStats` for per-cell read assignments and quality statistics. |
+| [solo/cells.cpp](solo/cells.cpp) | Cell filtering on count matrices. |
+| [solo/cells.hpp](solo/cells.hpp) | `Selection` for cell filtering on count matrices. |
+| [solo/complex.cpp](solo/complex.cpp) | Extraction of complex barcodes and UMIs. |
+| [solo/complex.hpp](solo/complex.hpp) | `ComplexBarcodes` for extraction of complex barcodes and UMIs. |
+| [solo/config.hpp](solo/config.hpp) | Single-cell processing, feature and output options. |
+| [solo/junctions.cpp](solo/junctions.cpp) | Per-cell splice junction counts. |
+| [solo/junctions.hpp](solo/junctions.hpp) | `JunctionCounter` for per-cell splice junction counts. |
+| [solo/load_matrix.cpp](solo/load_matrix.cpp) | Loading an existing matrix for standalone filtering. |
+| [solo/matrix.cpp](solo/matrix.cpp) | Raw and filtered sparse matrices and summaries. |
+| [solo/matrix.hpp](solo/matrix.hpp) | `FeatureRows`, `FeatureStats` for raw and filtered sparse matrices and summaries. |
+| [solo/matrix_rows.hpp](solo/matrix_rows.hpp) | Feature labels for matrix rows. |
+| [solo/multimappers.cpp](solo/multimappers.cpp) | Distribution of ambiguous reads across genes. |
+| [solo/multimappers.hpp](solo/multimappers.hpp) | `MultiRead`, `MultiGenes` for distribution of ambiguous reads across genes. |
+| [solo/partition.hpp](solo/partition.hpp) | Partition storage and spill files for bounded memory use. |
+| [solo/processor.cpp](solo/processor.cpp) | Feature assignment, barcode resolution and parallel counting by cell partition. |
+| [solo/processor.hpp](solo/processor.hpp) | `Processor` for feature assignment, barcode resolution and parallel counting by cell partition. |
+| [solo/read_tags.cpp](solo/read_tags.cpp) | Corrected barcode and UMI tags by fragment ordinal. |
+| [solo/read_tags.hpp](solo/read_tags.hpp) | `ReadTags` for corrected barcode and UMI tags by fragment ordinal. |
+| [solo/smartseq.cpp](solo/smartseq.cpp) | SmartSeq read grouping and feature counts. |
+| [solo/smartseq.hpp](solo/smartseq.hpp) | `SmartSeq` for SmartSeq read grouping and feature counts. |
+| [solo/transcript_3p.cpp](solo/transcript_3p.cpp) | Transcript 3-prime end counts by cell cluster. |
+| [solo/transcript_3p.hpp](solo/transcript_3p.hpp) | `Transcript3p` for transcript 3-prime end counts by cell cluster. |
+| [solo/umi.cpp](solo/umi.cpp) | Molecule collapse and UMI correction. |
+| [solo/umi.hpp](solo/umi.hpp) | `Molecule`, `UmiCorrections` for molecule collapse and UMI correction. |
+| [solo/velocity.cpp](solo/velocity.cpp) | Spliced, unspliced and ambiguous molecule matrices. |
+| [solo/velocity.hpp](solo/velocity.hpp) | `Velocity` for spliced, unspliced and ambiguous molecule matrices. |
 
 ## splice_junction
 
 | File | Responsibility |
 | --- | --- |
-| [splice_junction/config.hpp](splice_junction/config.hpp) | Splice-junction output settings (declarations and types). |
-| [splice_junction/interface.hpp](splice_junction/interface.hpp) | Junction observations, accumulation, and reduction interfaces (declarations and types). |
-| [splice_junction/star_junction.cpp](splice_junction/star_junction.cpp) | STAR-equivalent junction collection and output filtering (implementation). |
-| [splice_junction/star_junction.hpp](splice_junction/star_junction.hpp) | STAR-equivalent junction collection and output filtering (declarations and types). |
+| [splice_junction/config.hpp](splice_junction/config.hpp) | Splice-junction output settings. |
+| [splice_junction/interface.hpp](splice_junction/interface.hpp) | Junction observations, accumulation, and reduction interfaces. |
+| [splice_junction/star_junction.cpp](splice_junction/star_junction.cpp) | STAR-equivalent junction collection and output filtering. |
+| [splice_junction/star_junction.hpp](splice_junction/star_junction.hpp) | STAR-equivalent junction collection and output filtering. |
 | [splice_junction/table_writer.cpp](splice_junction/table_writer.cpp) | Converts accepted junctions to chromosome coordinates and encodes the final SJ table. |
 | [splice_junction/table_writer.hpp](splice_junction/table_writer.hpp) | Declares encoding of final junction aggregates into the nine-column SJ.out.tab format. |
 
@@ -237,39 +402,38 @@
 
 | File | Responsibility |
 | --- | --- |
-| [statistics/interface.hpp](statistics/interface.hpp) | Statistics deltas, histograms, and final-log interface (declarations and types). |
-| [statistics/star_statistics.cpp](statistics/star_statistics.cpp) | STAR-equivalent statistics reduction and final-log formatting (implementation). |
+| [statistics/interface.hpp](statistics/interface.hpp) | Statistics deltas, histograms, and final-log interface. |
+| [statistics/star_statistics.cpp](statistics/star_statistics.cpp) | STAR-equivalent statistics reduction and final-log formatting. |
 
 ## stitching
 
 | File | Responsibility |
 | --- | --- |
-| [stitching/blocks_overlap.cpp](stitching/blocks_overlap.cpp) | Overlap logic for adjacent alignment blocks (implementation). |
-| [stitching/candidate.hpp](stitching/candidate.hpp) | Alignment candidate and transcript value types (declarations and types). |
+| [stitching/blocks_overlap.cpp](stitching/blocks_overlap.cpp) | Counting aligned bases shared by two transcripts on matching diagonals. |
+| [stitching/candidate.hpp](stitching/candidate.hpp) | Alignment candidate and transcript value types. |
 | [stitching/config.hpp](stitching/config.hpp) | Defines gap, splice and end-extension settings and the switch for joining collinear single-end seeds. |
-| [stitching/extend_alignment.cpp](stitching/extend_alignment.cpp) | STAR-compatible block extension (implementation). |
+| [stitching/extend_alignment.cpp](stitching/extend_alignment.cpp) | STAR-compatible block extension. |
 | [stitching/junction_filter.hpp](stitching/junction_filter.hpp) | Uses bit sets to rule out absent junctions or start regions before an exact annotation lookup. |
 | [stitching/krinon_bound.cpp](stitching/krinon_bound.cpp) | Bounds attainable window scores using read coverage, possible end extensions and annotated junction bonuses. |
 | [stitching/krinon_state.hpp](stitching/krinon_state.hpp) | Stores path histories, graph labels, junction filters and cached transitions for the stitcher. |
-| [stitching/krinon_stitch.cpp](stitching/krinon_stitch.cpp) | Searches candidate paths, handles small windows directly and skips windows and transitions that cannot reach the score threshold. |
+| [stitching/krinon_stitch.cpp](stitching/krinon_stitch.cpp) | Window capacity checks, direct enumeration, graph construction, path search and retention. |
 | [stitching/krinon_stitch.hpp](stitching/krinon_stitch.hpp) | Independent single-end and paired-end DP factories. |
 | [stitching/krinon_transition.cpp](stitching/krinon_transition.cpp) | Checks seed joins, scores gaps and splice sites, and extends alignment ends. |
 | [stitching/paired_interface.hpp](stitching/paired_interface.hpp) | Joint paired-read stitching kernel contract, independent of pipeline composition. |
-| [stitching/paired_stitch.cpp](stitching/paired_stitch.cpp) | Adapts paired-read windows and mate constraints to the shared stitch kernel. |
 | [stitching/paired_stitch.hpp](stitching/paired_stitch.hpp) | Factory for the paired-read STAR stitching adapter. |
-| [stitching/score.hpp](stitching/score.hpp) | Alignment score parameters (declarations and types). |
+| [stitching/score.hpp](stitching/score.hpp) | Alignment score parameters. |
 | [stitching/single_interface.hpp](stitching/single_interface.hpp) | Single-read stitching kernel contract, independent of pipeline composition. |
-| [stitching/single_stitch.cpp](stitching/single_stitch.cpp) | Adapts single-read windows/configuration to the shared stitch kernel and converts transcripts to candidates. |
 | [stitching/single_stitch.hpp](stitching/single_stitch.hpp) | Factory for the single-read STAR stitching adapter. |
-| [stitching/stitch_detail.hpp](stitching/stitch_detail.hpp) | Private recursive stitching state and constants (declarations and types). |
-| [stitching/stitch_segments.cpp](stitching/stitch_segments.cpp) | Connects two seed/alignment segments with gap, splice and mismatch scoring; not a paired-run entry point. |
-| [stitching/stitch_window.cpp](stitching/stitch_window.cpp) | Recursive stitching within a window (implementation). |
+| [stitching/star_stitch.cpp](stitching/star_stitch.cpp) | Shared STAR workspace, typed SE and PE adapters, and conversion to alignment candidates. |
+| [stitching/stitch_detail.hpp](stitching/stitch_detail.hpp) | Private recursive stitching state and constants. |
+| [stitching/stitch_segments.cpp](stitching/stitch_segments.cpp) | Scoring a transition between seeds, including indels, introns and mate gaps. |
+| [stitching/stitch_window.cpp](stitching/stitch_window.cpp) | Recursive include and exclude traversal, leaf checks and transcript retention. |
 
 ## tests
 
 | File | Responsibility |
 | --- | --- |
-| [tests/CMakeLists.txt](tests/CMakeLists.txt) | Registers unit tests, default single-end CLI checks and optional comparisons with STAR. |
+| [tests/CMakeLists.txt](tests/CMakeLists.txt) | Default unit and integration tests, followed by optional comparisons with STAR. |
 | [tests/architecture/check_architecture.py](tests/architecture/check_architecture.py) | Checks relative includes, module dependencies, standalone headers and SE/PE/window boundaries. |
 | [tests/common/sha256_correctness.cpp](tests/common/sha256_correctness.cpp) | SHA-256 known-answer and streaming tests for accelerated and portable backends. |
 | [tests/fixtures/seed_edge_reads.fastq](tests/fixtures/seed_edge_reads.fastq) | FASTQ reads covering seed-search edge cases. |
@@ -277,14 +441,21 @@
 | [tests/fixtures/star_rank_probe.gtf](tests/fixtures/star_rank_probe.gtf) | Small FASTA and GTF fixture for rank tests. |
 | [tests/fixtures/unmapped_read.fastq](tests/fixtures/unmapped_read.fastq) | FASTQ fixture expected to remain unmapped. |
 | [tests/index/genome_generate_smoke.cpp](tests/index/genome_generate_smoke.cpp) | Check reference and index generation and reload. |
+| [tests/index/layer.cpp](tests/index/layer.cpp) | Prefix group and row encoding checks. |
 | [tests/index/packed_suffix_array.cpp](tests/index/packed_suffix_array.cpp) | Packed bit-pattern, overwrite, mapped ownership and sequential-reader tests across starts, short tails and nonzero guards. |
 | [tests/index/sais_correctness.cpp](tests/index/sais_correctness.cpp) | Check SA-IS output against a reference sorter. |
+| [tests/index/seed_index_builder.cpp](tests/index/seed_index_builder.cpp) | Construction and lookup checks for search index layouts. |
 | [tests/index/star_rank.cpp](tests/index/star_rank.cpp) | Independent terminated-string oracle for long repeats and finite-length rank ties. |
+| [tests/integration/bam_output.py](tests/integration/bam_output.py) | BAM encoding, sorting and output limits. |
+| [tests/integration/bam_processing.py](tests/integration/bam_processing.py) | Duplicate marking and signal tracks. |
 | [tests/integration/check_stage_timing_equivalence.py](tests/integration/check_stage_timing_equivalence.py) | Check that timing does not alter alignment output. |
+| [tests/integration/chimeric.py](tests/integration/chimeric.py) | Chimeric detection and record output. |
 | [tests/integration/compare_genome_generate.py](tests/integration/compare_genome_generate.py) | Compare genome bytes and generated annotation tables. |
 | [tests/integration/compare_index.cpp](tests/integration/compare_index.cpp) | Compare STAR and Krinon SA ranks and prefix intervals. |
 | [tests/integration/compare_paired_stitch.py](tests/integration/compare_paired_stitch.py) | Compare paired stitching traces. |
 | [tests/integration/compare_sam.py](tests/integration/compare_sam.py) | Compare full SAM records and selected headers. |
+| [tests/integration/parameters.py](tests/integration/parameters.py) | Parameter precedence, streams and coordinate conversion. |
+| [tests/integration/quantification.py](tests/integration/quantification.py) | Gene, transcript, barcode, UMI and matrix output checks. |
 | [tests/integration/run_genome_generate_diff.py](tests/integration/run_genome_generate_diff.py) | Build both indexes and perform full differential comparison. |
 | [tests/integration/run_pe_window_diff.py](tests/integration/run_pe_window_diff.py) | Compare paired seed-window-stitch chain with STAR. |
 | [tests/integration/run_seed_diff.py](tests/integration/run_seed_diff.py) | Compare STAR and Krinon seed search traces. |
@@ -293,12 +464,14 @@
 | [tests/integration/run_stitch_edge_diff.py](tests/integration/run_stitch_edge_diff.py) | Run stitching comparison on annotated edge cases. |
 | [tests/integration/run_window_chain_diff.py](tests/integration/run_window_chain_diff.py) | Compare seed-window-stitch stages. |
 | [tests/integration/single_defaults.py](tests/integration/single_defaults.py) | Checks both single-end commands, missing and corrupt index extensions, explicit overrides and paired-end defaults. |
-| [tests/integration/star_cli.py](tests/integration/star_cli.py) | Build a real index and check SE/PE arguments, defaults, output prefixes and legacy equivalence; optional STAR comparison. |
+| [tests/integration/star_cli.py](tests/integration/star_cli.py) | Real CLI coverage for SE, PE, alternate inputs, ordering and stage timing. |
 | [tests/integration/test_fragment_comparison.py](tests/integration/test_fragment_comparison.py) | Fragment comparison, duplicate multiplicity and FASTQ identity regression tests. |
 | [tests/integration/test_primary_comparison.py](tests/integration/test_primary_comparison.py) | Primary comparison field contract tests. |
 | [tests/integration/test_sam_multiset.py](tests/integration/test_sam_multiset.py) | Exact unordered comparison regression: headers, duplicate multiplicity, changed tags, malformed rows and cleanup. |
 | [tests/integration/test_stitch_explanations.py](tests/integration/test_stitch_explanations.py) | Candidate-retention explanations and exact ablation-replay checks. |
+| [tests/integration/twopass.py](tests/integration/twopass.py) | Runtime insertion, BySJout and transformed genome checks. |
 | [tests/output/concurrent_sink.cpp](tests/output/concurrent_sink.cpp) | Parallel file-range writes, fragment adjacency and output failures. |
+| [tests/pipeline/merged_score.cpp](tests/pipeline/merged_score.cpp) | Overlap refinement and mate rescoring checks. |
 | [tests/pipeline/pe_link_smoke.cpp](tests/pipeline/pe_link_smoke.cpp) | Check independent paired-end library linkage. |
 | [tests/pipeline/se_link_smoke.cpp](tests/pipeline/se_link_smoke.cpp) | Check independent single-end library linkage. |
 | [tests/pipeline/selection_memo.cpp](tests/pipeline/selection_memo.cpp) | Tests cache key collisions, eviction, concurrent access and output reuse across repeated reads. |
@@ -308,27 +481,32 @@
 | [tests/reads/io_faults.cpp](tests/reads/io_faults.cpp) | Injected syscall interruptions, short reads/writes, unexpected EOF, EIO and ENOSPC. |
 | [tests/reads/mapping_input_smoke.cpp](tests/reads/mapping_input_smoke.cpp) | Check prepared SE/PE wrapping and preserved inherited budgets. |
 | [tests/reads/parallel_fastq.cpp](tests/reads/parallel_fastq.cpp) | Concurrent FASTQ ownership, buffer recycling, limits, groups and malformed records. |
+| [tests/reads/parallel_stream.cpp](tests/reads/parallel_stream.cpp) | Parallel stream framing and failure cases. |
 | [tests/runtime/alignment_scheduler.cpp](tests/runtime/alignment_scheduler.cpp) | Concurrent/serial adapter tests, bounded in-flight batches, failures and waking cancelled readers. |
 | [tests/sam/single_projection.cpp](tests/sam/single_projection.cpp) | Check owned FASTQ strings, optional splice tags, tag order, and reverse/NoQS/FASTA SAM output. |
 | [tests/seed_search/base_compare.cpp](tests/seed_search/base_compare.cpp) | Compare all four directions against STAR-style scalar loops, including every mismatch position, base codes and guarded boundaries. |
 | [tests/seed_search/equivalence.hpp](tests/seed_search/equivalence.hpp) | Compares seed hits in genomic coordinates when equivalent matches use different suffix intervals or strands. |
+| [tests/seed_search/index_rows.cpp](tests/seed_search/index_rows.cpp) | Sample row search equivalence. |
 | [tests/seed_search/krinon_backends.cpp](tests/seed_search/krinon_backends.cpp) | Compares seed and window results on exhaustive and randomized inputs, including reverse hits and repeated searches. |
 | [tests/seed_search/seed_binding_smoke.cpp](tests/seed_search/seed_binding_smoke.cpp) | Check seed finder, cursor, and workspace binding. |
+| [tests/seed_search/shared_suffix.cpp](tests/seed_search/shared_suffix.cpp) | Shared suffix comparisons across strands. |
+| [tests/selection/primary.cpp](tests/selection/primary.cpp) | Tie order, primary labels, RNG draws and multimap overflow. |
+| [tests/solo/partition.cpp](tests/solo/partition.cpp) | Partition boundaries and spill round trips. |
 | [tests/stitching/krinon_dp.cpp](tests/stitching/krinon_dp.cpp) | Checks score bounds, pruning, path retention and workspace isolation against exhaustive stitching. |
 | [tests/stitching/se_workspace.cpp](tests/stitching/se_workspace.cpp) | Checks zero SE internal heap allocations across reused windows and explicit capacity failures. |
-| [tests/stitching/transition_oracle.hpp](tests/stitching/transition_oracle.hpp) | Independent STAR transfer and ungapped-scoring oracle; graph topology and score-ledger checks. |
-| [tests/support/snapshot.hpp](tests/support/snapshot.hpp) | Diagnostic snapshot/replay value contracts; snapshotSeeds/compareSnapshots remain unimplemented declarations. |
+| [tests/stitching/transition_oracle.hpp](tests/stitching/transition_oracle.hpp) | Independent STAR transfer and ungapped-scoring oracle. Graph topology and score-ledger checks. |
+| [tests/support/snapshot.hpp](tests/support/snapshot.hpp) | Diagnostic snapshot/replay value contracts. SnapshotSeeds/compareSnapshots remain unimplemented declarations. |
 | [tests/window/workspace_reuse.cpp](tests/window/workspace_reuse.cpp) | Tests reuse of window buffers, merging across gaps, chromosome boundaries, strand handling and capacity limits. |
 
 ## third_party
 
 | File | Responsibility |
 | --- | --- |
-| [third_party/libsais/libsais.LICENSE](third_party/libsais/libsais.LICENSE) | Upstream libsais license; retained byte for byte. |
-| [third_party/libsais/libsais.c](third_party/libsais/libsais.c) | Unmodified upstream libsais implementation or public C interface; 32-bit variant. |
-| [third_party/libsais/libsais.h](third_party/libsais/libsais.h) | Unmodified upstream libsais implementation or public C interface; 32-bit variant. |
-| [third_party/libsais/libsais64.c](third_party/libsais/libsais64.c) | Unmodified upstream libsais implementation or public C interface; 64-bit variant. |
-| [third_party/libsais/libsais64.h](third_party/libsais/libsais64.h) | Unmodified upstream libsais implementation or public C interface; 64-bit variant. |
+| [third_party/libsais/libsais.LICENSE](third_party/libsais/libsais.LICENSE) | Upstream libsais license. Retained byte for byte. |
+| [third_party/libsais/libsais.c](third_party/libsais/libsais.c) | Unmodified upstream libsais implementation or public C interface (32-bit). |
+| [third_party/libsais/libsais.h](third_party/libsais/libsais.h) | Unmodified upstream libsais implementation or public C interface (32-bit). |
+| [third_party/libsais/libsais64.c](third_party/libsais/libsais64.c) | Unmodified upstream libsais implementation or public C interface (64-bit). |
+| [third_party/libsais/libsais64.h](third_party/libsais/libsais64.h) | Unmodified upstream libsais implementation or public C interface (64-bit). |
 | [third_party/libsais/libsais_upstream.json](third_party/libsais/libsais_upstream.json) | Vendored libsais version, source URL and integrity hashes. |
 
 ## tools
@@ -352,8 +530,13 @@
 | [tools/benchmark/report_io_migration.py](tools/benchmark/report_io_migration.py) | Renders recorded I/O timings, thread scaling, output checks and cleanup results as an English Markdown report. |
 | [tools/benchmark/sam_compare_streams.py](tools/benchmark/sam_compare_streams.py) | GNU external-sort byte streams shared by exact SAM and primary comparison tools. |
 | [tools/build_search_extension.cpp](tools/build_search_extension.cpp) | Search extension build executable. |
+| [tools/build_seed_index.cpp](tools/build_seed_index.cpp) | Command for building a new seed index layout. |
+| [tools/layer_row.hpp](tools/layer_row.hpp) | Encoding layered prefix rows. |
 | [tools/oracle/build_star_seed_oracle.py](tools/oracle/build_star_seed_oracle.py) | Build a temporary STAR seed-tracing oracle. |
 | [tools/oracle/build_star_stitch_oracle.py](tools/oracle/build_star_stitch_oracle.py) | Build a temporary STAR stitching-tracing oracle. |
+| [tools/seed_index_builder.cpp](tools/seed_index_builder.cpp) | Offline construction and publication of seed search tables. |
+| [tools/seed_index_builder.hpp](tools/seed_index_builder.hpp) | `Layout`, `build` for offline construction and publication of seed search tables. |
+| [tools/seed_index_rows.hpp](tools/seed_index_rows.hpp) | Per-worker construction of sampled rows. |
 | [tools/trace/mapping_stage_profile.cpp](tools/trace/mapping_stage_profile.cpp) | Diagnostic SE/PE stage and initialization timing, per-workspace workload and slowest-fragment stitching records using the existing ordered scheduler. |
 | [tools/trace/paired_stitch_trace.cpp](tools/trace/paired_stitch_trace.cpp) | Emit Krinon paired stitching trace. |
 | [tools/trace/save_stitch_example.py](tools/trace/save_stitch_example.py) | Saves shared input windows, STAR and Krinon stitching traces, STAR SAM records and an English guide to the example. |
@@ -366,10 +549,10 @@
 
 | File | Responsibility |
 | --- | --- |
-| [window/config.hpp](window/config.hpp) | Seed clustering and window settings (declarations and types). |
-| [window/interface.hpp](window/interface.hpp) | Window builder interface and workspace contract (declarations and types). |
+| [window/config.hpp](window/config.hpp) | Seed clustering and window settings. |
+| [window/interface.hpp](window/interface.hpp) | Window builder interface and workspace contract. |
 | [window/krinon_window.cpp](window/krinon_window.cpp) | Builds windows in seed order, delays allocating the bin ownership map and reuses anchor hits during distribution. |
 | [window/krinon_window.hpp](window/krinon_window.hpp) | Alternative window factory. |
-| [window/model.hpp](window/model.hpp) | Seed-window and anchor value types; WindowJunction stores the STAR absent-junction sentinel. |
-| [window/star_window.cpp](window/star_window.cpp) | STAR-ordered anchor windows, flank extension and block assignment; reuses capacity while preserving overlap and capacity decisions. |
-| [window/star_window.hpp](window/star_window.hpp) | STAR-equivalent seed clustering and window building (declarations and types). |
+| [window/model.hpp](window/model.hpp) | Seed-window and anchor value types. WindowJunction stores the STAR absent-junction sentinel. |
+| [window/star_window.cpp](window/star_window.cpp) | STAR-ordered anchor windows, flank extension and block assignment. Reuses capacity while preserving overlap and capacity decisions. |
+| [window/star_window.hpp](window/star_window.hpp) | STAR-equivalent seed clustering and window building. |
