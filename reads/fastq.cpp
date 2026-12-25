@@ -21,6 +21,14 @@ constexpr std::size_t block_bytes = 4ULL << 20;
 constexpr unsigned window_blocks = 32; // Per mate, across all input groups.
 constexpr unsigned read_concurrency = 4;
 constexpr unsigned max_workers = 256;
+constexpr std::uint64_t lines_per_record = 4;
+
+// Estimate only the target batch size. Variable-length records are framed by
+// line counts, so the byte estimate never determines record boundaries.
+std::uint64_t recordsPerBatch(std::uint64_t target_bytes, unsigned files) {
+    constexpr std::uint64_t estimated_record_bytes = 384;
+    return std::clamp<std::uint64_t>(target_bytes / (files * estimated_record_bytes), 1, 4096);
+}
 
 Failure inputFailure(std::string message) {
     return {ErrorKind::Input, Stage::Input, {}, 1, std::move(message)};
@@ -185,25 +193,25 @@ public:
           barcode_input_(spec.barcode),
           mates_((spec.layout == Layout::PE ? 2 : 1) + barcode_),
           blocks_per_file_(mates_ == 3 ? 2 * window_blocks / 3 : window_blocks),
-          batch_records_(std::clamp<std::uint64_t>(target / (mates_ * 384), 1, 4096)),
+          batch_records_(recordsPerBatch(target, mates_)),
           limit_(spec.readMapNumber ? std::min(limit, *spec.readMapNumber) : limit) {
         static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
         if (spec.groups.empty()) throw std::runtime_error("no FASTQ input groups");
         for (auto& lease : leases_) lease.store(unknown, std::memory_order_relaxed);
         for (const auto& input : spec.groups) groups_.push_back(std::make_unique<Group>(input));
-        if (!groups_.empty()) {
-            groups_[0]->batch_base.store(0);
-            groups_[0]->ordinal_base.store(0);
-        }
+        groups_[0]->batch_base.store(0);
+        groups_[0]->ordinal_base.store(0);
     }
     Status prepareParallel(std::uint64_t bytes, std::uint32_t,
                            std::uint64_t limit = UINT64_MAX) override {
-        batch_records_ = std::clamp<std::uint64_t>(bytes / (mates_ * 384), 1, 4096);
+        batch_records_ = recordsPerBatch(bytes, mates_);
         limit_ = std::min(limit_, limit);
         return std::monostate{};
     }
     bool concurrentReads() const noexcept override { return true; }
 
+    // Reserve batches in input order while allowing copies to finish out of
+    // order. When a ticket is not ready, contribute I/O or await a new prefix.
     Result<std::optional<ReadBatch>> next(std::uint64_t) override {
         Lease lease(*this);
         try {
@@ -227,86 +235,24 @@ public:
                     continue;
                 }
                 if (!initialize(group)) { changed_.wait(changed, std::memory_order_acquire); continue; }
-                for (unsigned mate = 0; mate < mates_; ++mate) group.files[mate]->advance();
-                const auto first_progress = group.files[0]->progress();
-                auto available = first_progress.first / 4;
-                bool complete = first_progress.second;
-                for (unsigned i = 1; i < mates_; ++i) {
-                    const auto progress = group.files[i]->progress();
-                    available = std::min(available, progress.first / 4);
-                    complete &= progress.second;
-                }
-                available = std::min(available, remaining);
                 const auto start = (ticket - base) * batch_records_;
-                auto count = std::min(batch_records_, remaining - std::min(start, remaining));
-                if (complete && available < remaining) {
-                    for (unsigned mate = 0; mate < mates_; ++mate)
-                        if (group.files[mate]->availableLines() % 4)
-                            throw std::runtime_error("incomplete FASTQ record at EOF");
-                    for (unsigned i = 1; i < mates_; ++i)
-                        if (group.files[0]->availableLines() != group.files[i]->availableLines())
-                            throw std::runtime_error("paired FASTQ files have different record counts");
-                    count = std::min(count, available - std::min(start, available));
-                }
+                const auto [available, count, complete] = batchProgress(group, start, remaining);
                 if (count && start <= available && count <= available - start) {
                     if (!next_batch_.compare_exchange_strong(ticket, ticket + 1)) continue;
-                    ReadBatch batch{BatchId{ticket}, {}};
-                    batch.fragments.reserve(count);
-                    if (capture_originals_) {
-                        batch.originals.first=ordinal+start;
-                        batch.originals.reads.resize(count);
-                    }
-                    LineCursor first(*group.files[0], start * 4);
-                    std::optional<LineCursor> second, barcode;
-                    if (layout_ == Layout::PE) second.emplace(*group.files[1], start * 4);
-                    RawMate tag;
-                    if (barcode_ || barcode_input_.mate) {
-                        if (barcode_) barcode.emplace(*group.files[mates_-1], start * 4);
-                        batch.barcodes.first = ordinal + start;
-                        batch.barcodes.reads.reserve(count);
-                    }
-                    for (std::uint64_t i = 0; i < count; ++i) {
-                        RawFragment fragment{FragmentId{static_cast<std::uint32_t>(group_id), ordinal + start + i},
-                                             layout_, FastxFormat::Fastq, {}, 'N'};
-                        auto& a = fragment.mates[0].emplace();
-                        readRecord(first, a);
-                        if (second) readRecord(*second, fragment.mates[1].emplace());
-                        prepareRecord(batch,fragment,separators_,capture_originals_,barcode_,quality_shift_,barcode_input_);
-                        if (barcode) {
-                            readRecord(*barcode, tag);
-                            if (quality_shift_) convertQuality(*tag.quality,quality_shift_);
-                            batch.barcodes.reads.push_back({std::move(tag.sequence), std::move(*tag.quality)});
-                        }
-                        batch.fragments.push_back(std::move(fragment));
-                    }
+                    // This ticket is now ours. Keep its blocks leased until
+                    // every mate, barcode and original record has been copied.
+                    auto batch = copyBatch(group, group_id, ticket, start, ordinal + start, count);
                     lease.release();
                     reclaim();
                     signal();
                     return std::optional<ReadBatch>{std::move(batch)};
                 }
                 if ((complete || available == remaining) && start >= available) {
-                    const auto end = base + available / batch_records_ + (available % batch_records_ != 0);
-                    group.end_batch.store(end, std::memory_order_release);
-                    if (available == remaining || group_id + 1 == groups_.size()) {
-                        auto expected = group_id;
-                        current_group_.compare_exchange_strong(expected, groups_.size(), std::memory_order_acq_rel);
-                    } else {
-                        auto& following = *groups_[group_id + 1];
-                        following.batch_base.store(end, std::memory_order_release);
-                        following.ordinal_base.store(ordinal + available, std::memory_order_release);
-                        auto expected = group_id;
-                        current_group_.compare_exchange_strong(expected, group_id + 1, std::memory_order_acq_rel);
-                    }
+                    advanceGroup(group_id, base, ordinal, available, remaining);
                     signal();
                     continue;
                 }
-                unsigned preferred = 0;
-                for (unsigned i = 1; i < mates_; ++i)
-                    if (group.files[i]->availableLines() < group.files[preferred]->availableLines()) preferred = i;
-                bool read = readBlock(group, preferred);
-                for (unsigned i = 0; !read && i < mates_; ++i)
-                    if (i != preferred) read = readBlock(group, i);
-                if (read) continue;
+                if (readNextBlock(group)) continue;
                 // Fail resource exhaustion instead of waiting forever on a
                 // batch whose lines cannot fit in the bounded input window.
                 if (readers_.load() == 0 && !copiesInFlight()) {
@@ -314,7 +260,7 @@ public:
                         auto& file = *group.files[mate];
                         if (buffered_[mate].load() == blocks_per_file_ &&
                             file.prefix.load() == file.next.load() &&
-                            file.availableLines() / 4 < start + count)
+                            file.availableLines() / lines_per_record < start + count)
                             throw std::runtime_error("FASTQ batch exceeds the parallel input buffer window");
                     }
                 }
@@ -331,12 +277,112 @@ public:
     }
 
 private:
+    struct BatchProgress {
+        std::uint64_t available; // Complete records from the start of this group.
+        std::uint64_t count;     // Records requested for the current ticket.
+        bool complete;           // Every input file has reached EOF.
+    };
+
+    // Take the common prefix across RNA mates and any external barcode file.
+    // A read limit may deliberately end before an incomplete trailing record.
+    BatchProgress batchProgress(Group& group, std::uint64_t start, std::uint64_t remaining) const {
+        for (unsigned mate = 0; mate < mates_; ++mate) group.files[mate]->advance();
+        const auto first_progress = group.files[0]->progress();
+        auto available = first_progress.first / lines_per_record;
+        bool complete = first_progress.second;
+        for (unsigned i = 1; i < mates_; ++i) {
+            const auto progress = group.files[i]->progress();
+            available = std::min(available, progress.first / lines_per_record);
+            complete &= progress.second;
+        }
+        available = std::min(available, remaining);
+        auto count = std::min(batch_records_, remaining - std::min(start, remaining));
+        if (complete && available < remaining) {
+            for (unsigned mate = 0; mate < mates_; ++mate)
+                if (group.files[mate]->availableLines() % lines_per_record)
+                    throw std::runtime_error("incomplete FASTQ record at EOF");
+            for (unsigned i = 1; i < mates_; ++i)
+                if (group.files[0]->availableLines() != group.files[i]->availableLines())
+                    throw std::runtime_error("paired FASTQ files have different record counts");
+            count = std::min(count, available - std::min(start, available));
+        }
+        return {available, count, complete};
+    }
+
+    ReadBatch copyBatch(const Group& group, std::size_t group_id, std::uint64_t ticket, std::uint64_t start,
+                        std::uint64_t first_ordinal, std::uint64_t count) const {
+        ReadBatch batch{BatchId{ticket}, {}};
+        batch.fragments.reserve(count);
+        if (capture_originals_) {
+            batch.originals.first = first_ordinal;
+            batch.originals.reads.resize(count);
+        }
+        LineCursor first(*group.files[0], start * lines_per_record);
+        std::optional<LineCursor> second, barcode;
+        if (layout_ == Layout::PE) second.emplace(*group.files[1], start * lines_per_record);
+        RawMate tag;
+        if (barcode_ || barcode_input_.mate) {
+            if (barcode_) barcode.emplace(*group.files[mates_ - 1], start * lines_per_record);
+            batch.barcodes.first = first_ordinal;
+            batch.barcodes.reads.reserve(count);
+        }
+        for (std::uint64_t i = 0; i < count; ++i) {
+            RawFragment fragment{FragmentId{static_cast<std::uint32_t>(group_id), first_ordinal + i},
+                                 layout_,
+                                 FastxFormat::Fastq,
+                                 {},
+                                 'N'};
+            auto& a = fragment.mates[0].emplace();
+            readRecord(first, a);
+            if (second) readRecord(*second, fragment.mates[1].emplace());
+            prepareRecord(batch, fragment, separators_, capture_originals_, barcode_, quality_shift_,
+                          barcode_input_);
+            if (barcode) {
+                readRecord(*barcode, tag);
+                if (quality_shift_) convertQuality(*tag.quality, quality_shift_);
+                batch.barcodes.reads.push_back({std::move(tag.sequence), std::move(*tag.quality)});
+            }
+            batch.fragments.push_back(std::move(fragment));
+        }
+        return batch;
+    }
+
+    // Concurrent helpers may observe the same end. Publish the next group's
+    // starting ticket and global ordinal before making the group visible.
+    void advanceGroup(std::size_t group_id, std::uint64_t base, std::uint64_t ordinal,
+                      std::uint64_t available, std::uint64_t remaining) {
+        const auto end = base + available / batch_records_ + (available % batch_records_ != 0);
+        groups_[group_id]->end_batch.store(end, std::memory_order_release);
+        if (available == remaining || group_id + 1 == groups_.size()) {
+            auto expected = group_id;
+            current_group_.compare_exchange_strong(expected, groups_.size(), std::memory_order_acq_rel);
+        } else {
+            auto& following = *groups_[group_id + 1];
+            following.batch_base.store(end, std::memory_order_release);
+            following.ordinal_base.store(ordinal + available, std::memory_order_release);
+            auto expected = group_id;
+            current_group_.compare_exchange_strong(expected, group_id + 1, std::memory_order_acq_rel);
+        }
+    }
+
+    // Prefer the shortest prefix, but help another file when it is busy.
+    bool readNextBlock(Group& group) {
+        unsigned preferred = 0;
+        for (unsigned i = 1; i < mates_; ++i)
+            if (group.files[i]->availableLines() < group.files[preferred]->availableLines()) preferred = i;
+        bool read = readBlock(group, preferred);
+        for (unsigned i = 0; !read && i < mates_; ++i)
+            if (i != preferred) read = readBlock(group, i);
+        return read;
+    }
+
     static void readRecord(LineCursor& cursor, RawMate& mate) {
         std::string plus;
-        cursor.line(mate.header); cursor.line(mate.sequence);
-        cursor.line(plus); cursor.line(mate.quality.emplace());
-        if (mate.header.empty() || mate.header.front() != '@' ||
-            plus.empty() || plus.front() != '+' ||
+        cursor.line(mate.header);
+        cursor.line(mate.sequence);
+        cursor.line(plus);
+        cursor.line(mate.quality.emplace());
+        if (mate.header.empty() || mate.header.front() != '@' || plus.empty() || plus.front() != '+' ||
             mate.sequence.size() != mate.quality->size())
             throw std::runtime_error("invalid FASTQ record");
     }
@@ -423,7 +469,7 @@ private:
             const auto base = group.batch_base.load(std::memory_order_acquire);
             if (first_needed < base) continue;
             const bool finished = first_needed >= group.end_batch.load(std::memory_order_acquire);
-            const auto lines = (first_needed - base) * batch_records_ * 4;
+            const auto lines = (first_needed - base) * batch_records_ * lines_per_record;
             for (unsigned mate = 0; mate < mates_; ++mate) {
                 auto& file = *group.files[mate];
                 auto id = file.retired.load();
