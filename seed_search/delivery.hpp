@@ -33,6 +33,7 @@ struct SeedDeliveryContract {
 };
 
 // Public snapshots own values; backend scratch may use packed arrays and arenas.
+// [begin, end) in the combined forward read, before any strand reversal.
 struct SplitSegment { ReadRange read; MateId mate; };
 enum class CountPrecision { Exact, LowerBound };
 struct MatchMultiplicity {

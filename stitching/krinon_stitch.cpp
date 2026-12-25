@@ -1547,7 +1547,7 @@ Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceV
     if (merged && stream) return std::monostate{};
     if (!out.best || out.candidates[out.best->value].metrics.score == 0) {
         out.best.reset(); out.windows.clear(); out.candidates.clear();
-        out.markers.legacy_map_marker = 999903;
+        out.markers.legacy_map_marker = legacy_marker::no_stitched_alignment;
     }
     return std::monostate{};
 }

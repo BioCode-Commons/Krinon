@@ -1,6 +1,7 @@
 #pragma once
 
 #include "interface.hpp"
+#include <algorithm>
 #include "../reference/genome.hpp"
 #include "../index/suffix_array_index.hpp"
 
@@ -9,7 +10,7 @@ namespace krinon::star2711b {
 // Native SA records are private to seed implementations and their transport.
 struct SuffixSeedPiece {
     std::uint64_t read_start, length, direction, multiplicity;
-    std::uint64_t sa_begin, sa_end;
+    std::uint64_t sa_begin, sa_end; // Zero-based suffix ranks, both inclusive.
     std::uint32_t fragment;
     // A singleton may reuse the initial rank at a later text position.
     std::uint32_t sa_shift = 0;
@@ -30,6 +31,42 @@ struct SuffixSeedSearchResult {
     std::uint64_t map_marker = 0;
     // Native short-prefix tables, reused across splits and reads.
     std::vector<SuffixSeedPrefix> prefixes[2];
+
+    // Both search backends consume the same maximal A/C/G/T runs. Positions
+    // are half-open in the combined forward read, including the mate spacer.
+    // Reuse split storage and leave cached pieces and prefix tables untouched.
+    void findSplits(const MappingRead& read, const SeedConfig& config) {
+        splits.clear();
+        counters = {};
+        map_marker = 0;
+        const auto& bases = read.encoded[0];
+        const auto length = read.budget.legacy_Lread;
+        auto mate = MateId::First;
+        std::uint64_t position = 0;
+        while (position < length && splits.size() < config.maxNsplit) {
+            const auto base = bases[position];
+            if (base > BaseCode::T) {
+                if (base == BaseCode::MateSpacer) mate = MateId::Second;
+                ++position;
+                continue;
+            }
+            const auto start = position;
+            do { ++position; } while (position < length && bases[position] <= BaseCode::T);
+            // This counter includes short runs that are not searched.
+            const auto size = position - start;
+            counters.no_good_piece_length = std::max(counters.no_good_piece_length, size);
+            if (size >= config.seedSplitMin)
+                splits.push_back({{ReadOffset{start}, ReadOffset{position}}, mate});
+        }
+    }
+
+    // Empty reads exit before this step. For nonempty reads priority matters
+    // when both the minimum-length and split filters reject the same read.
+    void setMappingMarker(std::uint64_t length, const SeedConfig& config) {
+        if (length < config.outFilterMatchNmin) map_marker = legacy_marker::read_too_short;
+        else if (splits.empty()) map_marker = legacy_marker::no_eligible_split;
+        else if (!counters.all_alignments) map_marker = legacy_marker::no_seed_hits;
+    }
 };
 
 class ISuffixSeedSearch {

@@ -208,34 +208,12 @@ Result<StarSeedSearchResult> StarSeedSearch::search(const MappingRead& read) con
 }
 
 Status StarSeedSearch::search(const MappingRead& read, StarSeedSearchResult& result) const {
-    result.splits.clear();
     result.pieces.clear();
-    result.counters = {};
-    result.map_marker = 0;
     const auto length = read.budget.legacy_Lread;
-    if (length == 0) return std::monostate{};
-    auto& splits = result.splits;
-    splits.reserve(2);
+    if (length) result.splits.reserve(2);
+    result.findSplits(read, policy_);
+    if (!length) return std::monostate{};
     result.pieces.reserve(32);
-    std::uint64_t position = 0;
-    std::uint64_t mate = 0;
-    while (position < length && splits.size() < policy_.maxNsplit) {
-        while (position < length && static_cast<std::uint8_t>(read.encoded[0][position]) > 3) {
-            if (read.encoded[0][position] == BaseCode::MateSpacer) ++mate;
-            ++position;
-        }
-        if (position == length) break;
-        const auto begin = position;
-        while (position < length &&
-               static_cast<std::uint8_t>(read.encoded[0][position]) <= 3) ++position;
-        const auto piece_length = position-begin;
-        result.counters.no_good_piece_length =
-            std::max(result.counters.no_good_piece_length, piece_length);
-        if (piece_length >= policy_.seedSplitMin)
-            splits.push_back(SplitSegment{
-                ReadRange{ReadOffset{begin}, ReadOffset{position}},
-                mate == 0 ? MateId::First : MateId::Second});
-    }
 
     auto store = [&](std::uint64_t direction, std::uint64_t shift,
                      Match match, unsigned fragment) -> Status {
@@ -284,7 +262,7 @@ Status StarSeedSearch::search(const MappingRead& read, StarSeedSearchResult& res
 
     const auto effective_start = std::min(policy_.seedSearchStartLmax,
         static_cast<std::uint64_t>(policy_.seedSearchStartLmaxOverLread*(length-1)));
-    for (const auto& split : splits) {
+    for (const auto& split : result.splits) {
         const auto begin = split.read.begin.value;
         const auto split_length = split.read.end.value-begin;
         const auto fragment = split.mate == MateId::First ? 0u : 1u;
@@ -333,9 +311,7 @@ Status StarSeedSearch::search(const MappingRead& read, StarSeedSearchResult& res
                 }
             }
     }
-    if (length < policy_.outFilterMatchNmin) result.map_marker = 999910;
-    else if (splits.empty()) result.map_marker = 999904;
-    else if (result.counters.all_alignments == 0) result.map_marker = 999901;
+    result.setMappingMarker(length, policy_);
     return std::monostate{};
 }
 

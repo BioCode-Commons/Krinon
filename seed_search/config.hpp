@@ -10,7 +10,7 @@ struct SeedConfig {
     double seedSearchStartLmaxOverLread;
     std::uint64_t seedMultimapNmax, seedPerReadNmax;
     std::uint64_t seedSplitMin, seedMapMin;
-    std::uint64_t maxNsplit; // Legacy internal limit; minLmap appears only in stale comments.
+    std::uint64_t maxNsplit; // Maximum number of eligible A/C/G/T runs per fragment.
     std::uint64_t outFilterMatchNmin; // Used by seed-stage early termination.
     bool ordered_multihits=false; // Preserve SA visitation after junction insertion.
 };

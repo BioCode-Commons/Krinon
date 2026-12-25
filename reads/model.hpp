@@ -38,9 +38,8 @@ struct MappingRead {
 };
 template<Layout L> class MappingInput {
 public:
-    // Wrap prepared geometry without revalidation; the preparer/PE merge owner sets it.
-    // a merged single input inherits the original pair's mismatch budget.
-    // Do not recompute inherited mismatch budgets for a PE-merged single mapping input.
+    // The preparer owns geometry validation. Merging overlapping mates must
+    // preserve the pair's mismatch budget even when the sequence gets shorter.
     static MappingInput fromPrepared(MappingRead&&);
     const MappingRead& view() const noexcept;
 private:

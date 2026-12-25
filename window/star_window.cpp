@@ -278,7 +278,7 @@ public:
             auto status = seeds.occurrences->visitBlocks(seed.occurrences,
                 [&](const SeedHitBlock& block, Orientation orientation) {
                     if (!assign(block, orientation, seed)) {
-                        out.markers.legacy_map_marker = 999905;
+                        out.markers.legacy_map_marker = legacy_marker::window_full_of_anchors;
                         out.markers.normal_early_stop = true;
                         out.windows.clear();
                         return false;
@@ -286,7 +286,7 @@ public:
                     return true;
                 });
             if (std::holds_alternative<Failure>(status)) return status;
-            if (out.markers.legacy_map_marker == 999905) break;
+            if (out.markers.legacy_map_marker == legacy_marker::window_full_of_anchors) break;
         }
         return std::monostate{};
     }

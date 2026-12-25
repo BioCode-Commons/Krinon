@@ -39,6 +39,31 @@ std::string snapshot(const StarSeedSearchResult& result) {
 }
 }
 
+// The two suffix backends share splitting, so check absolute coordinates
+// and marker values independently of their differential tests.
+static void checkSplits() {
+    MappingRead read{};
+    using B = BaseCode;
+    read.encoded[0] = {B::N, B::A, B::N, B::G, B::C, B::MateSpacer, B::T, B::T, B::N, B::A, B::C, B::G};
+    read.budget.legacy_Lread = read.encoded[0].size();
+    SeedConfig config{};
+    config.seedSplitMin = 2;
+    config.maxNsplit = 2;
+    SuffixSeedSearchResult result;
+    result.findSplits(read, config);
+    if (result.splits.size() != 2 || result.splits[0].mate != MateId::First ||
+        result.splits[0].read.begin.value != 3 || result.splits[0].read.end.value != 5 ||
+        result.splits[1].mate != MateId::Second || result.splits[1].read.begin.value != 6 ||
+        result.splits[1].read.end.value != 8 || result.counters.no_good_piece_length != 2)
+        throw std::runtime_error("split limit or mate coordinates changed");
+    config.seedSplitMin = 4;
+    config.outFilterMatchNmin = 13;
+    result.findSplits(read, config);
+    result.setMappingMarker(read.budget.legacy_Lread, config);
+    if (!result.splits.empty() || result.counters.no_good_piece_length != 3 || result.map_marker != 999910)
+        throw std::runtime_error("short run accounting or marker precedence changed");
+}
+
 int main(int argc, char** argv) {
     if (argc != 3) return 2;
     const auto directory = std::filesystem::temp_directory_path() /
@@ -49,6 +74,7 @@ int main(int argc, char** argv) {
         ~Cleanup() { std::error_code error; std::filesystem::remove_all(path, error); }
     } cleanup{directory};
     try {
+        checkSplits();
         GenomeReferenceService references;
         auto ready = checked(references.buildBase(ReferenceBuildRequest{
             {std::filesystem::path(argv[1])}, directory,

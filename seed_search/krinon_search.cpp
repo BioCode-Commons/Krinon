@@ -635,30 +635,13 @@ Status KrinonSeedSearch::searchKernel(const MappingRead& read, SuffixSeedSearchR
                                       bool for_single_windows, FirstMateCache* cache,
                                       std::optional<unsigned> paired_bins) const {
     const bool cached = cache && std::exchange(cache->valid, false);
-    out.splits.clear();
-    out.counters = {};
-    out.map_marker = 0;
+    out.findSplits(read, config_);
     const auto length = read.budget.legacy_Lread;
     if (length == 0) {
         out.pieces.clear();
         return std::monostate{};
     }
     auto& counters = out.counters;
-    unsigned mate = 0;
-    std::uint64_t position = 0;
-    while (position < length && out.splits.size() < config_.maxNsplit) {
-        const auto base = read.encoded[0][position];
-        if (static_cast<unsigned>(base) > 3) {
-            mate += base == BaseCode::MateSpacer;
-            ++position;
-            continue;
-        }
-        const auto start = position;
-        do { ++position; } while (position < length && static_cast<unsigned>(read.encoded[0][position]) < 4);
-        counters.no_good_piece_length = std::max(counters.no_good_piece_length, position - start);
-        if (position - start >= config_.seedSplitMin)
-            out.splits.push_back({{ReadOffset{start}, ReadOffset{position}}, static_cast<MateId>(mate)});
-    }
     auto splits = index_->suffixArray().empty() ? std::span<const SplitSegment>{} : std::span<const SplitSegment>(out.splits);
     const auto spacing = std::min(config_.seedSearchStartLmax,
         static_cast<std::uint64_t>(config_.seedSearchStartLmaxOverLread * (length - 1)));
@@ -974,9 +957,7 @@ Status KrinonSeedSearch::searchKernel(const MappingRead& read, SuffixSeedSearchR
 #endif
         cache->valid = true;
     }
-    if (length < config_.outFilterMatchNmin) out.map_marker = 999910;
-    else if (out.splits.empty()) out.map_marker = 999904;
-    else if (counters.all_alignments == 0) out.map_marker = 999901;
+    out.setMappingMarker(length, config_);
     return std::monostate{};
 }
 

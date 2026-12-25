@@ -395,7 +395,10 @@ public:
                 // Uncached visits filter each projected start before this callback.
                 const auto keep = scratch.distribute(block, strand, seed, read.budget.legacy_Lread,
                                                      out.windows, use_interval);
-                if (!keep) { out.markers.legacy_map_marker = 999905; out.markers.normal_early_stop = true; }
+                if (!keep) {
+                    out.markers.legacy_map_marker = legacy_marker::window_full_of_anchors;
+                    out.markers.normal_early_stop = true;
+                }
                 return keep;
             };
             const WindowWorkspace::CachedRange* cached = nullptr;

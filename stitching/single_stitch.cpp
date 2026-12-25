@@ -240,7 +240,7 @@ public:
             out.best.reset();
             out.windows.clear();
             out.candidates.clear();
-            out.markers.legacy_map_marker = 999903;
+            out.markers.legacy_map_marker = legacy_marker::no_stitched_alignment;
         }
         return std::monostate{};
     }
