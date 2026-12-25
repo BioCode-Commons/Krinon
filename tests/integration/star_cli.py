@@ -318,6 +318,24 @@ with tempfile.TemporaryDirectory(prefix="krinon-star-cli-") as temp:
                     Path(prefix+"SJ.out.tab").read_bytes(),statistics(Path(prefix+"Log.final.out")))
             if expected is None: expected=actual
             else: assert actual==expected, (paired,threads,io,profile)
+    # The timed path opens the same input groups, clips the same bases and
+    # applies one read limit across group boundaries.
+    group = root / "two-reads.fastq"
+    group.write_text("".join(f"@read{i}\n{genome[100+i:200+i]}\n+\n{'I'*100}\n" for i in range(2)))
+    outputs = []
+    for profile in (False, True):
+        prefix = str(root / f"multifile-{profile}.")
+        result = run("--genomeDir", index, "--readFilesIn", f"{group},{group}",
+                     "--outFileNamePrefix", prefix, "--runThreadN", 2, "--readMapNumber", 3,
+                     "--clip5pNbases", 3, "--outSAMunmapped", "Within",
+                     "--outSAMorder", "PairedKeepInputOrder",
+                     *(["--profile-stages"] if profile else []))
+        rows = records(Path(prefix + "Aligned.out.sam"))
+        assert len(rows) == 3 and rows[0] == rows[2] and "\t3S97M\t" in rows[0], rows
+        assert ("stages_seconds seed=" in result.stderr) == profile
+        outputs.append((rows, Path(prefix + "SJ.out.tab").read_bytes(),
+                        statistics(Path(prefix + "Log.final.out"))))
+    assert outputs[0] == outputs[1]
     for args in (["--outSAMorder", "invalid"], ["--runThreadN", "0"], ["--runThreadN", "x"], ["--genomeDir"],
                  ["--readFilesIn"], ["--readFilesIn", "a", "b", "c"],
                  ["--readFilesIn", "a,,b"], ["--outSAMtype", "BAM"],

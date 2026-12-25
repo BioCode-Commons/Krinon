@@ -15,8 +15,7 @@
 
 namespace krinon::star2711b {
 
-// Narrow, validated single-end FASTQ-to-SAM/SJ/statistics path. The full
-// runner with broader input and STAR option support is a separate contract.
+// Runtime options shared by the STAR-style and positional single-end commands.
 struct SingleSamOptions {
     std::filesystem::path genome_dir;
     std::filesystem::path reads_fastq;
