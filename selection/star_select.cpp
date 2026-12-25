@@ -1,8 +1,6 @@
 #include "star_select.hpp"
 
 #include <algorithm>
-#include <cmath>
-#include <limits>
 
 namespace krinon::star2711b {
 namespace {
@@ -12,6 +10,9 @@ Failure selectionError(ErrorKind kind, std::string message,
     return Failure{kind, Stage::Select, fragment, 1, std::move(message)};
 }
 
+// Keep candidates within the score range in window order. A multimap
+// overflow still reports its count for filtering, but produces no SAM hits.
+// Promotion and randomization affect the primary flag and HI order together.
 class StarAlignmentSelector final : public IAlignmentSelector {
 public:
     Status select(const MappingRead& read, const CandidateSet& candidates,
@@ -43,12 +44,16 @@ public:
 
         std::size_t best_count = 0;
         const bool random_order = config.outMultimapperOrder == "Random";
-        if (ordered.size() > 1 && (random_order || config.outSAMmultNmax)) {
+        const bool promote_best = random_order || config.outSAMmultNmax.has_value();
+        if (ordered.size() > 1 && promote_best) {
+            // STAR swaps in place. A stable partition would reorder the lower scores.
             for (std::size_t i = 0; i < ordered.size(); ++i)
                 if (candidates.candidates[ordered[i].value].metrics.score == best_score)
                     std::swap(ordered[i], ordered[best_count++]);
         }
         if (random_order) {
+            // Keep the original rounding and number of draws: the same
+            // worker RNG also determines primary hits for subsequent reads.
             const auto shuffle_group = [&](std::size_t start, std::size_t count) {
                 for (std::size_t i = count; i-- > 1;) {
                     const auto picked = static_cast<std::size_t>(
@@ -59,16 +64,15 @@ public:
             shuffle_group(0, best_count);
             shuffle_group(best_count, ordered.size()-best_count);
         }
+        const bool all_best_primary = config.outSAMprimaryFlag == "AllBestScore";
+        const auto primary_id = promote_best ? ordered.front() : *candidates.best;
         out.normalized_coordinates_valid = true;
         out.ordered.reserve(ordered.size());
-        for (std::size_t i = 0; i < ordered.size(); ++i) {
-            const auto id = ordered[i];
+        for (const auto id : ordered) {
             const auto& candidate = candidates.candidates[id.value];
-            const bool primary = ordered.size() == 1 ||
-                (config.outSAMprimaryFlag == "AllBestScore" ?
-                    candidate.metrics.score == best_score :
-                    (random_order || config.outSAMmultNmax ? i == 0 :
-                        id.value == candidates.best->value));
+            const bool primary = ordered.size() == 1 || (all_best_primary
+                ? candidate.metrics.score == best_score
+                : id.value == primary_id.value);
             const auto original_start = candidate.original_read_orientation ==
                 Orientation::Forward ? candidate.read_start.value :
                 read.budget.legacy_Lread-candidate.read_start.value-
@@ -97,6 +101,8 @@ Result<FilterDecision> filterRead(const MappingRead& read,
     if (candidates.windows.empty() || !candidates.best)
         return unmapped(UnmappedReason::NoGoodWindow, 0);
     const auto& best = candidates.candidates[candidates.best->value];
+    // STAR uses the combined length minus one and truncates both thresholds.
+    // Preserve the order of tests: the first rejection determines the log category.
     const auto score_ratio_threshold = static_cast<Score>(
         config.outFilterScoreMinOverLread*(read.budget.legacy_Lread-1));
     const auto match_ratio_threshold = static_cast<std::uint64_t>(
@@ -113,9 +119,9 @@ Result<FilterDecision> filterRead(const MappingRead& read,
         return unmapped(UnmappedReason::TooManyMismatches, 2);
     if (!selection.normalized_coordinates_valid)
         return unmapped(UnmappedReason::TooManyLoci, 3);
-    return FilterDecision{selection.candidate_count > 1 ? MappingClass::Multiple :
-                          MappingClass::Unique, UnmappedReason::None,
-                          selection.candidate_count > 1 ? -2 : -1};
+    if (selection.candidate_count > 1)
+        return FilterDecision{MappingClass::Multiple, UnmappedReason::None, -2};
+    return FilterDecision{MappingClass::Unique, UnmappedReason::None, -1};
 }
 
 } // namespace krinon::star2711b
