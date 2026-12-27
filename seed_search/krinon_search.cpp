@@ -5,6 +5,7 @@
 #include "sampled_bound.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
@@ -16,6 +17,20 @@
 namespace krinon::star2711b {
 
 namespace {
+
+struct SampleBounds {
+    unsigned below, through;
+};
+
+inline SampleBounds sampleBounds(const KrinonShortSamples& row, unsigned low, unsigned high) {
+    const auto& keys = row.keys;
+    unsigned below = 0, through = 0;
+    for (const auto key : keys) {
+        below += key < low;
+        through += key <= high;
+    }
+    return {below, through};
+}
 
 // Define KRINON_LEGACY_SEED_SEARCH to use the original traversal and probes.
 #ifdef KRINON_LEGACY_SEED_SEARCH
@@ -220,6 +235,52 @@ KrinonSeedSearch::Match KrinonSeedSearch::longest(std::span<const BaseCode> quer
                 const auto result = probeRow(query, known_hit, bucket_code, domain, search, known,
                                              exact, adjacent_lcp_bound);
                 if (result.length) return finish(result);
+            }
+        } else if (const auto* rows = extension_->shortSamples(); rows && count > samples) {
+            constexpr auto bases = KrinonShortSamples::bases;
+            const auto length = std::min<std::size_t>(bases, query.size() - k);
+            unsigned tail = 0;
+            for (unsigned j = 0; j < length; ++j) tail = (tail << 2) | unsigned(query[k + j]);
+            const auto shift = 2 * (bases - length);
+            const auto low = tail << shift;
+            const auto [below, through] = sampleBounds(rows[bucket_code], low, low | ((1u << shift) - 1));
+            // A noncanonical reference symbol pads the rest of a key with T.
+            // A matching prefix ending in any other base is therefore real.
+            // Its full interval reaches only as far as the adjacent LCPs allow.
+            if (below < through && (tail & 3) != 3 && count <= 128) {
+                const auto matched = k + length;
+                auto first = bucket.begin + below * count / 16;
+                auto last = bucket.begin + (through - 1) * count / 16 + 1;
+                while (first > bucket.begin && lcp_[first] >= matched) --first;
+                while (last < bucket.end && lcp_[last] >= matched) ++last;
+                search = {first, last};
+                if (matched == query.size() && last - first <= config_.seedMultimapNmax)
+                    return {matched, search};
+                if (last == first + 1) {
+                    if (known_hit.length >= matched) return {known_hit.length, search};
+                    auto shared = matched;
+                    const auto text = textAt(suffixes[first]);
+                    while (shared < query.size() && text[shared] == static_cast<std::uint8_t>(query[shared]))
+                        ++shared;
+                    return {shared, search};
+                }
+            } else {
+                // Keep both outer samples. The best partial match can lie
+                // on either side, including a noncanonical T collision.
+                const auto left = below ? below - 1 : 0;
+                const auto right = std::max(1u, through);
+                search.begin = bucket.begin + left * count / 16;
+                search.end = right == 16 ? bucket.end : bucket.begin + right * count / 16 + 1;
+                // The first differing digit is a mismatch. T padding preserves or raises the left
+                // key. On the right, padding can mimic a shared T only when both that T and the
+                // mismatch lie in a trailing run of T bases.
+                if (below == through && below && through < 16) {
+                    const auto& keys = rows[bucket_code].keys;
+                    if ((keys[right] & 15) != 15) {
+                        exact.left = k + (KrinonShortSamples::bits - std::bit_width(keys[left] ^ low)) / 2;
+                        exact.right = k + (KrinonShortSamples::bits - std::bit_width(keys[right] ^ low)) / 2;
+                    }
+                }
             }
         } else if (count > samples) {
             const auto sampled = extension_->sampleBucket(bucket_code);

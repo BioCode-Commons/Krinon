@@ -10,6 +10,7 @@
 #include "../sam/star_paired.hpp"
 
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <utility>
 
@@ -149,10 +150,11 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& request_options) {
                                      options.align.stitch.common.alignIntronMin);
         pipeline_config.coordinates = reporting.coordinates();
         const auto* reuse = std::getenv("KRINON_PE_MEMO");
-        const bool memoize = !(merge && chim) && selection.outMultimapperOrder == "Old_2.4" &&
+        const bool memoize = !chim && selection.outMultimapperOrder == "Old_2.4" &&
                              options.mapping_backends.allKrinon() &&
                              (!reuse || std::string_view(reuse) == "1");
         const auto compose = memoize ? composeMemoizedPairedFastqPipeline : composePairedPipeline;
+        if (memoize) std::fprintf(stderr, "KRINON_PE_MEMO enabled=1\n");
         auto pipeline = checked(
             compose(reference, PairedKernelBundle{mapper, merged_mapper, overlap, selector, projector},
                     pipeline_config));

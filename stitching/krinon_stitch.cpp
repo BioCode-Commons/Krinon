@@ -686,8 +686,8 @@ public:
                 // A successful join appends exactly one history node iff
                 // it opens a block. Finished candidates own their segments.
                 // Keep at most block_capacity - 1 nodes on the active path.
-                if constexpr (merged_read || (bounded && reuse_history))
-                    if (joined.blocks != path.blocks) histories.popDirect();
+                if (joined.blocks != path.blocks && (merged_read || (bounded && reuse_history) || sparse_single))
+                    histories.popDirect();
                 return complete;
             };
             if constexpr (indexed) {
@@ -777,6 +777,27 @@ public:
         // path states in seed order. Both paths apply the same retention rules.
         if (tryDirect(engine, links, selected_best)) return;
 
+        const auto saved = mate_scores;
+        try {
+            solveGraph(engine, links);
+        } catch (const WorkspaceCapacity&) {
+            // Dense single-end windows can fill the graph before all paths have been scored.
+            // Restart this window with the same seed restrictions and only the active chain.
+            if (!sparse_single || engine.window.seeds.size() > initial.capacity()) throw;
+            mate_scores = saved;
+            if (links) {
+                Successors successors;
+                successors.starts = links->starts;
+                successors.finishes = links->finishes;
+                std::copy_n(links->next, engine.window.seeds.size(), successors.mask);
+                solveDirect<true>(engine, &successors);
+            } else {
+                solveDirect<false>(engine, nullptr);
+            }
+        }
+    }
+
+    void solveGraph(TransitionEngine& engine, const SeedLinks* links) {
         using Clock = std::chrono::steady_clock;
         const auto started = diagnostics ? Clock::now() : Clock::time_point{};
         buildGraph(engine, links);

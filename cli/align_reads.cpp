@@ -64,7 +64,6 @@ struct AlignmentCommand {
     GenomeLoad load = GenomeLoad::NoSharedMemory;
     bool disable_output = false;
     bool original_sam = false, original_quant = false, original_sj = false;
-    bool explicit_backends = false;
     bool within = false, profile = false, runtime_profile = false;
 
     void parse(int argc, char** argv);
@@ -131,7 +130,6 @@ void AlignmentCommand::parse(int argc, char** argv) {
             const auto selected = arg.value();
             if (selected != "star" && selected != "krinon")
                 throw std::invalid_argument("backend must be star or krinon");
-            explicit_backends = true;
             auto& destination = flag == "--seed-backend"     ? mapping_backends.seed
                                 : flag == "--window-backend" ? mapping_backends.window
                                                              : mapping_backends.stitch;
@@ -608,7 +606,7 @@ int AlignmentCommand::execute(int argc, char** argv) {
         bam_jobs.process(outFileNamePrefix, runThreadN);
         return 0;
     }
-    if (!explicit_backends) mapping_backends = MappingBackendOptions::singleEndDefaults(genomeDir);
+    mapping_backends.requireSearchExtension(genomeDir);
     if (reference_bytes &&
         (std::filesystem::file_size(std::filesystem::path(genomeDir) / "reference.bin") !=
              reference_bytes ||

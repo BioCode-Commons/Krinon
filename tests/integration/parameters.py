@@ -20,6 +20,8 @@ with tempfile.TemporaryDirectory() as tmp:
     (root / "genome.fa").write_text(">chr1\n" + genome + "\n")
     run("--runMode=genomeGenerate", "--genomeFastaFiles", "genome.fa",
         "--genomeSAindexNbases", "4", "--genomeChrBinNbits", "9")
+    subprocess.run([exe.with_name("krinon-build-search-extension"), "--genomeDir", "GenomeDir",
+                    "--kmer-bases", "5"], cwd=root, check=True, capture_output=True, timeout=60)
     (root / "one read.fq").write_text("@r\n" + genome[123:223] + "\n+\n" + "I"*100 + "\n")
     (root / "first").write_text('# comment\n// another\nreadFilesIn "one read.fq"\n'
                                 'runThreadN 0\noutSAMtype None\nrunRNGseed 123\n')
@@ -40,7 +42,8 @@ with tempfile.TemporaryDirectory() as tmp:
         with (large/name).open("wb") as f:
             f.seek(size-1)
             f.write(b"X")
-    run("--genomeLoad","LoadAndExit","--genomeDir",str(large),"--runThreadN","4")
+    run("--genomeLoad","LoadAndExit","--genomeDir",str(large),"--runThreadN","4",
+        "--seed-backend","star")
     assert (large/"reference.bin").stat().st_size == 65*1024*1024+17
     assert (large/"index.sa").read_bytes()[-1:] == b"X"
     for mode in ("LoadAndKeep","LoadAndRemove","NoSharedMemory"):

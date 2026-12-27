@@ -44,6 +44,8 @@ with tempfile.TemporaryDirectory(prefix="krinon-star-cli-") as temp:
         "--genomeSAindexNbases", 3, "--genomeChrBinNbits", 8, "--runThreadN", 2,
         "--sjdbGTFtagExonParentGeneType", "gene_type", "gene_biotype",
         "--sjdbGTFfile", "-", "--sjdbOverhang", 100, "--sjdbGTFchrPrefix", "-", cwd=root)
+    subprocess.run([binary.with_name("krinon-build-search-extension"), "--genomeDir", "GenomeDir",
+                    "--kmer-bases", "5"], cwd=root, check=True, capture_output=True, timeout=60)
     if star:
         subprocess.run([str(star), "--runMode", "genomeGenerate", "--genomeDir", str(root / "star-index"),
                         "--genomeFastaFiles", str(fasta), "--genomeSAindexNbases", "3",

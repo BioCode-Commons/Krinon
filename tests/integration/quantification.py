@@ -12,6 +12,9 @@ with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
 
     def run(*args, ok=True):
+        # This fixture builds a base index and exercises the STAR-compatible stages.
+        if "--runMode" not in args:
+            args = (*args, "--seed-backend", "star", "--window-backend", "star", "--stitch-backend", "star")
         p = subprocess.run([exe, *map(str, args)], cwd=root, capture_output=True, timeout=60)
         assert (p.returncode == 0) == ok, (args, p.stderr)
 

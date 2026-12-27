@@ -70,10 +70,29 @@ private:
     std::uint64_t rank_mask_ = 1, count_mask_ = 1;
 };
 
-// A borrowed view of one bucket: form its address once before probing samples.
+// Retain the most significant bases of each little-endian v3 sample.
+// Equal short keys stay in the bracket until the suffix text breaks ties.
+#ifdef KRINON_SMALL_SAMPLES
+using KrinonSampleKey = std::uint8_t;
+#else
+using KrinonSampleKey = std::uint16_t;
+#endif
+struct alignas(16 * sizeof(KrinonSampleKey)) KrinonShortSamples {
+    static constexpr unsigned bits = 8 * sizeof(KrinonSampleKey);
+    static constexpr unsigned bases = bits / 2;
+    KrinonSampleKey keys[16];
+};
+
+// A compact view returns its retained prefix in the high bits. Consumers
+// probing full keys must use the dense loader.
 struct KrinonSampleBucket {
     const std::uint8_t* data;
+    bool short_key = false;
     std::uint32_t operator[](unsigned number) const noexcept {
+        if (short_key) {
+            const auto* keys = reinterpret_cast<const KrinonSampleKey*>(data);
+            return std::uint32_t(keys[number]) << (32 - KrinonShortSamples::bits);
+        }
         const auto* bytes = data + number * 4;
         std::uint32_t value;
         if constexpr (std::endian::native == std::endian::little)
@@ -111,8 +130,10 @@ public:
     }
     unsigned presentPrefix(std::uint64_t code) const noexcept { return directory_[code].prefix; }
     std::span<const std::uint8_t> lcp() const noexcept { return lcp_; }
+    const KrinonShortSamples* shortSamples() const noexcept { return short_samples_.get(); }
     // sampleBucket() and sample() require alignedRows() == false.
     KrinonSampleBucket sampleBucket(std::uint64_t code) const noexcept {
+        if (short_samples_) return {reinterpret_cast<const std::uint8_t*>(short_samples_[code].keys), true};
         return {samples_.packedBytes().data() + code * (4ULL * config_.samples_per_bucket)};
     }
     std::uint32_t sample(std::uint64_t code, unsigned number) const noexcept {
@@ -130,6 +151,7 @@ private:
     KrinonExtensionConfig config_;
     KrinonKmerDirectory directory_;
     PackedSuffixArray samples_;
+    std::shared_ptr<const KrinonShortSamples[]> short_samples_;
     std::shared_ptr<const void> lcp_owner_;
     std::span<const std::uint8_t> lcp_, aligned_file_;
 };
@@ -145,10 +167,14 @@ public:
     Result<IndexExtensionLease> load(const IndexExtensionRequest&, SearchIndexLease,
                                     ReferenceLease) override;
     Status save(const IIndexExtension&, const std::filesystem::path&) override;
+    // A mapping-only view, leaving the on-disk samples and identity untouched.
+    Result<IndexExtensionLease> loadCompact(const std::filesystem::path& path) {
+        return read(path, false, true);
+    }
     // Convert v1 indexes explicitly offline before mapping.
     Result<IndexExtensionLease> upgrade(const std::filesystem::path&, SearchIndexLease, ReferenceLease);
 private:
-    Result<IndexExtensionLease> read(const std::filesystem::path&, bool upgrade);
+    Result<IndexExtensionLease> read(const std::filesystem::path&, bool upgrade, bool compact = false);
     void identify(KrinonSearchExtension&);
     void buildDirectory(KrinonSearchExtension&, const SuffixArrayIndex&, const GenomeReferenceData&);
     KrinonExtensionConfig config_;

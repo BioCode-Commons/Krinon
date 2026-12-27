@@ -8,9 +8,9 @@
 namespace krinon::star2711b {
 
 struct MappingBackendOptions {
-    std::string seed = "star", window = "star", stitch = "star";
+    std::string seed = "krinon", window = "krinon", stitch = "krinon";
 
-    static MappingBackendOptions singleEndDefaults(const std::filesystem::path& directory);
+    void requireSearchExtension(const std::filesystem::path& directory) const;
     bool allKrinon() const {
         return seed == "krinon" && window == "krinon" && stitch == "krinon";
     }
@@ -18,7 +18,7 @@ struct MappingBackendOptions {
 
 Result<std::shared_ptr<const ISeedFinder>> bindSeedBackend(std::string_view,
     const std::filesystem::path&, SearchIndexLease, ReferenceLease,
-    std::shared_ptr<const SeedSearchPlan>);
+    std::shared_ptr<const SeedSearchPlan>, bool allow_compact = false);
 Result<std::shared_ptr<const IWindowBuilder>> bindWindowBackend(std::string_view, ReferenceLease);
 Status requireAvailableStitchBackend(std::string_view);
 Result<std::shared_ptr<const ISingleStitcher>> bindSingleStitchBackend(std::string_view, ReferenceLease);

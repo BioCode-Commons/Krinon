@@ -245,7 +245,9 @@ class Mapper final : public ISingleCandidateMapper {
             out.markers = w.windows.markers;
             return std::monostate{};
         }
-        if (w.eligible && certify(typed, w, out))
+        // A window below the ordinary score range can still supply a
+        // chimeric partner or change the second-best chimeric score.
+        if (w.eligible && !config_.stitch.common.chimeric && certify(typed, w, out))
             return std::monostate{};
         // The original window order decides all failures and results on decline.
         return stitch_->stitchSingle(typed, w.windows, view, config_.stitch, config_.score,
@@ -391,8 +393,10 @@ Result<std::shared_ptr<const ISingleCandidateMapper>> makeAnchorPairMapper(
         std::holds_alternative<Failure>(status))
         return std::get<Failure>(status);
     std::fprintf(stderr,
-                 "anchor_pair requested=anchor-pair actual=window-score-certificate "
-                 "unique_end_shortcut=%d true_SE=1 strict_score_range=1\n", int(simplify_exact));
+                 "anchor_pair requested=anchor-pair actual=%s unique_end_shortcut=%d "
+                 "true_SE=1 strict_score_range=%d\n",
+                 c.stitch.common.chimeric ? "all-windows" : "window-score-certificate",
+                 int(simplify_exact), int(!c.stitch.common.chimeric));
     return std::shared_ptr<const ISingleCandidateMapper>(std::make_shared<Mapper>(
         std::move(r), std::move(seed), std::move(window), std::move(stitch), c));
 }

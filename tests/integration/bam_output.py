@@ -56,7 +56,8 @@ with tempfile.TemporaryDirectory() as tmp:
             f.write(f"@r{i}\n{seq}\n+\n{'I'*101}\n")
 
     def run(prefix, *options, ok=True):
-        args = [exe, "--readFilesIn", "input.fq,input.fq", "--readMapNumber", str(count+3),
+        args = [exe, "--seed-backend", "star", "--window-backend", "star", "--stitch-backend", "star",
+                "--readFilesIn", "input.fq,input.fq", "--readMapNumber", str(count+3),
                 "--outFileNamePrefix", prefix, "--runThreadN", "6", "--outSAMunmapped", "Within"]
         p = subprocess.run(args+list(options), cwd=root, timeout=60, capture_output=True)
         assert (p.returncode == 0) == ok, p.stderr

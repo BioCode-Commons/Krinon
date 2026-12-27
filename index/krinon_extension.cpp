@@ -23,6 +23,25 @@ void writePacked(std::ostream& out, const PackedSuffixArray& values) {
     out.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
 }
 
+// Stream bounded chunks of the dense source so only the compact sample table stays resident.
+bool readShortSamples(std::istream& in, KrinonShortSamples* rows, std::uint64_t buckets) {
+    constexpr std::uint64_t block = 1 << 16;
+    auto buffer = std::make_unique_for_overwrite<std::uint8_t[]>(std::min(block, buckets) * 64);
+    for (std::uint64_t first = 0; first < buckets; first += block) {
+        const auto count = std::min(block, buckets - first);
+        if (!in.read(reinterpret_cast<char*>(buffer.get()), count * 64)) return false;
+        for (std::size_t i = 0; i < count; ++i)
+            for (unsigned j = 0; j < 16; ++j) {
+                const auto pos = 64 * i + 4 * j;
+                if constexpr (KrinonShortSamples::bits == 8)
+                    rows[first + i].keys[j] = buffer[pos + 3];
+                else
+                    rows[first + i].keys[j] = (unsigned(buffer[pos + 3]) << 8) | buffer[pos + 2];
+            }
+    }
+    return true;
+}
+
 bool readPacked(std::istream& in, PackedSuffixArray& values,
                 const std::shared_ptr<MappedIndexFile>& mapping) {
     std::uint32_t width;
@@ -239,6 +258,7 @@ Status KrinonExtensionBackend::save(const IIndexExtension& extension,
     if (static_cast<const KrinonSearchExtension&>(extension).alignedRows())
         return extensionError("cannot serialize alternate rows as KRSEARCH v3");
     const auto& value = static_cast<const KrinonSearchExtension&>(extension);
+    if (value.short_samples_) return extensionError("cannot serialize a compact runtime view");
     // Publish the completed file by replacing the destination. Existing readers keep their
     // mappings of the previous inode.
     const auto temporary = std::filesystem::path(path.string() + ".writing");
@@ -285,7 +305,7 @@ Result<IndexExtensionLease> KrinonExtensionBackend::upgrade(const std::filesyste
     return IndexExtensionLease(std::move(extension));
 }
 
-Result<IndexExtensionLease> KrinonExtensionBackend::read(const std::filesystem::path& path, bool upgrade) {
+Result<IndexExtensionLease> KrinonExtensionBackend::read(const std::filesystem::path& path, bool upgrade, bool compact) {
     std::ifstream in(path, std::ios::binary);
     auto extension = std::make_shared<KrinonSearchExtension>();
     auto& out = *extension;
@@ -313,32 +333,55 @@ Result<IndexExtensionLease> KrinonExtensionBackend::read(const std::filesystem::
     for (auto* text : {&id.artifact_sha256, &id.core_index_sha256,
                        &id.reference_semantic_id, &id.build_options_sha256})
         if (!binary::getString(in, *text)) return extensionError("truncated search extension identity");
+    std::uint32_t rank_bits = 0, count_bits = 0;
+    if (version != 1 && (!binary::get32(in, rank_bits) || !binary::get32(in, count_bits) ||
+        !rank_bits || rank_bits > 64 || !count_bits || count_bits > 64))
+        return extensionError("invalid k-mer directory widths");
     const auto tables_begin = in.tellg();
     in.seekg(0, std::ios::end);
     const auto file_size = in.tellg();
     in.seekg(tables_begin);
-    const auto mapping = file_size > 0 ? MappedIndexFile::open(path, file_size) : nullptr;
+    const auto buckets = std::uint64_t{1} << (2 * out.config_.kmer_bases);
+    const auto word_count = buckets * ((4 + rank_bits + count_bits + 63) / 64);
+    compact = compact && version == 3 && out.config_.samples_per_bucket == 16;
+    // Map just the directory when converting. Both packed headers are 12
+    // bytes; the second also supplies the directory's readable guard.
+    const auto mapped_size = compact ? std::uint64_t(tables_begin) + 12 + word_count * 8 + 12 : 0;
+    if (compact && (file_size < 0 || mapped_size + buckets * 64 + 8 > std::uint64_t(file_size)))
+        return extensionError("truncated compact search extension");
+    const auto mapping = file_size > 0 ? MappedIndexFile::open(path, file_size, mapped_size) : nullptr;
     PackedSuffixArray starts, counts, lengths;
     if (version == 1) {
         for (auto* array : {&starts, &counts, &lengths, &out.samples_})
             if (!readPacked(in, *array, mapping)) return extensionError("truncated search extension table");
     } else {
-        std::uint32_t rank_bits, count_bits;
         PackedSuffixArray words;
-        if (!binary::get32(in, rank_bits) || !binary::get32(in, count_bits) ||
-            rank_bits == 0 || rank_bits > 64 || count_bits == 0 || count_bits > 64 ||
-            !readPacked(in, words, mapping) || words.bitWidth() != 64 ||
-            words.size() != (1ULL << (2 * out.config_.kmer_bases)) * ((4 + rank_bits + count_bits + 63) / 64))
+        if (!readPacked(in, words, mapping) || words.bitWidth() != 64 || words.size() != word_count)
             return extensionError("cannot read packed k-mer directory");
         out.directory_ = KrinonKmerDirectory::fromWords(rank_bits, count_bits, std::move(words));
-        if (!readPacked(in, out.samples_, mapping)) return extensionError("truncated search extension samples");
+        if (compact) {
+            std::uint32_t width;
+            std::uint64_t count;
+            if (!binary::get32(in, width) || width != 32 || !binary::get64(in, count) || count != buckets * 16)
+                return extensionError("invalid compact search extension samples");
+            auto rows = std::make_shared_for_overwrite<KrinonShortSamples[]>(buckets);
+            if (!readShortSamples(in, rows.get(), buckets))
+                return extensionError("truncated compact search extension samples");
+            out.short_samples_ = std::move(rows);
+        } else if (!readPacked(in, out.samples_, mapping)) return extensionError("truncated search extension samples");
     }
-    if (out.samples_.bitWidth() != 32 || out.samples_.size() !=
-        (1ULL << (2 * out.config_.kmer_bases)) * out.config_.samples_per_bucket)
+    if (!compact && (out.samples_.bitWidth() != 32 ||
+        out.samples_.size() != buckets * out.config_.samples_per_bucket))
         return extensionError("invalid fixed-width search extension samples");
     std::uint64_t size;
     if (!binary::get64(in, size)) return extensionError("missing search extension LCP");
-    if (mapping) {
+    if (compact) {
+        if (!size || size > std::uint64_t(file_size - in.tellg())) return extensionError("invalid compact LCP size");
+        auto lcp = std::make_shared_for_overwrite<std::uint8_t[]>(size);
+        if (!in.read(reinterpret_cast<char*>(lcp.get()), size)) return extensionError("truncated search extension LCP");
+        out.lcp_ = {lcp.get(), size};
+        out.lcp_owner_ = std::move(lcp);
+    } else if (mapping) {
         const auto offset = static_cast<std::size_t>(in.tellg());
         if (offset > mapping->size || size > mapping->size - offset)
             return extensionError("truncated search extension LCP");

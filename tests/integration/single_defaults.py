@@ -1,4 +1,4 @@
-"""Check backend selection, optional extension, explicit overrides and paired defaults."""
+"""Check backend selection, required search extension, explicit overrides and paired defaults."""
 import os
 from pathlib import Path
 import random
@@ -36,13 +36,30 @@ with tempfile.TemporaryDirectory(prefix="krinon-defaults-") as directory:
     command = (binary, "--genomeDir", "index", "--readFilesIn", "r0.fq")
     star = "mapping_backends seed=star window=star stitch=star"
     krinon = "mapping_backends seed=krinon window=krinon stitch=krinon"
-    assert star in run(*command)
+    star_seed = "mapping_backends seed=star window=krinon stitch=krinon"
+    all_star = ("--seed-backend", "star", "--window-backend", "star", "--stitch-backend", "star")
+    for invocation in (command, (*command, "r1.fq"), (*command, "--window-backend", "star"),
+                       (binary, "alignSingleSam", "index", "r0.fq", "single.sam"),
+                       (binary, "alignPairedSam", "index", "r0.fq", "r1.fq", "paired.sam")):
+        error = run(*invocation, success=False)
+        assert "krinon-search.ext" in error and "krinon-build-search-extension --genomeDir 'index'" in error, error
+    assert not (root / "Aligned.out.sam").exists()
+    assert star_seed in run(*command, "--seed-backend", "star")
+    assert star in run(*command, "r1.fq", *all_star)
     run(builder, "--genomeDir", "index", "--kmer-bases", "5")
 
     log = run(*command, "--outSAMunmapped", "Within")
     expected = rows(root / "Aligned.out.sam")
     assert expected and krinon in log and "KRINON_SE_MEMO enabled=1" in log, log
     assert "anchor_pair requested=anchor-pair actual=window-score-certificate" in log, log
+    assert "KRINON_SEED_REVERSE requested=shared actual=shared" in log, log
+    assert "mapping_wall_seconds=" not in log and "stages_seconds" not in log
+    explicit = ("--seed-backend", "krinon", "--window-backend", "krinon", "--stitch-backend", "krinon")
+    for mates in ((), ("r1.fq",)):
+        assert krinon in run(*command, *mates)
+        default_rows = rows(root / "Aligned.out.sam")
+        assert krinon in run(*command, *mates, *explicit)
+        assert rows(root / "Aligned.out.sam") == default_rows
     if full:
         assert "KRINON_SPLICE_SCAN requested=auto" in log, log
         if sys.platform.startswith("linux"):
@@ -60,9 +77,20 @@ with tempfile.TemporaryDirectory(prefix="krinon-defaults-") as directory:
     assert rows(root / "Aligned.out.sam") == expected
     assert krinon in run(*command, "r1.fq")
     assert krinon in run(binary, "alignPairedSam", "index", "r0.fq", "r1.fq", "paired.sam")
-    assert star in run(*command, "r1.fq", "--stitch-backend", "star")
-    assert star in run(*command, "--seed-backend", "star")
-    assert "seed=star window=krinon stitch=star" in run(*command, "--window-backend", "krinon")
+    assert star in run(*command, "r1.fq", *all_star)
+    for mates in ((), ("r1.fq",)):
+        assert star_seed in run(*command, *mates, "--seed-backend", "star")
+        assert krinon in run(*command, *mates, "--window-backend", "krinon")
+        assert "seed=krinon window=star stitch=krinon" in run(*command, *mates, "--window-backend", "star")
+        assert "seed=krinon window=krinon stitch=star" in run(*command, *mates, "--stitch-backend", "star")
+    (root / "backend.params").write_text("window-backend star\n")
+    assert "seed=krinon window=star stitch=krinon" in run(*command, "--parametersFiles", "backend.params")
+    assert krinon in run(*command, "--parametersFiles", "backend.params", "--window-backend", "krinon")
+    # A first pass with no new junctions can reuse the saved extension.
+    log = run(*command, "--twopassMode", "Basic", "--outSAMunmapped", "Within")
+    assert krinon in log and log.count("KRINON_SE_INDEX requested=compact") == 2, log
+    assert rows(root / "Aligned.out.sam") == expected
+    assert star_seed in run(*command, "--twopassMode", "Basic", "--seed-backend", "star")
     # Consecutive duplicate pairs differ in name and quality. Moving the
     # spacer changes the pair even when the concatenated bases are identical.
     def revcomp(bases):
@@ -95,5 +123,5 @@ with tempfile.TemporaryDirectory(prefix="krinon-defaults-") as directory:
 
     (root / "index" / "krinon-search.ext").write_bytes(b"invalid")
     run(*command, success=False)
-    assert star in run(binary, "alignSingleSam", "index", "r0.fq", "star.sam",
+    assert star_seed in run(binary, "alignSingleSam", "index", "r0.fq", "star.sam",
                        "--seed-backend", "star")

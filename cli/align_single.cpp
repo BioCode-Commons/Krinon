@@ -17,7 +17,6 @@ int runAlignSingleSam(int argc, char** argv) {
     std::uint32_t threads = 1;
     std::string backend = "pread";
     krinon::star2711b::MappingBackendOptions mapping_backends;
-    bool explicit_backends = false;
     for (int i = 5; i < argc; ++i) {
         const auto flag = std::string_view(argv[i]);
         if (flag == "--profile-stages") profile = true;
@@ -31,7 +30,6 @@ int runAlignSingleSam(int argc, char** argv) {
                 return 2;
             }
         } else if ((flag == "--seed-backend" || flag == "--window-backend" || flag == "--stitch-backend") && i+1 < argc) {
-            explicit_backends = true;
             auto& destination = flag == "--seed-backend" ? mapping_backends.seed :
                 flag == "--window-backend" ? mapping_backends.window : mapping_backends.stitch;
             destination = argv[++i];
@@ -43,8 +41,7 @@ int runAlignSingleSam(int argc, char** argv) {
         if (i) command += ' ';
         command += argv[i];
     }
-    if (!explicit_backends)
-        mapping_backends = krinon::star2711b::MappingBackendOptions::singleEndDefaults(argv[2]);
+    mapping_backends.requireSearchExtension(argv[2]);
     return runAlignSingleSam(krinon::star2711b::SingleSamOptions{
         argv[2], argv[3], argv[4], std::move(command), profile, threads, backend, {}, true, "Paired", mapping_backends}, runtime_profile);
 }
@@ -58,7 +55,7 @@ int runAlignSingleSam(const krinon::star2711b::SingleSamOptions& options,
         std::cerr << "alignSingleSam: " << failure->message << '\n';
         return 1;
     }
-    std::cerr << "mapping_backends seed=" << (options.junctions.two_pass || options.junctions.insert() ? "star" : options.mapping_backends.seed)
+    std::cerr << "mapping_backends seed=" << options.mapping_backends.seed
               << " window=" << options.mapping_backends.window
               << " stitch=" << options.mapping_backends.stitch << '\n';
     const auto& report = std::get<SingleSamReport>(result);

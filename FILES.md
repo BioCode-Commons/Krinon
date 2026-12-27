@@ -260,8 +260,8 @@ The tables list files tracked by Git, grouped by directory.
 | [runtime/deferred_reads.cpp](runtime/deferred_reads.cpp) | Temporary storage and replay of reads deferred by BySJout. |
 | [runtime/deferred_reads.hpp](runtime/deferred_reads.hpp) | `DeferredReads` for temporary storage and replay of reads deferred by BySJout. |
 | [runtime/execution_config.hpp](runtime/execution_config.hpp) | Runtime execution settings. |
-| [runtime/mapping_backends.cpp](runtime/mapping_backends.cpp) | Choosing defaults from the index and binding the three mapping stages. |
-| [runtime/mapping_backends.hpp](runtime/mapping_backends.hpp) | Declares backend options, default selection by index and the stage binding interfaces. |
+| [runtime/mapping_backends.cpp](runtime/mapping_backends.cpp) | Checks the Krinon search extension and binds the three mapping stages. |
+| [runtime/mapping_backends.hpp](runtime/mapping_backends.hpp) | Declares the Krinon defaults for all three stages, the extension check and the binding interfaces. |
 | [runtime/paired_alignment.cpp](runtime/paired_alignment.cpp) | Paired pipeline assembly, optional merged-read mapper and worker launch. |
 | [runtime/paired_alignment.hpp](runtime/paired_alignment.hpp) | Paired FASTQ-to-SAM run options, report and entry function. |
 | [runtime/paired_plan.hpp](runtime/paired_plan.hpp) | Paired-read run plan. |

@@ -181,7 +181,7 @@ add_test(NAME quantification COMMAND ${Python3_EXECUTABLE}
     $<TARGET_FILE:krinon-refactored>)
 add_test(NAME chimeric COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/chimeric.py
-    $<TARGET_FILE:krinon-refactored>)
+    $<TARGET_FILE:krinon-refactored> $<TARGET_FILE:krinon-build-search-extension>)
 
 add_executable(seed_index_builder_test tests/index/seed_index_builder.cpp)
 target_link_libraries(seed_index_builder_test PRIVATE krinon_seed_index_builder)

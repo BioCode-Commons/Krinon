@@ -24,13 +24,16 @@ demo=$(mktemp -d)
 build/krinon-refactored --runMode genomeGenerate --genomeDir "$demo/index" \
   --genomeFastaFiles tests/fixtures/star_rank_probe.fa \
   --genomeChrBinNbits 8 --genomeSAindexNbases 4 --runThreadN 2
+build/krinon-build-search-extension --genomeDir "$demo/index" --kmer-bases 4
 build/krinon-refactored --genomeDir "$demo/index" \
   --readFilesIn tests/fixtures/unmapped_read.fastq --runThreadN 2 \
   --outSAMunmapped Within --outFileNamePrefix "$demo/"
 cut -f1,2 "$demo/Aligned.out.sam" | grep '^no-map'
 ```
 
-A base index uses the built-in STAR-compatible mapping stages. Adding `krinon-search.ext` selects the Krinon stages by default. For paired-end input pass both files together as `--readFilesIn R1.fastq R2.fastq`. Use `--profile-runtime` to see the backend choices and timing.
+Single-end and paired-end runs use Krinon for seed search, window building and stitching by default. Each backend option overrides one stage. With `krinon-search.ext` in place, add `--twopassMode Basic` for two-pass mapping. Krinon rebuilds the search tables in memory when runtime insertions change the index. To use a base index alone, specify `--seed-backend star`.
+
+For paired-end input pass both files together as `--readFilesIn R1.fastq R2.fastq`. Use `--profile-runtime` to see the backend choices and timing.
 
 ## Historical full-dataset comparison with STAR
 
@@ -93,7 +96,7 @@ STAR="$BUILD/STAR"
 install -m 755 "$RNA_ROOT/STAR-2.7.11b/bin/Linux_x86_64/STAR" "$STAR"
 ```
 
-If both indexes and `$KI/krinon-search.ext` already exist, continue with the benchmark command. Use fresh index directories for a new reference. The search extension activates all three Krinon mapping stages for single-end and paired-end input.
+If both indexes and `$KI/krinon-search.ext` already exist, continue with the benchmark command. Use fresh index directories for a new reference. The default Krinon seed search requires `krinon-search.ext`.
 
 ```bash
 genome=(--runMode genomeGenerate --runThreadN 32

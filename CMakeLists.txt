@@ -40,6 +40,10 @@ endif()
 # Common headers, build options and support libraries
 add_library(krinon_contracts INTERFACE)
 target_compile_features(krinon_contracts INTERFACE cxx_std_20)
+option(KRINON_SMALL_SAMPLES "Keep four bases per compact search sample to reduce memory use" OFF)
+if(KRINON_SMALL_SAMPLES)
+    target_compile_definitions(krinon_contracts INTERFACE KRINON_SMALL_SAMPLES)
+endif()
 target_include_directories(krinon_contracts INTERFACE
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>)
 

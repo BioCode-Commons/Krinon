@@ -3,6 +3,8 @@
 #include "reporting_reference.hpp"
 #include "../reads/fastq_prepare.hpp"
 #include "../selection/star_select.hpp"
+#include "../index/junction_search.hpp"
+#include "../seed_search/krinon_search.hpp"
 #include "single_profile.hpp"
 #include "../pipeline/single_end/anchor_pair.hpp"
 #include "../sam/star_single.hpp"
@@ -53,9 +55,6 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
         if (options.junctions.two_pass) return runTwoPass(options, runSingleSam);
         options.align.startJunctionFilter();
         const bool insert = options.junctions.insert();
-        // The saved Krinon extension encodes the old ranks. Use the built-in
-        // exact suffix search on updated ranks, retaining the other backends.
-        if (insert) options.mapping_backends.seed = "star";
 
         if (options.threads == 0 || options.threads > 256) throw std::runtime_error("invalid worker count");
         if (options.outSAMorder != "Paired" && options.outSAMorder != "PairedKeepInputOrder")
@@ -77,19 +76,29 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
         auto initialization_started = Clock::now();
         auto reference = checked(loadGenomeReference(options.genome_dir));
         report.reference_load_seconds = elapsed(initialization_started);
-        SuffixArrayIndexBackend backend({}, options.mapping_backends.seed != "krinon");
+        SuffixArrayIndexBackend backend({}, insert || options.mapping_backends.seed != "krinon");
         SearchIndexRequest request{"krinon-sa", options.genome_dir / "index.sa", {}};
         initialization_started = Clock::now();
         auto index = checked(backend.load(request, reference));
         options.reads.limits.suffix_limit = static_cast<const SuffixArrayIndex&>(*index).suffixLengthMax();
         options.attributes.first_added = reference->storage().metadata.chromosomes.size();
-        if (insert)
+        bool updated = false;
+        if (insert) {
+            const auto generation = index->identity().generation;
             insertRuntimeJunctions(options.junctions, outputPrefix(options) + "_STARgenome/",
                                    options.threads, reference, index);
+            // The saved search tables still match if all junctions were already indexed.
+            updated = index->identity().generation.value != generation.value;
+        }
         report.index_load_seconds = elapsed(initialization_started);
-        auto seed_plan = makeSeedPlan(options.align.seeds, options.align.chim.minimum != 0);
+        auto seed_plan = makeSeedPlan(options.align.seeds, updated || options.align.chim.minimum != 0);
         initialization_started = Clock::now();
-        auto finder = checked(bindSeedBackend(options.mapping_backends.seed, options.genome_dir, index, reference, seed_plan));
+        auto finder = checked(
+            updated && options.mapping_backends.seed == "krinon"
+                ? makeKrinonSeedFinder(JunctionSearchTables::build(index, reference, options.threads),
+                                       seed_plan)
+                : bindSeedBackend(options.mapping_backends.seed, options.genome_dir, index, reference,
+                                  seed_plan, true));
         report.seed_bind_seconds = elapsed(initialization_started);
         initialization_started = Clock::now();
         auto builder = checked(bindWindowBackend(options.mapping_backends.window, reference));
@@ -123,8 +132,10 @@ Result<SingleSamReport> runSingleSam(const SingleSamOptions& request_options) {
                                      options.align.stitch.common.alignIntronMin);
         pipeline_config.coordinates = reporting.coordinates();
         const auto* reuse = std::getenv("KRINON_SE_MEMO");
-        const bool memoize = !sj_config.novel && selection.outMultimapperOrder == "Old_2.4" && krinon &&
-                             !profile && (!reuse || std::string_view(reuse) == "1");
+        // Chimeric search needs candidates and window order omitted by the selection cache.
+        const bool memoize = !chim && !sj_config.novel && krinon && !profile &&
+                             selection.outMultimapperOrder == "Old_2.4" &&
+                             (!reuse || std::string_view(reuse) == "1");
         const auto compose = memoize ? composeMemoizedFastqPipeline : composeSinglePipeline;
         if (memoize) std::fprintf(stderr, "KRINON_SE_MEMO enabled=1 payload_mib=2048\n");
         auto pipeline =

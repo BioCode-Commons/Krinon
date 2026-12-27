@@ -260,8 +260,8 @@
 | [runtime/deferred_reads.cpp](runtime/deferred_reads.cpp) | 暂存并重放 BySJout 延迟处理的读段。 |
 | [runtime/deferred_reads.hpp](runtime/deferred_reads.hpp) | `DeferredReads` 管理单个工作线程的暂存文件和重放进度。 |
 | [runtime/execution_config.hpp](runtime/execution_config.hpp) | 运行期执行参数。 |
-| [runtime/mapping_backends.cpp](runtime/mapping_backends.cpp) | 根据索引选择默认后端，为种子搜索、建窗和拼接分别绑定实现。 |
-| [runtime/mapping_backends.hpp](runtime/mapping_backends.hpp) | 声明各阶段后端选项、按索引选择默认实现的函数和绑定接口。 |
+| [runtime/mapping_backends.cpp](runtime/mapping_backends.cpp) | 校验 Krinon 种子搜索所需的扩展文件，为种子搜索、建窗和拼接分别绑定实现。 |
+| [runtime/mapping_backends.hpp](runtime/mapping_backends.hpp) | 声明三个阶段的 Krinon 默认后端、扩展检查和绑定接口。 |
 | [runtime/paired_alignment.cpp](runtime/paired_alignment.cpp) | 组装双端流水线和可选的合并读段比对器，启动工作线程。 |
 | [runtime/paired_alignment.hpp](runtime/paired_alignment.hpp) | 双端 FASTQ 到 SAM 的运行选项、报告及入口函数。 |
 | [runtime/paired_plan.hpp](runtime/paired_plan.hpp) | 双端运行计划。 |

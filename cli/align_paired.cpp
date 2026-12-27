@@ -27,7 +27,7 @@ int runAlignPairedSam(int argc, char** argv) {
                      "[--runThreadN N] [--io-backend pread (mmap|buffered are aliases)] [--profile-runtime]\n";
         return 2;
     }
-    bool runtime_profile=false, explicit_backends=false;
+    bool runtime_profile = false;
     krinon::star2711b::OverlapConfig overlap{};
     std::uint32_t threads = 1;
     std::string backend = "pread";
@@ -49,7 +49,6 @@ int runAlignPairedSam(int argc, char** argv) {
                 return 2;
             }
         } else if ((flag == "--seed-backend" || flag == "--window-backend" || flag == "--stitch-backend") && i+1 < argc) {
-            explicit_backends = true;
             auto& destination = flag == "--seed-backend" ? mapping_backends.seed :
                 flag == "--window-backend" ? mapping_backends.window : mapping_backends.stitch;
             destination = argv[++i];
@@ -61,8 +60,7 @@ int runAlignPairedSam(int argc, char** argv) {
         if (i) command += ' ';
         command += argv[i];
     }
-    if (!explicit_backends)
-        mapping_backends = krinon::star2711b::MappingBackendOptions::singleEndDefaults(argv[2]);
+    mapping_backends.requireSearchExtension(argv[2]);
     return runAlignPairedSam(krinon::star2711b::PairedSamOptions{
         argv[2], argv[3], argv[4], argv[5], std::move(command), threads, backend, {}, true, "Paired", mapping_backends, overlap}, runtime_profile);
 }

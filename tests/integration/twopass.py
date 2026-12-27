@@ -11,6 +11,7 @@ with tempfile.TemporaryDirectory() as tmp:
     def run(*args, ok=True):
         p = subprocess.run([exe, *map(str, args)], cwd=root, capture_output=True, timeout=60)
         assert (p.returncode == 0) == ok, (args, p.stderr)
+        return p.stderr
 
     g = "".join(random.Random(41).choices("ACGT", k=12000))
     g = g[:2000] + "GT" + g[2002:5998] + "AG" + g[6000:]
@@ -18,14 +19,21 @@ with tempfile.TemporaryDirectory() as tmp:
     run("--runMode", "genomeGenerate", "--genomeFastaFiles", "genome.fa",
         "--genomeSAindexNbases", 5, "--genomeChrBinNbits", 10)
     index = root / "GenomeDir"
+    subprocess.run([exe.with_name("krinon-build-search-extension"), "--genomeDir", index,
+                    "--kmer-bases", "5"], cwd=root, check=True, capture_output=True, timeout=60)
     original = {f.name: f.read_bytes() for f in index.iterdir() if f.is_file()}
     reads = [g[2000-n:2000]+g[6000:6100-n] for n in [50, 47, 45, 41, 3]]
     reads.append(reads[-1].translate(str.maketrans("ACGT", "TGCA"))[::-1])
     (root / "reads.fq").write_text("".join(f"@q{i}\n{s}\n+\n{'I'*len(s)}\n" for i,s in enumerate(reads)))
-    args = ["--readFilesIn", "reads.fq", "--outSAMunmapped", "Within", "--runThreadN", 3,
-            "--outSAMorder", "PairedKeepInputOrder"]
-    def align(prefix, *extra):
-        run(*args, "--outFileNamePrefix", prefix, *extra)
+    common = ["--readFilesIn", "reads.fq", "--outSAMunmapped", "Within", "--runThreadN", 3,
+              "--outSAMorder", "PairedKeepInputOrder"]
+    args = [*common, "--seed-backend", "star", "--window-backend", "star", "--stitch-backend", "star"]
+    def align(prefix, *extra, krinon=False):
+        log = run(*(common if krinon else args), "--outFileNamePrefix", prefix, *extra)
+        if krinon:
+            assert b"mapping_backends seed=krinon window=krinon stitch=krinon" in log, log
+            passes = 2 if "--twopassMode" in extra else 1
+            assert log.count(b"KRINON_SEED_REVERSE requested=") == passes, log
         return [row for row in (root / (prefix+"Aligned.out.sam")).read_text().splitlines()
                 if not row.startswith("@")]
 
@@ -62,6 +70,13 @@ with tempfile.TemporaryDirectory() as tmp:
     two = align("b.", "--twopassMode", "Basic", "--twopass1readsN", 4,
                 "--sjdbOverhang", 99, "--sjdbInsertSave", "All")
     assert len(two) == 6
+    # Only the first four reads support this junction directly. Both short
+    # anchors need the updated suffix array and search tables on pass two.
+    native = align("native.", "--twopassMode", "Basic", "--twopass1readsN", 4,
+                   "--sjdbOverhang", 99, krinon=True)
+    assert native == two
+    for table in ("_STARpass1/SJ.out.tab", "SJ.out.tab"):
+        assert (root / ("native." + table)).read_bytes() == (root / ("b." + table)).read_bytes()
     assert two==align("bcap.","--genomeDir","bounded","--twopassMode","Basic","--twopass1readsN",4,
                       "--sjdbOverhang",99,"--sjdbInsertSave","All")
     assert two==align("bload.","--genomeDir","bcap._STARgenome")
@@ -84,6 +99,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert all("3M4000N97M" not in row for row in plain[-2:])
     assert two == align("c.", "--genomeDir", "b._STARgenome")
     assert two == align("d.", "--sjdbFileChrStartEnd", pass1 / "SJ.out.tab", "--sjdbOverhang", 99)
+    assert two == align("direct.", "--sjdbFileChrStartEnd", pass1 / "SJ.out.tab",
+                        "--sjdbOverhang", 99, krinon=True)
     (root / "empty-junctions.fq").write_text("@r\n" + g[100:200] + "\n+\n" + "I"*100 + "\n")
     assert align("e.", "--twopassMode", "Basic", "--readFilesIn", "empty-junctions.fq") == \
         align("f.", "--readFilesIn", "empty-junctions.fq")
@@ -120,6 +137,7 @@ with tempfile.TemporaryDirectory() as tmp:
     panel=["--genomeFastaFiles","added.fa","--readFilesIn","panel.fq"]
     extended=align("panel.",*panel)
     assert len(extended)==5
+    assert extended == align("native-panel.", *panel, "--twopassMode", "Basic", krinon=True)
     assert extended==align("panel2.",*panel,"--twopassMode","Basic")
     any_added=align("any.",*panel,"--outSAMfilter","KeepAllAddedReferences")
     assert [r.split("\t")[2] for r in any_added]==["copy","extra","*"]
@@ -142,6 +160,8 @@ with tempfile.TemporaryDirectory() as tmp:
         f"chr1\t101\t.\t{g[100]}\t{g[100]}CG\t.\tPASS\t.\tGT\t1|0\n"
         f"chr1\t501\t.\t{g[500:503]}\t{g[500]}\t.\tPASS\t.\tGT\t0|1\n")
     change=["--genomeTransformVCF","changes.vcf","--genomeTransformType"]
+    assert two == align("native-gtf.", "--sjdbGTFfile", "models.gtf", "--sjdbOverhang", 99,
+                        krinon=True)
     run(*build,"--genomeDir","dip",*change,"Diploid")
     assert (root/"dip/chrNameLength.txt").read_text().splitlines()==["chr1_h1\t12002","chr1_h2\t11998"]
     assert (root/"dip/transformGenomeBlocks.tsv").read_text().splitlines()==[

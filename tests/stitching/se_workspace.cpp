@@ -201,6 +201,33 @@ int main() {
             counting = false;
             if (allocations) throw std::runtime_error("SE solve allocated heap memory");
         }
+        // A dense window exceeds the small graph pool but fits a depth-first walk.
+        // Compare with a graph that can retain every intermediate path.
+        {
+            GraphWorkspace small("test", settings, "test", true);
+            small.preallocate({3 * 1024 * 1024, 0});
+            AlignmentWindow dense{};
+            for (unsigned i = 0; i < 21; ++i)
+                dense.seeds.push_back({{i * 3}, {100 + i * 3}, 12, 1, true, MateId::First, {}});
+            TransitionEngine limited(*reference, read, dense, settings, small.histories, small.extensions, small.transitions);
+            TransitionEngine full(*reference, read, dense, settings, scratch.histories, scratch.extensions, scratch.transitions);
+            bool exhausted = false;
+            try { small.solveGraph(limited, nullptr); } catch (const WorkspaceCapacity&) { exhausted = true; }
+            if (!exhausted) throw std::runtime_error("dense test did not fill the graph");
+            small.mate_scores = scratch.mate_scores = {};
+            scratch.solveGraph(full, nullptr);
+            small.solve(limited);
+            if (!scratch.results.size() || scratch.results.size() != small.results.size() ||
+                scratch.mate_scores != small.mate_scores)
+                throw std::runtime_error("dense window changed retained candidates");
+            for (std::size_t i = 0; i < scratch.results.size(); ++i) {
+                const auto& a = scratch.results[i];
+                const auto& b = small.results[i];
+                if (a.score != b.score || a.counts != b.counts || a.blocks != b.blocks ||
+                    !std::equal(a.segments.begin(), a.segments.begin() + a.blocks, b.segments.begin()))
+                    throw std::runtime_error("dense window changed a retained alignment");
+            }
+        }
         // Include splice, deletion, insertion and a recovered long-tail join.
         (*bases)[130] = BaseCode::G; (*bases)[131] = BaseCode::T;
         (*bases)[198] = BaseCode::A; (*bases)[199] = BaseCode::G;

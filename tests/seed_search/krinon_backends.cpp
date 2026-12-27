@@ -170,6 +170,8 @@ IndexExtensionLease checkStorage(KrinonExtensionBackend& backend,
             std::ofstream out(truncated.artifact, std::ios::binary);
             out.write(bytes.data(), size);
         }
+        if (!std::holds_alternative<Failure>(backend.loadCompact(truncated.artifact)))
+            throw std::runtime_error("compact view accepted a truncated extension");
         if (!std::holds_alternative<Failure>(backend.load(truncated, index, reference)))
             throw std::runtime_error("truncated extension accepted at " + std::to_string(size));
     }
@@ -676,6 +678,10 @@ void checkLcpLimit(const std::filesystem::path& directory) {
         extensions.build({}, index, reference)));
     const SeedConfig config{0, 0, 1.0, 10000, 1000, 1, 1, 10, 0};
     KrinonSeedSearch search(index, reference, extension, config);
+    const auto path = directory / "repeat.ext";
+    checked(extensions.save(*extension, path));
+    auto compact = std::static_pointer_cast<const KrinonSearchExtension>(checked(extensions.loadCompact(path)));
+    KrinonSeedSearch compact_search(index, reference, compact, config);
     StarSeedSearch baseline(index, reference, config);
     for (const auto length : {2u, 4u, 29u, 30u, 31u, 32u, 254u, 255u}) {
         for (const bool mismatch : {false, true}) {
@@ -684,6 +690,10 @@ void checkLcpLimit(const std::filesystem::path& directory) {
             auto read = prepareSingleFastq("@limit", query, std::string(query.size(), 'I'), length);
             SuffixSeedSearchResult result;
             const auto actual_status = search.search(read.mapping.view(), result);
+            SuffixSeedSearchResult compact_result;
+            const auto compact_status = compact_search.search(read.mapping.view(), compact_result);
+            if (compact_status.index() != actual_status.index() || snapshot(result) != snapshot(compact_result))
+                throw std::runtime_error("compact samples changed LCP threshold behavior");
             SuffixSeedSearchResult expected;
             const auto expected_status = baseline.search(read.mapping.view(), expected);
             if (actual_status.index() != expected_status.index())
@@ -826,10 +836,24 @@ int main(int argc, char** argv) {
         checkUpgrade(extensions, extension_request, index, reference,
             static_cast<const KrinonSearchExtension&>(*extension));
         checked(extensions.save(*extension, extension_request.artifact));
+        auto compact = std::static_pointer_cast<const KrinonSearchExtension>(
+            checked(extensions.loadCompact(extension_request.artifact)));
+        if ((compact->shortSamples() != nullptr) != (built_extension.config().samples_per_bucket == 16))
+            throw std::runtime_error("unexpected compact sample layout");
+        if (compact->shortSamples()) {
+            if (!std::holds_alternative<Failure>(extensions.save(*compact, extension_request.artifact)))
+                throw std::runtime_error("compact view must not replace the original extension");
+            for (std::uint64_t code = 0; code < (1ULL << (2 * k)); ++code)
+                for (unsigned i = 0; i < 16; ++i)
+                    if (compact->shortSamples()[code].keys[i] !=
+                        (built_extension.sample(code, i) >> (32 - KrinonShortSamples::bits)))
+                        throw std::runtime_error("compact sample prefix differs from dense key");
+        }
         auto loaded = checkStorage(extensions, extension_request, index, reference, std::move(extension));
         auto bundle = checked(bindIndexExtensions(native_index, reference, std::span(&loaded, 1)));
         SeedConfig config{50, 0, 1.0, 10000, 1000, 1, 1, 10, 0};
         StarSeedSearch baseline(index, reference, config);
+        KrinonSeedSearch compact_search(native_index, reference, compact, config);
         KrinonSeedSearch alternative(native_index, reference,
             std::static_pointer_cast<const KrinonSearchExtension>(loaded), config);
         auto empty_index = std::make_shared<SuffixArrayIndex>(index->identity(), reference,
@@ -875,6 +899,12 @@ int main(int argc, char** argv) {
             // Check the legacy searcher's handling of a zero-length maximal mappable prefix.
             if (std::holds_alternative<Failure>(status)) { ++skipped; return; }
             checked(alternative.search(read, b));
+            if (compact->shortSamples()) {
+                SuffixSeedSearchResult compact_result;
+                checked(compact_search.search(read, compact_result));
+                if (snapshot(compact_result) != snapshot(b))
+                    throw std::runtime_error("compact sample search differs for " + query);
+            }
             if (snapshot(a, true) != snapshot(b, true) || !test::sameSeeds(a, b, *index, *reference))
                 throw std::runtime_error("seed difference query=" + query + "\nSTAR=" + snapshot(a) + "\nKrinon=" + snapshot(b));
             checked(finder->find(read, *work, seeds));
