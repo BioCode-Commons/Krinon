@@ -1,6 +1,6 @@
 # 文件职责
 
-[编译与测试](README.md) · [架构与算法指南](ARCHITECTURE.zh-CN.md) · [重构与验证报告](VALIDATION.zh-CN.md)
+[编译与测试](README.md) · [架构与算法指南](../docs/ARCHITECTURE.zh-CN.md) · [重构与验证报告](../docs/VALIDATION.zh-CN.md)
 
 以下按目录列出项目文件，不含构建产物和 Python 缓存。
 
@@ -8,12 +8,10 @@
 
 | 文件 | 职责 |
 | --- | --- |
-| [ARCHITECTURE.zh-CN.md](ARCHITECTURE.zh-CN.md) | 执行流程、数据归属、坐标和算法修改入口。 |
 | [CMakeLists.txt](CMakeLists.txt) | 默认以 Release 模式构建，沿用编译器默认的处理器架构，定义程序库、命令、工具和测试。 |
 | [FILES.md](FILES.md) | 完整的英文逐文件职责说明。 |
 | [FILES.zh-CN.md](FILES.zh-CN.md) | 完整的中文逐文件职责说明。 |
 | [README.md](README.md) | 编译与测试命令、项目导航和历史性能数据。 |
-| [VALIDATION.zh-CN.md](VALIDATION.zh-CN.md) | 整理范围、复现方法、结果对照、耗时与局限。 |
 
 ## annotation
 

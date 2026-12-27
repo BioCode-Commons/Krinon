@@ -1,6 +1,6 @@
 # File responsibilities
 
-[Build and test](README.md) · [Architecture guide in Chinese](ARCHITECTURE.zh-CN.md) · [Validation report in Chinese](VALIDATION.zh-CN.md)
+[Build and test](README.md) · [Architecture guide in Chinese](../docs/ARCHITECTURE.zh-CN.md) · [Validation report in Chinese](../docs/VALIDATION.zh-CN.md)
 
 The tables cover tracked project files. Generated outputs and Python caches are excluded.
 
@@ -8,12 +8,10 @@ The tables cover tracked project files. Generated outputs and Python caches are 
 
 | File | Responsibility |
 | --- | --- |
-| [ARCHITECTURE.zh-CN.md](ARCHITECTURE.zh-CN.md) | Execution flow, data ownership, coordinates and algorithm entry points. |
 | [CMakeLists.txt](CMakeLists.txt) | Defaults to Release with the compiler's default CPU target and defines the libraries, command, tools and tests. |
 | [FILES.md](FILES.md) | Complete English file responsibility inventory. |
 | [FILES.zh-CN.md](FILES.zh-CN.md) | Complete Chinese file responsibility inventory. |
 | [README.md](README.md) | Build and test commands, project navigation and historical performance measurements. |
-| [VALIDATION.zh-CN.md](VALIDATION.zh-CN.md) | Refactoring scope, reproducible comparisons, timings and limitations. |
 
 ## annotation
 

@@ -2,9 +2,9 @@
 
 Krinon aligns single-end and paired-end RNA reads against a genome. It builds its own suffix array index, accepts STAR-style options and writes SAM, BAM, splice junctions and optional expression counts.
 
-- [架构与算法指南](ARCHITECTURE.zh-CN.md) follows a fragment from the command line to output and identifies where to change each algorithm.
+- [架构与算法指南](../docs/ARCHITECTURE.zh-CN.md) follows a fragment from the command line to output and identifies where to change each algorithm.
 - [文件索引](FILES.zh-CN.md) and the [English file guide](FILES.md) describe individual files by directory.
-- [重构与验证报告](VALIDATION.zh-CN.md) covers the recent before-and-after tests, timing samples and remaining design constraints.
+- [重构与验证报告](../docs/VALIDATION.zh-CN.md) covers the recent before-and-after tests, timing samples and remaining design constraints.
 
 ## Build and test
 
