@@ -11,8 +11,8 @@
 
 namespace krinon::star2711b {
 
-// One instance per fixed-configuration, deterministic FASTQ run. A tag is
-// only a fast negative test. Verify the entire key under the shard lock.
+// Each deterministic FASTQ run owns a table for one fixed configuration. A tag match requires
+// verification of the entire key under the shard lock.
 class SelectionMemo {
     static constexpr std::size_t shards = 256;
     struct Slot {
@@ -74,8 +74,8 @@ public:
         const auto index = k.hash & (shards - 1);
         auto& shard = stripes[index];
         std::lock_guard lock(shard.mutex);
-        // Logical positions include unused space at the end of each lap.
-        // A live record therefore never straddles the end of the ring.
+        // Logical positions count the padding at each wrap, keeping every live record contiguous
+        // within the ring.
         auto offset = shard.next % capacity;
         if (offset + size > capacity) {
             shard.next += capacity - offset;

@@ -18,8 +18,8 @@ struct PrefixRange {
     std::uint64_t code, begin, end; // Half-open SA range for a full A/C/G/T prefix.
 };
 
-// STAR multilevel SAi: direct-address ranks plus N/absent flags. The legacy
-// sparse table is accepted only at the disk boundary, never kept during mapping.
+// STAR multilevel SAi stores direct-address ranks and N/absent flags. The loader converts the
+// legacy sparse table to the mapping layout.
 class StarPrefixIndex {
 public:
     StarPrefixIndex() = default;

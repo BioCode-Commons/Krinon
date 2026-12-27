@@ -16,7 +16,7 @@ struct SelectedAlignment {
     std::uint64_t chromosome_relative_start;
 };
 struct SelectionResult {
-    std::vector<SelectedAlignment> ordered; // Includes candidates later excluded by SAM count limits.
+    std::vector<SelectedAlignment> ordered; // Candidate count before SAM output limits.
     std::optional<CandidateId> best;
     Score best_score;
     std::uint64_t candidate_count;

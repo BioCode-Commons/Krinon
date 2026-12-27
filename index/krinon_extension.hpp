@@ -26,8 +26,8 @@ struct KrinonKmerEntry {
     unsigned prefix;
 };
 
-// One bucket's length, start and count share a word whenever their actual
-// capacities permit. Larger layouts use consecutive words, never truncation.
+// Pack the bucket length, start and count into one word when they fit. Larger layouts use
+// consecutive words to preserve every bit.
 class KrinonKmerDirectory {
 public:
     static KrinonKmerDirectory pack(const PackedSuffixArray& starts,
@@ -145,7 +145,7 @@ public:
     Result<IndexExtensionLease> load(const IndexExtensionRequest&, SearchIndexLease,
                                     ReferenceLease) override;
     Status save(const IIndexExtension&, const std::filesystem::path&) override;
-    // Explicit offline conversion; mapping never scans/repackages a v1 index.
+    // Convert v1 indexes explicitly offline before mapping.
     Result<IndexExtensionLease> upgrade(const std::filesystem::path&, SearchIndexLease, ReferenceLease);
 private:
     Result<IndexExtensionLease> read(const std::filesystem::path&, bool upgrade);

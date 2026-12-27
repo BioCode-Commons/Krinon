@@ -16,8 +16,8 @@ Failure seedError(ErrorKind kind, std::string message) {
 
 std::uint64_t next_source_id() {
     static std::atomic<std::uint64_t> next{1};
-    // Opaque IDs need uniqueness, not a process-wide per-read ordering.
-    // Amortize the shared cache-line update across each worker's local block.
+    // Source IDs require uniqueness across workers. Allocate a block at a time to amortize updates
+    // to the shared cache line.
     thread_local std::uint64_t current = 0, end = 0;
     if (current == end) {
         current = next.fetch_add(4096, std::memory_order_relaxed);
@@ -78,8 +78,8 @@ public:
 #endif
     const OccurrenceSourceIdentity& identity() const noexcept override { return identity_; }
     Result<std::unique_ptr<ISeedHitCursor>> open(OccurrenceHandle handle) const override {
-        // Explicit cursors retain just the selected seed. Synchronous mapping
-        // visitors use this source directly and allocate no cursor snapshot.
+        // Explicit cursors snapshot the selected seed. Synchronous visitors borrow this source
+        // directly.
         auto retained = std::make_unique<SuffixSeedOccurrenceSource>(resources_, identity_.delivery);
         retained->identity_ = identity_;
         retained->read_length_ = read_length_;
@@ -133,8 +133,8 @@ public:
     }
     Status visitIntervalBlocks(OccurrenceHandle handle, const SeedBlockInterval& interval,
         const std::function<bool(const SeedHitBlock&, Orientation)>& callback) const override {
-        // Native SA traversal cannot report a source error. With no window
-        // there is no reason to read even the first rank of a repetitive seed.
+        // Native SA traversal is infallible. For an empty window selection, return before reading
+        // the first rank of a repetitive seed.
         if (interval.first > interval.last) return std::monostate{};
         const auto& sa = index_->suffixArray();
         const auto piece = native.pieces[handle.set.value];
@@ -188,11 +188,11 @@ public:
     template<unsigned Width, bool Selected> Status visitBlocksImpl(OccurrenceHandle handle,
         const SeedBlockSelection selection,
         const std::function<bool(const SeedHitBlock&, Orientation)>& callback) const {
-        // STAR copies PC fields before walking the SA interval. Value locals
-        // stay valid across the callback without reloading source metadata.
+        // STAR copies piece fields before walking the SA interval. Local values remain valid
+        // across callbacks and save repeated metadata loads.
         const auto piece = native.pieces[handle.set.value];
-        // A hint for the next native piece; anchor selection and hit caching
-        // may skip it. This does not change delivery order or decoded ranks.
+        // Prefetch the next native piece speculatively. Anchor selection and caching still
+        // determine which ranks get decoded and in what order.
         if (handle.set.value+1 < native.pieces.size())
             index_->suffixArray().prefetchRank(native.pieces[handle.set.value+1].sa_begin);
         const auto real = reference_->storage().forward.size();
@@ -267,8 +267,8 @@ public:
     const SuffixSeedPiece& piece(std::size_t index) const { return native.pieces[index]; }
     std::span<const SuffixSeedPiece> pieces() const { return native.pieces; }
     std::uint64_t suffix(std::uint64_t rank) const { return index_->suffixArray()[rank]; }
-    // As in STAR's stitchPieces/sjAlignSplit, valid SA hits and chromosome
-    // tables are supplied by the bound index; no per-occurrence range checks.
+    // The bound index guarantees valid SA hits and chromosome tables, as in STAR's stitchPieces
+    // and sjAlignSplit.
     [[gnu::always_inline]] inline void appendBlock(const SuffixSeedPiece& piece,
         ProjectedHit& hit, std::uint64_t genome_start, std::uint64_t length,
         std::uint64_t read_offset, std::optional<JunctionId> junction) const {
@@ -285,7 +285,7 @@ public:
         const auto synthetic_offset=forward_start-reference_->storage().forward.size();
         const auto stride=2*overhang+1;
         const auto within=synthetic_offset%stride;
-        // This is STAR's alignment decision, not defensive validation.
+        // Preserve STAR's alignment decision at this boundary.
         if (within>=overhang || within+piece.length<=overhang) return;
         const auto& junction=reference_->junctions()[synthetic_offset/stride];
         const auto donor_length=overhang-within;
@@ -338,9 +338,8 @@ public:
     }
 private:
     friend class SuffixSeedHitCursor;
-    // Each workspace owns a separate lease control block. Sources/cursors can
-    // outlive that workspace, without every worker contending on the global
-    // index/reference shared_ptr reference counters for every read.
+    // Each workspace has its own lease control block. This lets cursors and sources outlive their
+    // workspace and keeps per-read reference-count updates local to each worker.
     std::shared_ptr<const SuffixSeedResources> resources_;
     const SuffixArrayIndex* index_;
     const GenomeReferenceData* reference_;
@@ -388,8 +387,8 @@ private:
     WorkspaceIdentity identity_;
 };
 
-// Merged reads are mapped as single reads, then projected back to both mates.
-// Use full search (no single-window pruning) and keep STAR visitation order.
+// Search merged reads in STAR visitation order across all windows before projecting back to both
+// mates.
 class MergedSeedSearch final : public ISuffixSeedSearch {
 public:
     MergedSeedSearch(std::shared_ptr<const KrinonSeedSearch> byte,
@@ -406,9 +405,8 @@ public:
         if (read.mates.size() == 1 && length && supported && bases.size() == length &&
             std::all_of(bases.begin(), bases.end(), [](BaseCode b) { return unsigned(b) < 4; })) {
             const auto status = byte_->searchOrdered(read, out);
-            // Over-limit intervals can be truncated. Their lower bounds do
-            // not affect a smaller retained minimum, but cannot be reported
-            // as an exact minimum when every repeat exceeds the cap.
+            // A truncated interval gives a lower bound. A smaller exact count still determines the
+            // minimum. If every repeat exceeds the cap, report the minimum as a lower bound.
             const bool accepted = !std::holds_alternative<Failure>(status) &&
                 out.counters.min_multimaps <= byte_->config().seedMultimapNmax;
             if (accepted) return std::monostate{};

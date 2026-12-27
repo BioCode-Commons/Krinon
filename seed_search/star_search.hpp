@@ -16,8 +16,7 @@ using StarSeedPiece = SuffixSeedPiece;
 using StarSeedCounters = SuffixSeedCounters;
 using StarSeedSearchResult = SuffixSeedSearchResult;
 
-// Immutable and safe to share between workers. Only the default STAR
-// genomeSAsparseD=1 search domain is currently supported by this index.
+// Workers share this immutable searcher for STAR's default genomeSAsparseD=1 domain.
 class StarSeedSearch : public ISuffixSeedSearch {
 public:
     StarSeedSearch(std::shared_ptr<const SuffixArrayIndex> index,

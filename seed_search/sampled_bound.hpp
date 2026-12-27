@@ -9,8 +9,8 @@
 
 namespace krinon::star2711b::lanes {
 
-// The 16 ranks sampled by the hybrid index depend only on the bucket size.
-// Precompute membership instead of rereading sample texts or dividing per hit.
+// Bucket size fixes the hybrid index's 16 sample ranks. Precompute membership once so each hit
+// needs just a bit test.
 inline constexpr auto sampledRanks = [] {
     std::array<std::array<std::uint64_t, (limit + 63) / 64>, limit + 1> bits{};
     for (unsigned n = capacity + 1; n <= limit; ++n)
@@ -21,10 +21,9 @@ inline constexpr auto sampledRanks = [] {
     return bits;
 }();
 
-// Reproduce probeRow's optional write for a *complete* result in a sampled
-// bucket (17..128). A final non-T proves a matching sample is not padded.
-// A singleton of an already proven shorter prefix needs no LCP reads.
-// Otherwise the two neighbors decide uniqueness at the old sample depth.
+// Reproduce probeRow's optional update for a complete result in a sampled bucket (17..128). A
+// final A, C or G proves the prefix is real. A unique shorter prefix already proves uniqueness
+// here. Otherwise consult both neighboring LCPs at the original sample depth.
 inline void restoreSampleBound(std::span<const BaseCode> query, KrinonKmerEntry bucket,
                                std::uint64_t matched, SuffixInterval result,
                                bool singletonPrefix, const std::uint8_t* lcp,

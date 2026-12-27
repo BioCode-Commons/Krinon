@@ -9,9 +9,8 @@
 
 namespace krinon::star2711b::krinon_stitch {
 
-// Most candidate introns are absent from the annotation. Test two bits
-// in the same word before searching the sorted table. A hit always needs
-// the original exact lookup. The key uses inclusive ends, like sameMate.
+// Use inclusive ends, as in sameMate. Check two bits in one word to filter candidate introns
+// before looking up surviving keys in the sorted annotation table.
 class JunctionFilter {
 public:
     explicit JunctionFilter(std::span<const SjdbEntry> entries)
@@ -30,8 +29,8 @@ public:
         return (words_[index] & bits) == bits;
     }
 
-    // A read of at most 256 bases spans at most two 256-base groups.
-    // Multiple groups may share a bit, so only a negative test is final.
+    // A read of up to 256 bases spans at most two 256-base groups. A clear bit rules out the
+    // group. A set bit can represent multiple groups and requires an exact lookup.
     bool possibleStart(std::uint64_t read, std::uint64_t genome, std::uint64_t length) const noexcept {
         if (genome < read || length > 256) return true;
         const auto first = genome - read;

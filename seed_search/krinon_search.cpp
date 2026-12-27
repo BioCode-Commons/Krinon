@@ -105,9 +105,8 @@ KrinonSeedSearch::KrinonSeedSearch(std::shared_ptr<const SuffixArrayIndex> index
       lcp_(extension_->lcp().data()) {
 #ifndef KRINON_COPY_FORWARD_SEED_TEXT
     const auto forward = reference_->storage().forward;
-    // An uncapped query contains only canonical bases. Its first mismatch
-    // occurs no later than the last padding byte. The reference also owns
-    // 20 trailing guard bytes, including when synthetic() is empty.
+    // An uncapped query contains canonical bases, so padding forces a mismatch by its last byte.
+    // The reference also has 20 trailing guard bytes, even for an empty synthetic segment.
     if (!config_.seedSearchLmax && !forward.empty() && forward.back() == BaseCode::GenomePadding)
         shared_length_ = forward.size();
 #endif
@@ -167,9 +166,9 @@ KrinonSeedSearch::Match KrinonSeedSearch::longest(std::span<const BaseCode> quer
     const auto length = static_cast<unsigned>(std::min<std::size_t>(query.size(), k));
     const auto bucket_code = encodePrefix(query.data(), length) << (2 * (k - length));
     const auto directory = extension_->entry(bucket_code);
-    // Only converted rows lack the old 16 sample keys. A layer probe may
-    // leave a bracket for the ordinary search, so restore the optional
-    // write after the final rank and matched length are known on every exit.
+    // Converted rows replace the 16 original sample keys. A layer probe can leave a bracket for
+    // ordinary search. Restore the optional update at every exit once the final rank and match
+    // length are known.
     bool restoreBound = false;
     const auto finish = [&](Match result) {
         if (restoreBound)
@@ -270,18 +269,17 @@ KrinonSeedSearch::Match KrinonSeedSearch::longest(std::span<const BaseCode> quer
                 }
             }
             search.begin = bucket.begin + left * count / samples;
-            // Include the right sampled suffix: for an absent tail it can
-            // be the only suffix attaining the longest partial match.
+            // Include the right sampled suffix. It may be the sole witness of the longest partial
+            // match when the query tail falls between keys.
             search.end = right == samples ? bucket.end :
                 bucket.begin + right * count / samples + 1;
 
         }
     }
 
-    // A shifted prefix match ends at exactly the same mismatch or read
-    // boundary. Search for its coordinate rather than re-reading the text.
-    // A neighbor sharing the whole match might extend it: in that case
-    // keep the original search, including its tie and truncation policy.
+    // A shifted prefix ends at the same mismatch or read boundary. Locate its coordinate directly.
+    // If a neighbor shares the entire prefix, use the full search to handle extensions, ties and
+    // truncation.
     if (known_hit.length && search.end - search.begin <= 24) {
         const auto [position, length] = known_hit;
         for (auto rank = search.begin; rank < search.end; ++rank) {
@@ -373,8 +371,8 @@ inline KrinonSeedSearch::Match KrinonSeedSearch::probeRow(
                 }
                 return expandMatch(matched, rank, domain, known);
             }
-            // The next split is beyond the query. A full match proves
-            // every rank in this subtree and excludes all outside it.
+            // The next split lies beyond the query, so this subtree contains exactly the full
+            // matches.
             const auto matched = known_hit.length == query.size() ? known_hit.length :
                 extendMatch(query, rankedTextAt(suffixes[rank]), known);
             if (matched == query.size() && probe.count <= config_.seedMultimapNmax)
@@ -459,17 +457,16 @@ inline KrinonSeedSearch::Match KrinonSeedSearch::probeRow(
         const auto range = lanes::bracket({first, end}, count);
         search = {bucket.begin + range.first, bucket.begin + range.end};
         if (first == end) {
-            // A lower key cannot contain padding in its matching prefix.
-            // On the right, a trailing TT may hide a separator. Leave that
-            // endpoint for the normal text probe if it survives bisection.
+            // The lower key's matching prefix consists of real bases. On the right, a trailing TT
+            // can hide a separator. Verify a surviving right endpoint against the text.
             if (first) exact.left = lanes::prefixLength(low, lanes::keyAt(row, first - 1));
             if (end < valid) {
                 const auto key = lanes::keyAt(row, end);
                 if (!lanes::paddedSuccessor(key))
                     exact.right = lanes::prefixLength(low, key);
             }
-            // Before sample zero there are no unsampled ranks. Both ends
-            // name the first suffix, even if its key needs verification.
+            // Sample zero represents the first suffix. Both endpoints name it, even when the key
+            // needs verification.
             if (!first) {
                 const auto matched = exact.right ? exact.right :
                     extendMatch(query, rankedTextAt(suffixes[search.begin]), known);
@@ -477,8 +474,8 @@ inline KrinonSeedSearch::Match KrinonSeedSearch::probeRow(
             }
         }
     } else if (first == end) {
-        // A predecessor cannot have padded T in the common prefix:
-        // its next digit would already be maximal.
+        // T padding fills all remaining digits with the maximal value. A smaller predecessor
+        // therefore has a real common prefix.
         auto rank = bucket.begin + first;
         unsigned best = 0;
         if (first) {
@@ -510,8 +507,8 @@ inline KrinonSeedSearch::Match KrinonSeedSearch::probeRow(
             }
         }
         if (lanes::exactPrefix(tail)) {
-            // Padding fills every remaining digit with T. A final
-            // non-T therefore proves the entire compared prefix.
+            // Padding fills the remaining digits with T. A final A, C or G proves the entire
+            // compared prefix.
             search = {rank, bucket.begin + end};
             // Above the cutoff retain k as the proven length so
             // ordinary LCP expansion stops at the original count.
@@ -561,8 +558,8 @@ void KrinonSeedSearch::preparePrefixes(Match match, std::uint64_t length,
             prefixes[i] = {};
             continue;
         }
-        // Shorter prefixes contain this interval. Once over the limit,
-        // all remaining prefixes are also filtered without further expansion.
+        // Shorter prefixes contain this interval, so exceeding the limit filters every remaining
+        // prefix as well.
         if (end - begin <= config_.seedMultimapNmax) {
             while (begin && lcp_[begin] >= requested) {
                 --begin;
@@ -645,8 +642,8 @@ Status KrinonSeedSearch::searchKernel(const MappingRead& read, SuffixSeedSearchR
     auto splits = index_->suffixArray().empty() ? std::span<const SplitSegment>{} : std::span<const SplitSegment>(out.splits);
     const auto spacing = std::min(config_.seedSearchStartLmax,
         static_cast<std::uint64_t>(config_.seedSearchStartLmaxOverLread * (length - 1)));
-    // With uncapped searches every R2 offset is after the spacer. store()
-    // sorts by offset, so later splits cannot change a complete R1 prefix.
+    // In uncapped searches every R2 offset follows the spacer. Sorting by offset in store()
+    // preserves the complete R1 prefix across later splits.
     const bool eligible = cache && read.mates.size() == 2 && !config_.seedSearchLmax &&
         !splits.empty() && splits.front().read.begin.value == 0 &&
         splits.front().read.end.value == read.mates[0].clipped_length;
@@ -656,9 +653,8 @@ Status KrinonSeedSearch::searchKernel(const MappingRead& read, SuffixSeedSearchR
     const bool reuse_first = same_layout &&
         std::equal(cache->sequence.begin(), cache->sequence.end(), read.encoded[0].begin());
 #ifndef KRINON_RECHECK_SECOND_MATE
-    // A complete R2 split never reads through the spacer. Only reuse the
-    // initial suffix intervals. Piece limits, omissions, counts and offsets
-    // still depend on the new first mate and follow the usual walk.
+    // The spacer bounds a complete R2 split. Reuse its initial suffix intervals and walk them
+    // normally because piece limits, omissions, counts and offsets depend on the new first mate.
     const bool full_second = eligible && splits.size() == 2 && paired_bins &&
         splits.back().mate == MateId::Second &&
         splits.back().read.begin.value == read.mates[0].clipped_length + 1 &&
@@ -678,8 +674,8 @@ Status KrinonSeedSearch::searchKernel(const MappingRead& read, SuffixSeedSearchR
     } else {
         out.pieces.clear();
     }
-    // Each direction starts a new cache inside one canonical split. No
-    // cached suffix can include the spacer or be reused by the other mate.
+    // Scope each cache to one direction of a canonical split. This keeps cached suffixes on one
+    // side of the mate spacer.
 #ifdef KRINON_KEEP_PAIRED_SEARCH
     const bool reuse_tails = reuseSeeds && read.mates.size() == 1;
 #else
@@ -698,8 +694,8 @@ Status KrinonSeedSearch::searchKernel(const MappingRead& read, SuffixSeedSearchR
         const auto k = extension_->config().kmer_bases;
         bool omit_reverse_first = false;
         Match initial_match[2]{};
-        // A newly proved bound can certify shorter prefixes. A replayed
-        // match has no such proof and must consult its actual neighbors.
+        // A freshly proven bound can certify shorter prefixes. Replayed matches require a fresh
+        // check of their neighbors.
         std::uint64_t adjacent_bound[2]{size, size};
         bool initial_ready[2]{}, prefixes_ready[2]{};
 #if defined(KRINON_KEEP_PAIRED_MIRROR) || defined(KRINON_RECHECK_MIRROR)
@@ -720,9 +716,9 @@ Status KrinonSeedSearch::searchKernel(const MappingRead& read, SuffixSeedSearchR
             const auto source_origin = source ? length - first - size : first;
             Occurrence known_hit{};
 #ifndef KRINON_RECHECK_MIRROR
-            // Each split is canonical. Reflect a whole hit within the ordinary
-            // strand pair, separated by 20 padding bases. This only proves the
-            // match length at one coordinate, never the reverse SA interval.
+            // Reflect a whole canonical hit between the ordinary strands separated by 20 padding
+            // bases. This proves the match length at one coordinate. Reverse suffix ranks require
+            // their own lookup.
             if (source == 1 && (paired_mirror || (for_single_windows && remember && size >= k)) &&
                 initial_ready[0] && initial_match[0].length == size) {
                 const auto p = index_->suffixArray()[initial_match[0].suffixes.begin];
@@ -744,9 +740,8 @@ Status KrinonSeedSearch::searchKernel(const MappingRead& read, SuffixSeedSearchR
                 (adjacent_bound[source] < shortest ||
                  ((!lo || lcp_[lo] < shortest) && (hi == sa.size() || lcp_[hi] < shortest)));
         };
-        // A whole ordinary hit guarantees a reverse complement. If no
-        // adjacent suffixes in the reverse bucket share even the shortest
-        // prefix, that occurrence is unique without locating its rank.
+        // A whole ordinary hit guarantees a reverse complement. If adjacent suffixes in the
+        // reverse bucket share less than the shortest prefix, that occurrence is unique.
         const auto unique_mate = [&] {
             if (!paired_bins || *paired_bins >= 64 || read.mates.size() != 2 ||
                 !remember || size > 255 || !stride || shortest < k ||
@@ -802,9 +797,9 @@ Status KrinonSeedSearch::searchKernel(const MappingRead& read, SuffixSeedSearchR
                         if (!prefixes_ready[source]) {
                             if (paired_bins && direction == 0 && start == 1 &&
                                 2 * (starts - 1) <= piece_limit - out.pieces.size() && unique_mate()) {
-                                // Both ends yield starts-1 distinct shorter pieces.
-                                // A reverse whole hit at nonzero offset is counted
-                                // before coordinate deduplication, but takes no slot.
+                                // Each end contributes starts - 1 distinct shorter pieces. A
+                                // reverse whole hit at a positive offset contributes to the count
+                                // before coordinate deduplication, which keeps the original slot.
                                 const auto omitted = 2 * (starts - 1);
                                 piece_limit -= omitted;
                                 counters.unique_alignments += omitted + (first != 0);
@@ -812,10 +807,9 @@ Status KrinonSeedSearch::searchKernel(const MappingRead& read, SuffixSeedSearchR
                                 complete = true;
                                 break;
                             }
-                            // A whole ordinary match already contains every short hit
-                            // if BOTH shortest end pieces are unique. Every longer end
-                            // piece contains one of them. Adjacent LCP values certify
-                            // uniqueness without looking up any more suffixes.
+                            // If both shortest end pieces are unique, every longer end piece
+                            // contains one of them and belongs to the whole ordinary match.
+                            // Adjacent LCP values suffice to certify uniqueness.
                             if (for_single_windows && remember && direction == 0 && start == 1 &&
                                 size == length && size <= 255 && 2 * starts <= config_.seedPerReadNmax &&
                                 length >= config_.outFilterMatchNmin && unique(0)) {
@@ -892,8 +886,8 @@ Status KrinonSeedSearch::searchKernel(const MappingRead& read, SuffixSeedSearchR
                                         return true;
                                     };
                                     auto& [lo, hi] = match.suffixes;
-                                    // For very repetitive long queries switch back to
-                                    // STAR's range search instead of loading every hit.
+                                    // Use STAR's range search to bound the work for highly
+                                    // repetitive long queries.
                                     constexpr unsigned limit = 32;
                                     while (lo && lcp_[lo] == 255 && hi - lo <= limit && shares(lo - 1)) --lo;
                                     while (hi < sa.size() && lcp_[hi] == 255 && hi - lo <= limit && shares(hi)) ++hi;

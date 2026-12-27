@@ -27,10 +27,9 @@ inline std::uint64_t traversalWord(const BaseCode* bases) noexcept {
     return word;
 }
 
-// STAR's byte comparisons, grouped into bounded machine-word loads. The first
-// differing byte still determines the matched length and ordering, including
-// reverse-genome N handling. No read extends beyond the requested query span;
-// wide genome loads stay inside the logical span, leaving guards to the tail.
+// Compare bounded machine words in STAR byte order. The first differing byte determines the length
+// and ordering, including reverse-genome N handling. Keep wide loads inside both logical spans and
+// use guards for the tail.
 template<bool QueryForward, bool GenomeForward>
 inline std::uint64_t compareBases(const BaseCode* query, const BaseCode* genome,
     std::uint64_t length, const BaseCode* genome_begin, const BaseCode* genome_end,

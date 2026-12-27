@@ -20,7 +20,7 @@ struct AlignmentBlock {
 struct AlignmentBoundary {
     BoundaryKind kind;
     Motif motif; // Meaningful for Intron only; noncanonical remains an intron.
-    std::uint8_t annotation; // Preserve the STAR value, not a recomputed GTF lookup.
+    std::uint8_t annotation; // Preserve STAR's original annotation value.
     Strand strand;
     std::uint64_t shift_left, shift_right;
 };
@@ -40,7 +40,7 @@ struct AlignmentCandidate {
     Orientation orientation, original_read_orientation;
     std::optional<MateId> single_mate; // Null means that both mates contribute.
     ReadOffset read_start, original_read_start;
-    std::uint64_t read_length; // Legacy rLength; do not recompute from span or mapped_length.
+    std::uint64_t read_length; // Preserve legacy rLength independently of span and mapped_length.
     GenomeOffset genome_start;
     std::uint64_t genome_length, chromosome_start;
     std::vector<AlignmentBlock> blocks;
@@ -53,7 +53,7 @@ struct WindowCandidates {
 };
 struct CandidateSet {
     ReferenceGeneration generation;
-    std::vector<AlignmentCandidate> candidates; // ID-indexed storage; no pointer-based identity.
+    std::vector<AlignmentCandidate> candidates; // Candidate IDs index this storage.
     std::vector<WindowCandidates> windows; // Preserve trAll/nWinTr visitation order.
     std::optional<CandidateId> best; // Legacy trBest identity, even after later reordering.
     StageMarkers markers;

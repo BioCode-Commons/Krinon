@@ -33,9 +33,8 @@ bool readPacked(std::istream& in, PackedSuffixArray& values,
     if (mapping) {
         const auto offset = static_cast<std::size_t>(in.tellg());
         if (offset > mapping->size || mapping->size - offset < payload + 7) return false;
-        // Each packed table is followed by at least eight metadata bytes. They
-        // supply the readable guard required by the packed word accessor;
-        // masking discards their bits without requiring zero-filled padding.
+        // At least eight metadata bytes follow each packed table. They supply the readable guard
+        // for word loads. The mask keeps just the requested value bits.
         values = PackedSuffixArray::fromView(width, count,
             std::span(mapping->data, mapping->size).subspan(offset), mapping);
         in.seekg(payload, std::ios::cur);
@@ -153,8 +152,8 @@ void KrinonExtensionBackend::buildDirectory(KrinonSearchExtension& out,
         ++active_count;
     }
     flush();
-    // Empty buckets retain the first rank of their longest matching prefix.
-    // Include partial suffixes ending at N/padding, not only full k-mers.
+    // Empty buckets retain the first rank of their longest matching prefix. Include both full
+    // k-mers and partial suffixes ending at N or padding.
     for (std::uint64_t code = 1; code < buckets; ++code) {
         const auto common = out.config_.kmer_bases - (unsigned(std::bit_width(code ^ (code-1))) + 1) / 2;
         const auto prefix = std::min<std::uint64_t>(lengths[code-1], common);
@@ -215,7 +214,7 @@ Result<IndexExtensionLease> KrinonExtensionBackend::build(
             for (unsigned offset = 0; offset < 16; ++offset) {
                 const auto base = text[config_.kmer_bases + offset];
                 if (base >= 4) {
-                    // A non-ACGT symbol sorts after all canonical completions.
+                    // Ambiguous bases and separators sort after all canonical completions.
                     const auto remaining = 2 * (16 - offset);
                     encoded = static_cast<std::uint32_t>((std::uint64_t(encoded) << remaining) |
                         ((1ULL << remaining) - 1));
@@ -240,8 +239,8 @@ Status KrinonExtensionBackend::save(const IIndexExtension& extension,
     if (static_cast<const KrinonSearchExtension&>(extension).alignedRows())
         return extensionError("cannot serialize alternate rows as KRSEARCH v3");
     const auto& value = static_cast<const KrinonSearchExtension&>(extension);
-    // As with the core index, replace the artifact only after writing a new
-    // file: a loaded extension may still map the destination's current inode.
+    // Publish the completed file by replacing the destination. Existing readers keep their
+    // mappings of the previous inode.
     const auto temporary = std::filesystem::path(path.string() + ".writing");
     std::ofstream out(temporary, std::ios::binary);
     out.write("KRSEARCH", 8);
@@ -359,9 +358,9 @@ Result<IndexExtensionLease> KrinonExtensionBackend::read(const std::filesystem::
     return IndexExtensionLease(std::move(extension));
 }
 
-// All alternate layouts use the v3 directory followed by aligned 32-byte
-// rows. Parse the mapped inode itself so a concurrent replacement cannot mix
-// a header from one generation with table bytes from another.
+// Alternate layouts place aligned 32-byte rows after the v3 directory. Read the header and tables
+// from the same mapped inode so they belong to one generation even during a concurrent
+// replacement.
 Result<IndexExtensionLease> KrinonExtensionBackend::readRows(const std::filesystem::path& path,
                                                              std::string_view signature) {
     using Size = std::uint64_t;
@@ -378,7 +377,7 @@ Result<IndexExtensionLease> KrinonExtensionBackend::readRows(const std::filesyst
         return extensionError("unsupported or truncated aligned search extension");
     std::shared_ptr<MappedIndexFile> file;
     try {
-        // Capped searches need the directory and LCPs, but skip all rows.
+        // Capped searches read the directory and LCP tables directly.
         file = MappedIndexFile::open(path, bytes, 0, rows_on_demand_);
     } catch (const std::runtime_error& error) {
         return extensionError(error.what());

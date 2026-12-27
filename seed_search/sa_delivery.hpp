@@ -52,7 +52,7 @@ struct SuffixSeedSearchResult {
             }
             const auto start = position;
             do { ++position; } while (position < length && bases[position] <= BaseCode::T);
-            // This counter includes short runs that are not searched.
+            // Include runs shorter than seedSplitMin in this maximum.
             const auto size = position - start;
             counters.no_good_piece_length = std::max(counters.no_good_piece_length, size);
             if (size >= config.seedSplitMin)

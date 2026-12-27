@@ -14,8 +14,8 @@
 
 namespace krinon::star2711b {
 
-// Immutable index tables retain the file mapping through shared leases.
-// Loading checks format and size metadata without scanning the payload.
+// Shared leases keep the immutable index mappings alive. Load-time validation covers format and
+// size metadata.
 struct MappedIndexFile {
     const std::uint8_t* data=nullptr;
     std::size_t size=0;
@@ -37,8 +37,8 @@ struct MappedIndexFile {
         if (!mapped_size) mapped_size = expected_size;
         int flags=MAP_PRIVATE;
 #if defined(MAP_POPULATE)
-        // Load pages here, as STAR does when reading SA/SAi, rather than move
-        // all first-touch I/O into the measured alignment stage.
+        // Preload the pages during index loading, as STAR does for SA/SAi. This keeps first-touch
+        // I/O in the initialization timings.
         if (!on_demand) flags |= MAP_POPULATE;
 #endif
         void* address=::mmap(nullptr,mapped_size,PROT_READ,flags,fd,0);
@@ -55,8 +55,8 @@ struct MappedIndexFile {
     void ready(std::uint64_t retained_bytes) const {
 #if defined(__unix__)
         ::madvise(const_cast<std::uint8_t*>(data),size,MADV_RANDOM);
-        // A v4 file without a trailing guard uses an owned SAi buffer. Release
-        // its copied file-backed pages, retaining the SA's guard bytes.
+        // A v4 file ending directly after SAi uses an owned SAi buffer. Release the copied file
+        // pages while retaining the SA guard bytes.
         const auto page=std::uint64_t(::sysconf(_SC_PAGESIZE));
         const auto first=(retained_bytes+page-1)/page*page;
         if (first<size) ::madvise(const_cast<std::uint8_t*>(data)+first,size-first,MADV_DONTNEED);

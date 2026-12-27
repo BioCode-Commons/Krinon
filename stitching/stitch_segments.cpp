@@ -2,13 +2,12 @@
 
 #include <algorithm>
 
-// Algorithm transcribed from STAR 2.7.11b/source/stitchAlignToTranscript.cpp.
-// Keep branch order, score arithmetic, and candidate tie rules aligned with STAR.
+// Algorithm from STAR 2.7.11b/source/stitchAlignToTranscript.cpp. Preserve branch order, score
+// arithmetic and tie handling.
 namespace krinon::star2711b::stitch_detail {
 
-// Join seed B to the current transcript A. Read and genome ends are
-// inclusive. Score annotated junctions first, then same-mate gaps and
-// mate transitions. Rejected joins return a code below -1000000.
+// Join seed B to transcript A using inclusive read and genome ends. Score annotated junctions
+// first, then same-mate gaps and mate transitions. Values below -1000000 identify failed joins.
 intScore stitchAlignToTranscript(uint rAend, uint gAend, uint rBstart, uint gBstart, uint L, uint iFragB,
                                  uint sjAB, Parameters& P, const char* R, const Genome& mapGen,
                                  Transcript* trA, const uint outFilterMismatchNmaxTotal) {
@@ -20,17 +19,17 @@ intScore stitchAlignToTranscript(uint rAend, uint gAend, uint rBstart, uint gBst
 
     if (sjAB != ((uint)-1) && trA->exons[trA->nExons - 1][EX_sjA] == sjAB &&
         trA->exons[trA->nExons - 1][EX_iFrag] == iFragB && rBstart == rAend + 1 &&
-        gAend + 1 < gBstart) { // simple stitching if junction belongs to a database
+        gAend + 1 < gBstart) { // Consecutive read pieces span a known junction.
 
         if (mapGen.sjdbMotif[sjAB] == 0 &&
             (L <= mapGen.sjdbShiftRight[sjAB] ||
              trA->exons[trA->nExons - 1][EX_L] <= mapGen.sjdbShiftLeft[sjAB])) {
-            return -1000006; // too large repeats around non-canonical junction
+            return -1000006; // A repeat shift consumes an entire flank.
         }
-        trA->exons[trA->nExons][EX_L] = L;                      // new exon length
-        trA->exons[trA->nExons][EX_R] = rBstart;                // new exon r-start
-        trA->exons[trA->nExons][EX_G] = gBstart;                // new exon g-start
-        trA->canonSJ[trA->nExons - 1] = mapGen.sjdbMotif[sjAB]; // mark sj-db
+        trA->exons[trA->nExons][EX_L] = L;
+        trA->exons[trA->nExons][EX_R] = rBstart;
+        trA->exons[trA->nExons][EX_G] = gBstart;
+        trA->canonSJ[trA->nExons - 1] = mapGen.sjdbMotif[sjAB];
         trA->shiftSJ[trA->nExons - 1][0] = mapGen.sjdbShiftLeft[sjAB];
         trA->shiftSJ[trA->nExons - 1][1] = mapGen.sjdbShiftRight[sjAB];
         trA->sjAnnot[trA->nExons - 1] = 1;
@@ -38,17 +37,17 @@ intScore stitchAlignToTranscript(uint rAend, uint gAend, uint rBstart, uint gBst
         trA->nExons++;
         trA->nMatch += L;
         for (uint ii = rBstart; ii < rBstart + L; ii++)
-            Score += scoreMatch; // add QS for mapped portions
+            Score += scoreMatch;
         Score += P.pGe.sjdbScore;
-    } else { // general stitching
+    } else {
         trA->sjAnnot[trA->nExons - 1] = 0;
         trA->sjStr[trA->nExons - 1] = 0;
 
-        if (trA->exons[trA->nExons - 1][EX_iFrag] == iFragB) { // stitch aligns on the same fragment
+        if (trA->exons[trA->nExons - 1][EX_iFrag] == iFragB) { // Same mate.
             uint gBend = gBstart + L - 1;
             uint rBend = rBstart + L - 1;
 
-            // check if r-overlapping fully and exit
+            // A new seed must extend the transcript in both coordinate systems.
             if (rBend <= rAend) {
                 return -1000001;
             }
@@ -56,7 +55,7 @@ intScore stitchAlignToTranscript(uint rAend, uint gAend, uint rBstart, uint gBst
                 return -1000002;
             }
 
-            // shift the B 5' if overlaps A 3'
+            // Trim the part of B already covered by A.
             if (rBstart <= rAend) {
                 gBstart += rAend - rBstart + 1;
                 rBstart = rAend + 1;
@@ -64,29 +63,27 @@ intScore stitchAlignToTranscript(uint rAend, uint gAend, uint rBstart, uint gBst
             }
 
             for (uint ii = rBstart; ii <= rBend; ii++)
-                Score += scoreMatch; // add QS for mapped portions
+                Score += scoreMatch;
 
-            int gGap = gBstart - gAend - 1; // could be < 0 for insertions
-            int rGap = rBstart - rAend - 1; //>0 always since we removed overlap
+            int gGap = gBstart - gAend - 1; // Negative for genomic overlap.
+            int rGap = rBstart - rAend - 1; // Trimming leaves rGap >= 0.
 
             uint nMatch = L;
             uint nMM = 0;
             uint Del = 0, Ins = 0;
             uint nIns = 0, nDel = 0;
-            int jR = 0;     // junction location in R-space
-            int jCan = 999; // canonical junction type
+            int jR = 0;     // Split offset in read coordinates relative to the end of A.
+            int jCan = 999; // Motif sentinel for collinear seeds.
             uint gBstart1 = gBstart - rGap -
-                            1; // the last base of the intron if all read gap belongs to acceptor, i.e. jR=0
+                            1; // Last intron base at split offset zero.
 
-            // check all the different combinations of gGap and rGap
-            if (gGap == 0 && rGap == 0) { // just joined the pieces, w/o stiching or gaps
-                // Adjacent pieces need no gap adjustment.
-            } else if (gGap > 0 && rGap > 0 && rGap == gGap) { // no gaps, just try to fill space
-
-                // simple stitching, assuming no insertion in the read
+            // Compare the read and genome gaps to choose the transition.
+            if (gGap == 0 && rGap == 0) {
+                // Both gaps are zero. The seed score already covers this case.
+            } else if (gGap > 0 && rGap > 0 && rGap == gGap) {
 
                 for (int ii = 1; ii <= rGap; ii++) {
-                    if (G[gAend + ii] < 4 && R[rAend + ii] < 4) { // only score genome bases that are not Ns
+                    if (G[gAend + ii] < 4 && R[rAend + ii] < 4) {
                         if (R[rAend + ii] == G[gAend + ii]) {
                             Score += scoreMatch;
                             nMatch++;
@@ -97,18 +94,18 @@ intScore stitchAlignToTranscript(uint rAend, uint gAend, uint rBstart, uint gBst
                     }
                 }
 
-            } else if (gGap > rGap) { // genomic gap (Deletion)
+            } else if (gGap > rGap) {
 
                 nDel = 1;
-                Del = gGap - rGap; // gGap>0 here
+                Del = gGap - rGap;
 
                 if (Del > P.alignIntronMax && P.alignIntronMax > 0) {
-                    return -1000003; // large gaps not allowed
+                    return -1000003; // Gap exceeds the configured maximum.
                 }
 
                 int Score1 = 0;
-                int jR1 = 1; // junction location in R-space
-                do {         // 1. move left, until the score for MM is less than canonical advantage
+                int jR1 = 1;
+                do {         // Scan left while the motif bonus can offset mismatches.
                     jR1--;
                     if (R[rAend + jR1] != G[gBstart1 + jR1] && G[gBstart1 + jR1] < 4 &&
                         R[rAend + jR1] == G[gAend + jR1])
@@ -119,18 +116,17 @@ intScore stitchAlignToTranscript(uint rAend, uint gAend, uint rBstart, uint gBst
                 int maxScore2 = -999999;
                 Score1 = 0;
                 int jPen = 0;
-                do { // 2. scan to the right to find the best junction locus
+                do { // Scan right to select the highest-scoring split.
                     if (R[rAend + jR1] == G[gAend + jR1] && R[rAend + jR1] != G[gBstart1 + jR1])
                         Score1 += scoreMatch;
                     if (R[rAend + jR1] != G[gAend + jR1] && R[rAend + jR1] == G[gBstart1 + jR1])
                         Score1 -= scoreMatch;
 
-                    int jCan1 = -1; // this marks Deletion
+                    int jCan1 = -1;
                     int jPen1 = 0;
                     int Score2 = Score1;
 
-                    if (Del >= P.alignIntronMin) { // only check intron motif for large gaps= non-Dels
-                        // check if the intron is canonical, or semi-canonical
+                    if (Del >= P.alignIntronMin) { // Test splice motifs at intron length.
                         if (G[gAend + jR1 + 1] == 2 && G[gAend + jR1 + 2] == 3 &&
                             G[gBstart1 + jR1 - 1] == 0 && G[gBstart1 + jR1] == 2) { // GTAG
                             jCan1 = 1;
@@ -163,27 +159,27 @@ intScore stitchAlignToTranscript(uint rAend, uint gAend, uint rBstart, uint gBst
 
                     if (maxScore2 < Score2) { // Strict comparison keeps the first best junction.
                         maxScore2 = Score2;
-                        jR = jR1; // this is the last base of donor
+                        jR = jR1; // Offset of the last donor base.
                         jCan = jCan1;
                         jPen = jPen1;
                     }
                     jR1++;
                 } while (jR1 < int(rBend) - int(rAend));
 
-                // repeat length: go back and forth around jR to find repeat length
+                // Count equivalent split positions in the repeat on both sides.
                 uint jjL = 0, jjR = 0;
                 while (gAend + jR >= jjL && G[gAend - jjL + jR] == G[gBstart1 - jjL + jR] &&
-                       G[gAend - jjL + jR] < 4 && jjL <= MAX_SJ_REPEAT_SEARCH) { // go back
+                       G[gAend - jjL + jR] < 4 && jjL <= MAX_SJ_REPEAT_SEARCH) {
                     jjL++;
                 }
 
                 while (gAend + jjR + jR + 1 < mapGen.nGenome &&
                        G[gAend + jjR + jR + 1] == G[gBstart1 + jjR + jR + 1] &&
-                       G[gAend + jjR + jR + 1] < 4 && jjR <= MAX_SJ_REPEAT_SEARCH) { // go forward
+                       G[gAend + jjR + jR + 1] < 4 && jjR <= MAX_SJ_REPEAT_SEARCH) {
                     jjR++;
                 }
 
-                if (jCan <= 0) { // flush deletions and non-canonical junction to the left
+                if (jCan <= 0) { // Left-align deletions and noncanonical junctions.
                     jR -= jjL;
                     if (int(trA->exons[trA->nExons - 1][EX_L]) + jR < 1) return -1000005;
                     jjR += jjL;
@@ -191,18 +187,18 @@ intScore stitchAlignToTranscript(uint rAend, uint gAend, uint rBstart, uint gBst
                 }
 
                 for (int ii = std::min(1, jR + 1); ii <= std::max(rGap, jR);
-                     ii++) { // score donor and acceptor
+                     ii++) { // Score donor and acceptor bases.
                     uint g1 = (ii <= jR) ? (gAend + ii) : (gBstart1 + ii);
-                    if (G[g1] < 4 && R[rAend + ii] < 4) { // only penalize non-N bases
+                    if (G[g1] < 4 && R[rAend + ii] < 4) {
                         if (R[rAend + ii] == G[g1]) {
-                            if (ii >= 1 && ii <= rGap) { // only add +score and matches within the gap
+                            if (ii >= 1 && ii <= rGap) { // Credit matches inside the gap.
                                 Score += scoreMatch;
                                 nMatch++;
                             }
-                        } else { // add -score and MM for all bases
+                        } else {
                             Score -= scoreMatch;
                             nMM++;
-                            if (ii < 1 || ii > rGap) { // subtract previuosly presumed matches
+                            if (ii < 1 || ii > rGap) { // Undo the original match credit as well.
                                 Score -= scoreMatch;
                                 nMatch--;
                             }
@@ -210,28 +206,27 @@ intScore stitchAlignToTranscript(uint rAend, uint gAend, uint rBstart, uint gBst
                     }
                 }
 
-                // score the gap
-                if (mapGen.sjdbN > 0) {                           // check if the junction is annotated
-                    uint jS = gAend + jR + 1, jE = gBstart1 + jR; // intron start/end
+                if (mapGen.sjdbN > 0) { // Look up the final intron endpoints in the annotation.
+                    uint jS = gAend + jR + 1, jE = gBstart1 + jR;
                     int sjdbInd = binarySearch2(jS, jE, mapGen.sjdbStart, mapGen.sjdbEnd, mapGen.sjdbN);
                     if (sjdbInd < 0) {
                         if (Del >= P.alignIntronMin) {
-                            Score += P.scoreGap + jPen; // genome gap penalty + non-canonical penalty
-                        } else {                        // deletion
+                            Score += P.scoreGap + jPen;
+                        } else {
                             Score += Del * P.scoreDelBase + P.scoreDelOpen;
                             jCan = -1;
                             trA->sjAnnot[trA->nExons - 1] = 0;
                         }
-                    } else { // annotated
+                    } else {
                         jCan = mapGen.sjdbMotif[sjdbInd];
-                        if (mapGen.sjdbMotif[sjdbInd] == 0) { // shift to match annotations
+                        if (mapGen.sjdbMotif[sjdbInd] == 0) { // Restore the annotated split.
                             if (L <= mapGen.sjdbShiftLeft[sjdbInd] ||
                                 trA->exons[trA->nExons - 1][EX_L] <= mapGen.sjdbShiftLeft[sjdbInd]) {
                                 // Both exon lengths must survive the annotation shift.
                                 return -1000006;
                             }
                             jR += (int)mapGen.sjdbShiftLeft[sjdbInd];
-                            if (rAend + jR >= rBend) { // jR is shifted past rBend
+                            if (rAend + jR >= rBend) { // A positive shift must leave part of B.
                                 return -1000006;
                             }
                             jjL = mapGen.sjdbShiftLeft[sjdbInd];
@@ -241,8 +236,8 @@ intScore stitchAlignToTranscript(uint rAend, uint gAend, uint rBstart, uint gBst
                         trA->sjStr[trA->nExons - 1] = mapGen.sjdbStrand[sjdbInd];
                         Score += P.pGe.sjdbScore;
                     }
-                } else {                           // no annotation
-                    if (Del >= P.alignIntronMin) { // junction, not short deletion
+                } else {                           // Score a novel gap by its length and motif.
+                    if (Del >= P.alignIntronMin) {
                         Score += P.scoreGap + jPen;
                     } else {
                         Score += Del * P.scoreDelBase + P.scoreDelOpen;
@@ -255,31 +250,31 @@ intScore stitchAlignToTranscript(uint rAend, uint gAend, uint rBstart, uint gBst
                 trA->shiftSJ[trA->nExons - 1][1] = jjR;
                 trA->canonSJ[trA->nExons - 1] = jCan;
 
-                if (trA->sjAnnot[trA->nExons - 1] == 0) { // strand for unannotated junctions
+                if (trA->sjAnnot[trA->nExons - 1] == 0) { // Infer strand from the splice motif.
                     if (jCan > 0) {
-                        trA->sjStr[trA->nExons - 1] = 2 - jCan % 2; // 1=+,2=-
+                        trA->sjStr[trA->nExons - 1] = 2 - jCan % 2;
                     } else {
                         trA->sjStr[trA->nExons - 1] = 0;
                     }
                 }
 
-            } else if (rGap > gGap) { // insertion: if also gGap>0, need to stitch
+            } else if (rGap > gGap) { // Extra read bases imply an insertion.
 
                 Ins = rGap - gGap;
                 nIns = 1;
-                if (gGap == 0) { // simple insertion, no need to stitch
+                if (gGap == 0) { // The insertion starts at the seed boundary.
                     jR = 0;
-                } else if (gGap < 0) { // overlapping seeds: reduce the score
+                } else if (gGap < 0) { // Subtract credit for overlapping bases.
                     jR = 0;
                     for (int ii = 0; ii < -gGap; ii++) {
                         Score -= scoreMatch;
                     }
-                } else { // stitch: define the exon boundary jR
+                } else { // Choose the exon boundary within the gap.
                     int Score1 = 0;
                     int maxScore1 = 0;
-                    for (int jR1 = 1; jR1 <= gGap; jR1++) { // scan to the right to find the best score
+                    for (int jR1 = 1; jR1 <= gGap; jR1++) {
 
-                        if (G[gAend + jR1] < 4) { // only penalize goog genome bases
+                        if (G[gAend + jR1] < 4) {
                             Score1 += (R[rAend + jR1] == G[gAend + jR1]) ? scoreMatch : -scoreMatch;
                             Score1 += (R[rAend + Ins + jR1] == G[gAend + jR1]) ? -scoreMatch : +scoreMatch;
                         }
@@ -287,18 +282,18 @@ intScore stitchAlignToTranscript(uint rAend, uint gAend, uint rBstart, uint gBst
                         if (Score1 > maxScore1 ||
                             (Score1 == maxScore1 &&
                              P.alignInsertionFlush
-                                 .flushRight)) { // equal sign (>=) flushes insertions to the right
+                                 .flushRight)) { // Right flushing selects the later split on ties.
                             maxScore1 = Score1;
                             jR = jR1;
                         }
                     }
-                    for (int ii = 1; ii <= gGap; ii++) { // score donor and acceptor
+                    for (int ii = 1; ii <= gGap; ii++) {
                         uint r1 = rAend + ii + (ii <= jR ? 0 : Ins);
                         if (G[gAend + ii] < 4 && R[r1] < 4) {
                             if (R[r1] == G[gAend + ii]) {
                                 Score += scoreMatch;
                                 nMatch++;
-                            } else { // add -score and MM for all bases
+                            } else {
                                 Score -= scoreMatch;
                                 nMM++;
                             }
@@ -308,18 +303,18 @@ intScore stitchAlignToTranscript(uint rAend, uint gAend, uint rBstart, uint gBst
 
                 if (P.alignInsertionFlush.flushRight) {
                     for (; jR < (int)rBend - (int)rAend - (int)Ins;
-                         jR++) { // flush the indel to the right as much as possible
+                         jR++) { // Right-align the insertion through the repeat.
                         if (R[rAend + jR + 1] != G[gAend + jR + 1] || G[gAend + jR + 1] == 4) {
                             break;
                         }
                     }
-                    if (jR == (int)rBend - (int)rAend - (int)Ins) { // nothing left of the B-piece
+                    if (jR == (int)rBend - (int)rAend - (int)Ins) { // The shift consumed all of B.
                         return -1000009;
                     }
                 }
                 Score += Ins * P.scoreInsBase + P.scoreInsOpen;
-                jCan = -2; // marks insertion though it's not used below
-            } // different types of gaps selection
+                jCan = -2; // Insertion motif code.
+            }
 
 #ifdef COMPILE_FOR_LONG_READS
             if ((trA->nMM + nMM) <= outFilterMismatchNmaxTotal)
@@ -328,7 +323,7 @@ intScore stitchAlignToTranscript(uint rAend, uint gAend, uint rBstart, uint gBst
             if ((trA->nMM + nMM) <= outFilterMismatchNmaxTotal &&
                 (jCan < 0 || (jCan < 7 && nMM <= (uint)P.alignSJstitchMismatchNmax[(jCan + 1) / 2])))
 #endif
-            { // stitching worked only if there no mis-matches for non-GT/AG junctions
+            { // Apply the join after the mismatch checks pass.
 
                 trA->nMM += nMM;
                 trA->nMatch += nMatch;
@@ -341,28 +336,27 @@ intScore stitchAlignToTranscript(uint rAend, uint gAend, uint rBstart, uint gBst
                     trA->lDel += Del;
                 }
 
-                // modify exons
                 if (Del == 0 &&
-                    Ins == 0) { // no gap => no new exon, extend the boundary of the previous exon
+                    Ins == 0) { // Extend the current exon.
                     trA->exons[trA->nExons - 1][EX_L] += rBend - rAend;
-                } else if (Del > 0) {                        // deletion:ca only have Del> or Ins>0
-                    trA->exons[trA->nExons - 1][EX_L] += jR; // correct the previous exon boundary
-                    trA->exons[trA->nExons][EX_L] = rBend - rAend - jR; // new exon length
-                    trA->exons[trA->nExons][EX_R] = rAend + jR + 1;     // new exon r-start
-                    trA->exons[trA->nExons][EX_G] = gBstart1 + jR + 1;  // new exon g-start
+                } else if (Del > 0) { // Adjust both sides of the deletion or intron.
+                    trA->exons[trA->nExons - 1][EX_L] += jR;
+                    trA->exons[trA->nExons][EX_L] = rBend - rAend - jR;
+                    trA->exons[trA->nExons][EX_R] = rAend + jR + 1;
+                    trA->exons[trA->nExons][EX_G] = gBstart1 + jR + 1;
                     trA->nExons++;
-                } else if (Ins > 0) { // Ins>0;
+                } else if (Ins > 0) {
                     trA->nIns += nIns;
                     trA->lIns += Ins;
-                    trA->exons[trA->nExons - 1][EX_L] += jR; // correct the previous exon boundary
-                    trA->exons[trA->nExons][EX_L] = rBend - rAend - jR - Ins; // new exon length
-                    trA->exons[trA->nExons][EX_R] = rAend + jR + Ins + 1;     // new exon r-start
-                    trA->exons[trA->nExons][EX_G] = gAend + 1 + jR;           // new exon g-start
-                    trA->canonSJ[trA->nExons - 1] = -2;                       // mark insertion
+                    trA->exons[trA->nExons - 1][EX_L] += jR;
+                    trA->exons[trA->nExons][EX_L] = rBend - rAend - jR - Ins;
+                    trA->exons[trA->nExons][EX_R] = rAend + jR + Ins + 1;
+                    trA->exons[trA->nExons][EX_G] = gAend + 1 + jR;
+                    trA->canonSJ[trA->nExons - 1] = -2;
                     trA->sjAnnot[trA->nExons - 1] = 0;
                     trA->nExons++;
                 }
-            } else { // stitching was not accepted
+            } else {
 
                 return -1000007;
             }
@@ -372,11 +366,11 @@ intScore stitchAlignToTranscript(uint rAend, uint gAend, uint rBstart, uint gBst
             if (P.alignMatesGapMax > 0 && gBstart > trA->exons[trA->nExons - 1][EX_G] +
                                                         trA->exons[trA->nExons - 1][EX_L] +
                                                         P.alignMatesGapMax) {
-                return -1000004; // gap between mates too large
+                return -1000004; // Mate gap exceeds the configured limit.
             }
 
             for (uint ii = rBstart; ii < rBstart + L; ii++)
-                Score += scoreMatch; // add QS for mapped portions
+                Score += scoreMatch;
 
             Transcript trExtend;
 
@@ -391,7 +385,7 @@ intScore stitchAlignToTranscript(uint rAend, uint gAend, uint rBstart, uint gBst
                 Score += trExtend.maxScore;
 
                 trA->exons[trA->nExons - 1][EX_L] += trExtend.extendL;
-            } // if extendAlign for read A
+            }
 
             trA->exons[trA->nExons][EX_R] = rBstart;
             trA->exons[trA->nExons][EX_G] = gBstart;
@@ -399,8 +393,8 @@ intScore stitchAlignToTranscript(uint rAend, uint gAend, uint rBstart, uint gBst
             trA->nMatch += L;
 
             trExtend.reset();
-            // if end extension needs to be forced, use large length. Otherwise, only extend until the
-            // beginning of the transcript
+            // Forced extension probes the full available flank. Otherwise stop at the transcript
+            // start.
             uint extlen = P.alignEndsType.ext[iFragB][1]
                               ? DEF_readSeqLengthMax
                               : gBstart - trA->exons[0][EX_G] + trA->exons[0][EX_R];
@@ -414,18 +408,18 @@ intScore stitchAlignToTranscript(uint rAend, uint gAend, uint rBstart, uint gBst
                 trA->exons[trA->nExons][EX_R] -= trExtend.extendL;
                 trA->exons[trA->nExons][EX_G] -= trExtend.extendL;
                 trA->exons[trA->nExons][EX_L] += trExtend.extendL;
-            } // if extendAlign B
+            }
 
-            trA->canonSJ[trA->nExons - 1] = -3; // mark different fragments junction
+            trA->canonSJ[trA->nExons - 1] = -3; // Mark the boundary between mates.
             trA->sjAnnot[trA->nExons - 1] = 0;
 
             trA->nExons++;
-        } else { // no stitching possible
+        } else {
             return -1000008;
         }
     }
 
-    trA->exons[trA->nExons - 1][EX_iFrag] = iFragB; // the new exon belongs to fragment iFragB
+    trA->exons[trA->nExons - 1][EX_iFrag] = iFragB;
     trA->exons[trA->nExons - 1][EX_sjA] = sjAB;
 
     return Score;

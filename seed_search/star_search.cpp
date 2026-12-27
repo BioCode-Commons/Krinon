@@ -127,8 +127,8 @@ StarSeedSearch::Match StarSeedSearch::longest(const MappingRead& read,
         if (!(first&sai.absentMask())) break;
         --level; code>>=2;
     }
-    // STAR assumes a present one-base prefix. Empty/degenerate references
-    // retain the existing full-domain path instead of indexing level -1.
+    // STAR expects a one-base prefix. Fall back to the full domain for empty or degenerate
+    // references.
     if (level) {
         bool upper_good=false;
         std::uint64_t last=suffixes.size()-1;
@@ -152,9 +152,8 @@ StarSeedSearch::Match StarSeedSearch::longest(const MappingRead& read,
         }
         if (upper_good && no_n) known=level;
     }
-    // STAR SuffixArrayFuns.cpp::maxMappableLength and findMultRange.
-    // Keep endpoint match lengths and their two preceding positions, including
-    // STAR's exact-match exit and its tie choice, including SAi fallback bounds.
+    // Keep the endpoint match lengths and the preceding two positions for STAR's maxMappableLength
+    // and findMultRange. Preserve exact-match exits, tie order and SAi fallback bounds.
     bool greater = false;
     auto cmp = [&](std::uint64_t rank, std::uint64_t n, std::uint64_t equal) {
         return compare<false>(read, start, n, equal, rank, forward, greater);

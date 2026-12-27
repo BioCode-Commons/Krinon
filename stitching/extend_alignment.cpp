@@ -19,7 +19,7 @@ bool extendAlign(const char* read, const char* genome, uint read_start, uint gen
     read = read + read_start;
     genome = genome + genome_start;
 
-    if (extendToEnd) { // end to end extension
+    if (extendToEnd) {
 
         int extended;
         for (extended = 0; extended < (int)length; extended++) {
@@ -27,7 +27,7 @@ bool extendAlign(const char* read, const char* genome, uint read_start, uint gen
             const auto genome_offset = genome_step * extended;
 
             if ((genome_start + genome_offset) == (uint)(-1) ||
-                genome[genome_offset] == 5) { // prohibit extension through chr boundary
+                genome[genome_offset] == 5) { // Reaching the chromosome boundary fails forced extension.
                 result->extendL = 0;
                 result->maxScore = -999999999;
                 result->nMatch = 0;
@@ -35,12 +35,12 @@ bool extendAlign(const char* read, const char* genome, uint read_start, uint gen
                 return true;
             }
             if (read[read_offset] == MARK_FRAG_SPACER_BASE)
-                break; // no extension through the spacer between fragments
+                break; // Stop at the mate spacer.
 
             if (read[read_offset] > 3 || genome[genome_offset] > 3)
-                continue; // no penalties for Ns in reads or genome
+                continue; // N in either sequence is score-neutral.
 
-            if (genome[genome_offset] == read[read_offset]) { // Match
+            if (genome[genome_offset] == read[read_offset]) {
                 nMatch++;
                 score += scoreMatch;
             } else {
@@ -66,15 +66,15 @@ bool extendAlign(const char* read, const char* genome, uint read_start, uint gen
 
         if ((genome_start + genome_offset) == (uint)(-1) || genome[genome_offset] == 5 ||
             read[read_offset] == MARK_FRAG_SPACER_BASE)
-            break; // no extension through chr boundary, or through the spacer between fragments
+            break; // Stop at a chromosome boundary or the mate spacer.
         if (read[read_offset] > 3 || genome[genome_offset] > 3)
-            continue; // no penalties for Ns in reads or genome
+            continue; // N in either sequence is score-neutral.
 
-        if (genome[genome_offset] == read[read_offset]) { // Match
+        if (genome[genome_offset] == read[read_offset]) {
             nMatch++;
             score += scoreMatch;
-            // The fractional budget can grow as the prefix gets longer.
-            // Missing it here does not rule out the next maximum.
+            // The fractional budget grows with prefix length. A later score maximum may still meet
+            // it.
             if (score > result->maxScore &&
                 nMM + previous_mismatches <= std::min(mismatch_fraction * double(previous_length + i + 1),
                                                       double(maximum_mismatches))) {

@@ -54,8 +54,8 @@ KrinonKmerEntry entry(const StarPrefixIndex& dir,unsigned k,std::uint64_t code,c
     }
     const std::uint64_t begin=item&dir.rankMask();
     std::uint64_t end=i+1==dir.levelEnd(k) ? count : dir[i+1]&dir.rankMask();
-    // Partial suffixes can be sorted between adjacent canonical k-mers.
-    // None of these share the full k bases with their predecessor.
+    // Short suffixes can lie between adjacent canonical k-mers. Their LCP with the preceding
+    // suffix is shorter than k.
     while (end>begin+1 && lcp[end-1]<k) --end;
     return {begin,end-begin,k};
 }

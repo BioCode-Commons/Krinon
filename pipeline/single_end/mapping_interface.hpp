@@ -16,7 +16,8 @@ namespace krinon::star2711b {
 class ISingleCandidateMapper : public IStageKernel {
 public:
     virtual ~ISingleCandidateMapper() = default;
-    // Mapping only; excludes selection, overlap, output, statistics, and RNG consumption.
+    // Returns mapping candidates. The caller owns selection, overlap handling, output, statistics
+    // and RNG state.
     virtual Result<std::unique_ptr<StageWorkspace>> createWorkspace(const WorkspaceBudget&) const = 0;
     virtual Status mapSingle(const SingleMappingRead&, StageWorkspace&, CandidateSet& out) const = 0;
     virtual Status mapSingleTo(const SingleMappingRead& read, StageWorkspace& workspace,

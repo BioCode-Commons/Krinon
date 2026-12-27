@@ -12,8 +12,8 @@ constexpr bool simplify_exact = false;
 #else
 constexpr bool simplify_exact = true;
 #endif
-// Fixed eligibility policy. Explicit values avoid an algorithm-to-runtime
-// dependency. Unsupported scoring or selection policies use complete fallback.
+// Keep eligibility checks local to the algorithm. Other scoring and selection policies use the
+// complete search.
 SeedConfig supportedSeed() { return {50, 0, 1.0, 10000, 1000, 12, 5, 10, 0}; }
 ScoreConfig supportedScore() { return {0, -8, -4, -8, -2, -2, -2, -2, 1, 2, -0.25}; }
 SelectionConfig supportedSelection() { return {1, 10, {}, "Old_2.4", "OneBestScore"}; }
@@ -117,8 +117,8 @@ bool validWindow(const AlignmentWindow &window, const MappingRead &read,
         first_genome = std::min(first_genome, seed.genome_start.value);
         last_genome = std::max(last_genome, seed.genome_start.value + seed.length);
     }
-    // The original geometry stores gaps in int. Keep all adjusted differences
-    // representable rather than certifying a window across integer wraparound.
+    // Geometry uses int for gaps. Certify a window only when every adjusted difference fits in
+    // that type.
     return !window.seeds.empty() &&
            last_genome - first_genome <= std::uint64_t(std::numeric_limits<int>::max()) - length;
 }
@@ -280,24 +280,24 @@ class Mapper final : public ISingleCandidateMapper {
             if (!preferred && dualEndHint(window, length))
                 preferred = &window;
         }
-        // N*W < P guarantees that the original capacity stop cannot hide this window.
+        // N * W < P guarantees that the capacity limit permits a visit to this window.
         if (!preferred || preferred == first || count > (P - 1) / W)
             return false;
         for (const auto &window : w.windows.windows)
             if (window.alive && !window.seeds.empty() && &window != preferred &&
                 window.seeds.size() > 2)
                 return false;
-        // For <=2 seeds the original solver has at most three finished paths and
-        // no competing arrivals. Its smallest preallocation already covers them.
-        // Unknown/limited workspace budgets bypass this path before any trial.
+        // With at most two seeds, the solver has at most three finished paths and a single arrival
+        // per state. These fit in its smallest preallocation. The trial requires an unrestricted
+        // workspace budget.
         try {
             WindowBatch single;
             single.generation = w.windows.generation;
             single.markers = w.windows.markers;
             single.windows.push_back(
                 *preferred); // Preserve every real window field and seed order.
-            // Reuse the caller's ordinary output: no second owned candidate buffer.
-            // The stitcher resets it before work, and all delivered blocks are owned.
+            // Reuse the caller's output buffer. The stitcher resets it before work and the
+            // delivered blocks own their storage.
             const auto status = stitch_->stitchSingle(
                 typed, single, reference_->view(), config_.stitch, config_.score, *w.stitch, out);
             if (std::holds_alternative<Failure>(status) || !out.best ||
@@ -318,17 +318,16 @@ class Mapper final : public ISingleCandidateMapper {
                 if (bound.maximum >= threshold)
                     return decline(w, out);
             }
-            // True SE has one mate: global mate best >= local best, so it cannot
-            // enlarge WindowResults' local retention range. The real window's
-            // results are unchanged by earlier windows. All other windows are now
-            // below selection range; local order, best and RNG consumption remain.
-            // A one-window solve already emits contiguous IDs from zero while
-            // preserving WindowId; selection is still called once by the pipeline.
+            // For single-end reads, the global mate best is at least the local best. A higher
+            // score can only tighten the local retention threshold. Here every other window falls
+            // below the selection range, so the preferred window retains its order and best hit.
+            // Its candidate IDs start at zero and preserve WindowId. Selection runs once with the
+            // same RNG state.
             return true;
         } catch (...) {
-            // Speculation cannot publish an exception before an earlier window.
-            // run() resets mate scores; solve() resets graph, pools, caches and
-            // results on its next real window. No selection/RNG/output ran here.
+            // Defer errors to the full traversal so earlier windows keep priority. run() resets
+            // mate scores and solve() resets the graph, pools, caches and results. The trial ends
+            // before selection, RNG consumption and output.
             return decline(w, out);
         }
     }

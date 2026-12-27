@@ -39,7 +39,7 @@ struct AlignmentWindow {
     WindowId id;
     ChromosomeId chromosome;
     Orientation orientation;
-    BinId first_bin, last_bin_inclusive; // STAR WC stores bins, not base positions.
+    BinId first_bin, last_bin_inclusive; // STAR WC stores inclusive bin indices.
     bool alive;
     std::vector<WindowSeed> seeds; // WA order, including its pruning/tie behavior.
     std::uint64_t minimum_recordable_length;

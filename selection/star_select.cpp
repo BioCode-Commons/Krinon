@@ -10,9 +10,9 @@ Failure selectionError(ErrorKind kind, std::string message,
     return Failure{kind, Stage::Select, fragment, 1, std::move(message)};
 }
 
-// Keep candidates within the score range in window order. A multimap
-// overflow still reports its count for filtering, but produces no SAM hits.
-// Promotion and randomization affect the primary flag and HI order together.
+// Keep hits within the score range in window order. On multimap overflow report the count for
+// filtering and leave the SAM hit list empty. Promotion and randomization affect the primary flag
+// and HI order together.
 class StarAlignmentSelector final : public IAlignmentSelector {
 public:
     Status select(const MappingRead& read, const CandidateSet& candidates,

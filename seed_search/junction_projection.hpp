@@ -1,6 +1,7 @@
 #pragma once
 
-// Reserved framework contract; see README for current implementation status.
+// Compatibility types for synthetic junction hits. The active projection code lives in
+// sa_delivery.cpp.
 
 #include <cstdint>
 #include <optional>

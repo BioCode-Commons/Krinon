@@ -11,10 +11,8 @@
 
 namespace krinon::star2711b {
 
-// LSB-first, little-endian storage for SA positions and multilevel SAi values.
-// In the suffix array, positions remain physical-sequence
-// coordinates; unlike STAR's SA, their strand is already encoded by the
-// physical coordinate and does not need a separate bit.
+// SA positions and multilevel SAi values use little-endian, LSB-first packed storage. Each
+// physical SA coordinate encodes both position and strand.
 class PackedSuffixArray {
 public:
     class const_iterator {
@@ -52,27 +50,26 @@ public:
     PackedSuffixArray(std::span<const std::uint64_t> values,
                       std::uint64_t physical_length);
     static constexpr std::size_t packBlock=1u<<24;
-    // Consume the sorting workspace in bounded blocks, discarding processed
-    // pages. Skip the leading sentinel when the builder supplies one.
+    // Consume the sorting workspace in bounded blocks and release processed pages. Start after the
+    // sentinel when present.
     static PackedSuffixArray consume(std::vector<std::uint64_t> values,std::size_t skip,
                                      std::uint64_t physical_length,int threads);
     static PackedSuffixArray fromBytes(std::uint8_t width, std::size_t count,
                                        std::vector<std::uint8_t> bytes);
-    // Read-only owner-backed view; the caller supplies seven readable guard
-    // bytes after the packed payload. Shared ownership pins the mapped file.
+    // The owner pins the mapping. The caller supplies seven readable guard bytes after the packed
+    // payload.
     static PackedSuffixArray fromView(std::uint8_t width, std::size_t count,
         std::span<const std::uint8_t> bytes, std::shared_ptr<const void> owner);
     static std::uint8_t widthFor(std::uint64_t physical_length);
     static std::size_t requiredBytes(std::size_t count, std::uint8_t width);
 
-    // Construction-only write to owned storage with an in-range rank/value.
-    // Mapped views are immutable; the multilevel prefix builder uses owned storage.
+    // Write valid ranks and values during construction of owned tables. Mapped tables are
+    // read-only.
     static PackedSuffixArray zeroed(std::size_t count, std::uint8_t width);
     void set(std::size_t rank, std::uint64_t value);
 
-    // As in STAR PackedArray.h, expose this tiny hot accessor to the compiler
-    // and retain the mask with the layout. memcpy permits unaligned loads
-    // without violating C++ aliasing; widths above 57 keep the second-word path.
+    // Keep the mask with the layout so the compiler can inline this hot accessor. memcpy supports
+    // unaligned loads under C++ aliasing rules. Fields wider than 57 bits may span two words.
     std::uint64_t operator[](std::size_t rank) const noexcept {
         const auto read_word = [](const std::uint8_t* bytes) {
             std::uint64_t word = 0;
@@ -152,7 +149,7 @@ private:
     std::size_t payload_bytes_ = 0;
     std::uint8_t width_ = 1;
     std::uint64_t mask_ = 1;
-    // Seven zero bytes make unaligned 64-bit reads safe for the final entry.
+    // Seven guard bytes make unaligned 64-bit loads safe at the final entry.
     std::vector<std::uint8_t> bytes_;
     std::shared_ptr<const void> mapped_owner_;
     const std::uint8_t* data_ = nullptr;

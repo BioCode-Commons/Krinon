@@ -8,8 +8,8 @@
 
 namespace krinon::star2711b::layer {
 
-// "complete" means either that the query ended or that the next base
-// matched no suffix. Otherwise every longer match is in [first,end).
+// A complete result reaches the query end or exhausts suffixes matching the next base. A partial
+// result bounds every longer match within [first, end).
 struct Range {
     unsigned first, end, matched;
     bool complete;

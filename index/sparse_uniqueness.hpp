@@ -11,8 +11,8 @@ class GenomeReferenceData;
 class KrinonSearchExtension;
 struct MappedIndexFile;
 
-// A byte per eighth physical position, independent of the search directory.
-// Missing positions and LCPs >=255 share the conservative value 255.
+// Store a byte at every eighth physical position independently of the search directory. Use 255 as
+// the conservative bound for gaps and LCPs of 255 or more.
 class SparseUniqueness {
 public:
     static constexpr unsigned stride = 8;

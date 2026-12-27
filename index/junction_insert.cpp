@@ -111,7 +111,7 @@ std::vector<U32> orderNew(std::vector<Byte>& text, U64 referenceStart, unsigned 
         }
         std::sort(first,last);
     };
-    // SA-IS puts the sentinel first and all non-canonical starts last.
+    // SA-IS places the sentinel first and suffixes starting with N or padding last.
     auto end=sorted.size();
     while (end>1 && text[sorted[end-1]]>=4) --end;
     std::vector<U32> order(sorted.begin()+1,sorted.begin()+end);
@@ -208,8 +208,8 @@ struct BaseSearch {
             if (entry&directory.absentMask()) continue;
             lo=entry&directory.rankMask();
             if (i+1<directory.levelEnd(n)) hi=directory[i+1]&directory.rankMask();
-            // N tails may follow a valid bucket, so even inside a bucket
-            // recheck the whole string if the next entry could skip a gap.
+            // N tails can follow a valid bucket. Recheck the whole string when advancing to the
+            // next entry could cross a gap.
             if (!(entry&directory.nMask()) && i+1<directory.levelEnd(n) &&
                 !(directory[i+1]&directory.absentMask())) matched=n;
             break;
@@ -283,8 +283,8 @@ PackedSuffixArray mergePositions(const Remap& ids, const PackedSuffixArray& base
     const auto bytes=PackedSuffixArray::requiredBytes(count,width)+7;
     auto data=std::make_shared_for_overwrite<Byte[]>(bytes);
     std::fill_n(data.get()+bytes-7,7,Byte{});
-    // Each worker exclusively owns complete packed bytes. Writing with an
-    // accumulator avoids read/modify/write races at the block boundaries.
+    // Each worker packs complete bytes in a private accumulator, giving boundary bytes a single
+    // writer.
 #ifdef _OPENMP
     #pragma omp parallel for num_threads(threads) schedule(static)
 #endif

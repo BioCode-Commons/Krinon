@@ -29,7 +29,7 @@ struct SeedDeliveryContract {
     bool complete_occurrences; // Complete for each retained seed within the declared search domain.
     bool known_junction_projection;
     std::uint32_t hit_schema_version;
-    std::string search_domain_id; // Versioned semantic fingerprint, not an index artifact hash.
+    std::string search_domain_id; // Identifies the versioned search semantics.
 };
 
 // Public snapshots own values; backend scratch may use packed arrays and arenas.
@@ -38,7 +38,7 @@ struct SplitSegment { ReadRange read; MateId mate; };
 enum class CountPrecision { Exact, LowerBound };
 struct MatchMultiplicity {
     std::uint64_t value;
-    CountPrecision precision; // A capped lower bound cannot be used as an exact repeat count.
+    CountPrecision precision; // A capped value is a lower bound on repeat count.
 };
 struct OccurrenceHandle {
     OccurrenceSourceId source;
@@ -54,8 +54,8 @@ struct OccurrenceSourceIdentity {
 struct Seed {
     ReadRange read; // Forward combined-read coordinates, independent of search direction.
     MateId mate;
-    MatchMultiplicity multiplicity; // Legacy-compatible search-domain count, not projected hit count.
-    OccurrenceHandle occurrences; // A source-scoped handle, never a suffix-array interval.
+    MatchMultiplicity multiplicity; // Count in the search domain before projection.
+    OccurrenceHandle occurrences; // Opaque handle scoped to its source.
 };
 struct SeedHitBlock {
     ReadOffset read_start; // In the hit's oriented combined-read coordinate system.
@@ -64,8 +64,8 @@ struct SeedHitBlock {
     MateId mate;
     std::optional<JunctionId> junction;
 };
-// A single oriented interval of accepted block starts, inclusive. The default
-// interval accepts no blocks, but a fallible source must still report errors.
+// One inclusive interval of accepted starts in oriented coordinates. The default selects zero
+// blocks. Fallible sources still report errors for that selection.
 struct SeedBlockInterval {
     std::uint64_t first = 1, last = 0;
     Orientation orientation = Orientation::Forward;
@@ -93,8 +93,8 @@ struct SeedBlockRegions {
         return (words[bit >> 6] >> (bit & 63)) & 1;
     }
 };
-// Borrowed coordinate labels, immutable for the entire synchronous visit.
-// Invalid or unavailable selection metadata conservatively delivers the block.
+// Borrow the immutable coordinate labels for the synchronous visit. Deliver the block
+// conservatively whenever selection metadata is inconclusive.
 struct SeedBlockSelection {
     std::array<std::span<const std::uint16_t>, 2> labels{};
     unsigned bin_shift = 0;
@@ -114,7 +114,7 @@ struct SeedBlockSelection {
 struct SeedHit {
     ChromosomeId chromosome;
     Orientation orientation;
-    std::uint64_t visit_ordinal; // Zero-based projected stream position, never a physical SA rank.
+    std::uint64_t visit_ordinal; // Zero-based ordinal in the projected stream.
     std::vector<SeedHitBlock> blocks; // One genomic block or ordered blocks across a known junction.
 };
 struct SeedHitView {
@@ -141,9 +141,9 @@ public:
     // Fresh cursors support the anchor pass, distribution pass, and shadow replay.
     virtual Result<std::unique_ptr<ISeedHitCursor>> open(
         OccurrenceHandle) const = 0; // Caller supplies this source's handle; order is fixed by delivery.
-    // The source owns every index/query buffer needed by its cursors; no worker scratch aliases.
-    // The default implementation adapts cursors. Hot backends can override it
-    // to deliver stack-backed blocks without changing the public hit format.
+    // The source owns its query and index buffers independently of worker scratch. The default
+    // implementation adapts cursors. Hot backends can deliver stack-backed blocks using the same
+    // public hit format.
     virtual Status visit(OccurrenceHandle handle,
         const std::function<bool(const SeedHitView&)>& callback) const {
         auto opened = open(handle);
@@ -161,14 +161,12 @@ public:
         } while (!page.end);
         return std::monostate{};
     }
-    // Optional direct projection of two unique ordinary hits on one strand.
-    // True certifies exactly one block per handle in input order and no
-    // visitor errors. False leaves both streams available for normal visits.
+    // Direct projection for two unique ordinary hits on one strand. Success delivers one block per
+    // handle in input order. On failure both streams remain available for normal visits.
     virtual bool uniquePairBlocks(OccurrenceHandle, OccurrenceHandle,
         std::array<SeedHitBlock, 2>&, Orientation&) const { return false; }
-    // Ordered oriented blocks, without chromosome/ordinal/hit-span packaging.
-    // Synchronous: each block reference is valid only during its callback.
-    // Stop also applies between donor and acceptor of the same occurrence.
+    // Visit oriented blocks in order. A block reference lasts for one callback. Stopping at the
+    // donor ends delivery before the corresponding acceptor.
     virtual Status visitBlocks(OccurrenceHandle handle,
         const std::function<bool(const SeedHitBlock&, Orientation)>& callback) const {
         return visit(handle, [&callback](const SeedHitView& hit) {
@@ -177,9 +175,9 @@ public:
             return true;
         });
     }
-    // Selection is per projected block (including each junction side). Neither
-    // labels nor callback escape this call. Rejected blocks do not cancel or
-    // suppress source errors; the first selected false callback stops delivery.
+    // Apply selection to each block, including each side of a junction. Borrow labels and the
+    // callback for this call. Propagate source errors even for filtered blocks. A false callback
+    // stops delivery immediately.
     virtual Status visitSelectedBlocks(OccurrenceHandle handle, const SeedBlockSelection& selection,
         const std::function<bool(const SeedHitBlock&, Orientation)>& callback) const {
         return visitBlocks(handle, [&selection, &callback](const SeedHitBlock& block, Orientation orientation) {
@@ -192,9 +190,9 @@ public:
             return !interval.includes(block.genome_start, strand) || callback(block, strand);
         });
     }
-    // Anchor pass needs only oriented genomic starts. A junction contributes
-    // donor then acceptor; false stops the entire occurrence stream immediately.
-    // Backends may avoid preparing read coordinates and block metadata here.
+    // Anchoring uses oriented genomic starts alone. Visit the donor before the acceptor and stop
+    // the entire stream on false. Backends can defer read coordinates and block metadata until
+    // distribution.
     virtual Status visitAnchors(OccurrenceHandle handle,
         const std::function<bool(GenomeOffset, Orientation)>& callback) const {
         return visit(handle, [&callback](const SeedHitView& hit) {
@@ -219,7 +217,7 @@ public:
 struct BackendTrace {
     std::string schema_id;
     std::uint32_t schema_version;
-    std::vector<std::byte> payload; // Optional pointer-free diagnostic data, not a core input.
+    std::vector<std::byte> payload; // Optional diagnostic data stored by value.
 };
 // Mapping owns its source exclusively. Sharing is paid for only when a
 // caller retains a batch/source; promotion keeps the published object stable.
@@ -251,8 +249,8 @@ public:
     void publish(std::unique_ptr<ISeedOccurrenceSource> source, const void* owner) {
         reset(); owned_ = std::move(source); view_ = owned_.get(); owner_ = owner;
     }
-    // Only the producing workspace can reclaim mutable scratch. A retained
-    // shared publication stays immutable and is never reused by this path.
+    // The producing workspace can reclaim exclusively held scratch. A shared publication remains
+    // immutable for the lifetime of its owners.
     std::unique_ptr<ISeedOccurrenceSource> reclaim(const void* owner) {
         auto result = owner == owner_ ? std::move(owned_) : nullptr;
         reset(); return result;
@@ -274,7 +272,7 @@ struct SeedBatch {
     ReferenceGeneration generation;
     std::vector<SplitSegment> splits;
     SeedDeliveryContract delivery;
-    std::vector<Seed> seeds; // Ordered logical seeds; no storage-format fields.
+    std::vector<Seed> seeds; // Logical seeds in delivery order.
     SeedOccurrenceLease occurrences;
     std::optional<BackendTrace> native_trace; // STAR PC/summary data stays in a versioned trace.
     StageMarkers markers;

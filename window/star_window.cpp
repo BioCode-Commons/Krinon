@@ -46,8 +46,8 @@ public:
     void setBin(Orientation orientation, std::uint64_t bin, std::uint16_t window) {
         const auto strand = static_cast<unsigned>(orientation);
         auto& previous = bin_to_window[strand][bin];
-        // Record before mutation so allocation failure leaves reset() safe.
-        // Rewrites during merges/flank extension need no additional entry.
+        // Record each bin before mutation so reset() remains safe on allocation failure. Reuse its
+        // entry during merges and flank extension.
         if (previous == no_window && window != no_window)
             touched_bins[strand].push_back(bin);
         previous = window;
@@ -180,8 +180,8 @@ public:
             return true;
         };
 
-        // Anchor pass: PC order, then SA rank order. A crossing SJ contributes
-        // donor and acceptor anchors; a non-crossing synthetic occurrence does not.
+        // Visit anchors in piece order and then SA rank order. A synthetic hit spanning the
+        // junction contributes a donor and an acceptor anchor.
         for (const auto& seed : seeds.seeds) {
             if (seed.multiplicity.value > config.winAnchorMultimapNmax) continue;
             auto status = seeds.occurrences->visitAnchors(seed.occurrences,
@@ -236,10 +236,9 @@ public:
                 seed.multiplicity.value, anchor, block.mate, block.junction};
             if (existing != alignments.end()) {
                 if (block.length > existing->length) {
-                    // STAR assignAlignToWindow: find the insertion point while
-                    // excluding the replaced entry, then shift only the interval
-                    // between the two positions. erase()+insert() shifts the
-                    // unaffected tail twice (even when replacing in place).
+                    // Locate the insertion point among the surviving entries, then shift the
+                    // interval between the two positions. This keeps the tail in place and
+                    // preserves STAR's replacement order.
                     auto position = alignments.begin();
                     for (; position != alignments.end(); ++position)
                         if (position != existing && start < position->read_start.value)

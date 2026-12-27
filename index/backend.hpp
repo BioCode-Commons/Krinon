@@ -15,7 +15,7 @@ namespace krinon::star2711b {
 struct SearchIndexIdentity {
     std::string backend_id, format_id;
     std::uint32_t format_version;
-    // Artifact digest is optional build provenance, not verified during loading.
+    // Optional build provenance. Loading relies on index metadata.
     std::string artifact_sha256, reference_semantic_id, build_options_sha256;
     IndexGeneration generation;
 };
@@ -28,7 +28,7 @@ public:
     virtual ~ISearchIndex() = default;
     virtual const SearchIndexIdentity& identity() const noexcept = 0;
     virtual SearchIndexCapabilities capabilities() const = 0;
-    // No mandatory SA, rank, LF, minimizer, or longest-prefix method belongs here.
+    // Backend-specific interfaces provide the native search operations.
 };
 using SearchIndexLease = std::shared_ptr<const ISearchIndex>;
 struct SearchIndexRequest {
@@ -44,8 +44,8 @@ public:
     virtual Result<SearchIndexLease> load(const SearchIndexRequest&, ReferenceLease base) = 0;
     virtual Result<SearchIndexLease> build(const SearchIndexRequest&, ReferenceLease) = 0;
     virtual Status save(const ISearchIndex&, const std::filesystem::path&) = 0;
-    // previous retains its base reference; updated_reference has a distinct semantic identity.
-    // Explicitly fail if unsupported; the planner may choose a full rebuild before mapping.
+    // The previous lease retains its base reference. The updated reference has a distinct semantic
+    // identity. Report update failures so the caller can choose a full rebuild.
     virtual Result<SearchIndexLease> updateAnnotations(
         SearchIndexLease previous, ReferenceLease updated_reference,
         const BackendOptions&) = 0;

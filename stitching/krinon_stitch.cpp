@@ -32,11 +32,9 @@ struct FinalPath {
 
 using FinishedPath = FinalPath<block_capacity>;
 
-// The first mate owns a chain of splice nodes. The overlapping part of the
-// second mate is a subpath in that same chain, with its own read coordinates,
-// lengths, motif annotations and scores kept in the ordinary segment history.
-// Only closed blocks contribute nodes. A final left extension preserves the
-// first donor, and a final right extension cannot introduce another splice.
+// The first mate owns a chain of splice nodes for closed blocks. The overlap on mate two follows a
+// subpath of this chain. Keep that mate's coordinates, lengths, motif annotations and scores in
+// the segment history. Extending the outer ends preserves the first donor and the splice count.
 struct SharedSplices {
     struct Node {
         std::uint64_t donor, acceptor;
@@ -51,9 +49,8 @@ struct SharedSplices {
     static constexpr std::uint8_t pending = 255;
     Node nodes[block_capacity - 1];
 
-    // A successful intron join leaves at least one base on each side.
-    // Moving its split shifts donor and acceptor equally. Short deletions
-    // and insertions need not consume a splice node, so leave them to join.
+    // An intron join leaves at least one base on each side. Moving its split shifts donor and
+    // acceptor equally. Let join() handle short deletions and insertions separately.
     bool admits(Cursor cursor, const PathState& path, const WindowSeed& seed,
                 const Geometry& relation, std::uint64_t intron_min) const {
         const auto next = cursor.begin + cursor.count;
@@ -96,7 +93,7 @@ struct SharedSplices {
         const auto next = path.begin + path.count;
         if (code < 0 || next == path.size) return true;
         if (nodes[next] != Node{end, after.genome}) return false;
-        ++path.count; // The second path now ends at the same node, not a copy.
+        ++path.count; // The second path shares this node.
         return true;
     }
 };
@@ -149,8 +146,7 @@ bool finish(const PathState& path, TransitionEngine& engine, FinalPath<capacity>
         const ExtensionKey key{left ? first.read - 1 : read_end + 1,
             left ? first.genome - 1 : genome_end + 1, left ? first.read : length - read_end - 1,
             read_end - first.read + 1, result.counts.mismatches, left ? -1 : 1, forced};
-        // A single seed has only one path. The two ends have opposite steps,
-        // so neither lookup can reuse an extension from this window.
+        // A singleton has one path. Its opposite extension directions require distinct lookups.
         const auto extension = capacity == 1 ? engine.extendUncached(key) : engine.extend(key);
         if (!extension.performed) continue;
         result.counts.matches += extension.matches;
@@ -175,7 +171,7 @@ bool finish(const PathState& path, TransitionEngine& engine, FinalPath<capacity>
         result.mapped = first.length;
         result.mate = first.mate;
     } else if constexpr (capacity > 1) {
-        // A plain mate gap has no intron, annotation or within-mate boundary.
+        // The mate gap separates the histories of the two mates.
         if (simple && result.blocks == 2 && first.mate != last.mate &&
             first.following.code == -3 && !first.following.annotation) {
             if (last.genome + last.length <= first.genome ||
@@ -282,8 +278,8 @@ std::uint64_t overlap(const FinishedPath& a, const FinishedPath& b) {
     return total;
 }
 
-// The legacy include-before-exclude traversal puts a longer common-prefix
-// chain first. Retain this order without materializing the recursion tree.
+// STAR visits the longer of two chains with a common prefix first. Compare their seed histories
+// directly to reproduce that order.
 bool legacyBefore(const std::vector<std::uint32_t>& a, const std::vector<std::uint32_t>& b) {
     const auto count = std::min(a.size(), b.size());
     for (std::size_t i = 0; i < count; ++i)
@@ -294,9 +290,8 @@ bool legacyBefore(const std::vector<std::uint32_t>& a, const std::vector<std::ui
 // Set to false to use the original longest-coverage rule for single reads.
 constexpr bool single_ordered_ties = true;
 
-// Entries [0, used) identify active paths in score order. The remaining
-// entries identify reusable path slots. Reordering one entry never moves
-// the fixed array of up to twenty alignment blocks.
+// Entries [0, used) identify active paths in score order. The rest identify reusable slots.
+// Reorder slot IDs to keep each array of up to twenty alignment blocks in place.
 class ChimericOrder {
     struct Entry {
         std::uint64_t diagonals;
@@ -312,9 +307,8 @@ public:
         entries.clear();
     }
     void retain(FinishedPath&& candidate, WorkVector<FinishedPath>& storage, std::size_t maximum) {
-        // Each aligned base must be covered on its own reference diagonal.
-        // Hash collisions can only add exact checks. Empty segments do not
-        // constrain coverage.
+        // Check each aligned base on its own reference diagonal. Hash collisions trigger extra
+        // exact checks. Zero-length segments satisfy coverage trivially.
         std::uint64_t mask = 0;
         for (unsigned i = 0; i < candidate.blocks; ++i) {
             const auto& x = candidate.segments[i];
@@ -408,9 +402,8 @@ public:
         });
         storage.push_back(std::move(candidate));
     }
-    // A merged pair will be split and rescored. STAR checks eligibility
-    // once, against the head at arrival, and never expires older entries
-    // just because a later arrival improves the best score.
+    // Merged pairs are split and rescored. STAR checks eligibility against the head at arrival.
+    // Earlier entries keep their eligibility as the best score rises.
     void retainMerged(FinishedPath&& candidate, const StitchCommonConfig& config, Score& mate_best) {
         mate_best = std::max(mate_best, candidate.score);
         if (ranking) return ranking->retain(std::move(candidate), storage, maximum);
@@ -423,8 +416,8 @@ public:
             if (shared == it->mapped) it = storage.erase(it);
             else ++it;
         }
-        // Equal score and span follow all earlier ties. Drop the last
-        // entry immediately so it cannot suppress a later arrival.
+        // Place equal scores and spans after earlier ties. Release the last entry immediately so
+        // later arrivals compete against retained paths alone.
         const auto position = std::find_if(storage.begin(), storage.end(), [&](const auto& old) {
             return candidate.score > old.score ||
                 (candidate.score == old.score && candidate.genome_length < old.genome_length);
@@ -436,8 +429,8 @@ public:
     void complete() {
         if (!storage.empty() && std::any_of(storage.begin(), storage.end(),
                 [&](const auto& c) { return c.mate != storage.front().mate; })) {
-            // Scores and per-mate thresholds are now final. Mark before
-            // compacting so vector moves cannot invalidate coverage witnesses.
+            // Scores and mate thresholds are final. Mark coverage witnesses while their addresses
+            // are stable, then compact the vector.
             std::vector<bool> dominated(storage.size(), false);
             for (std::size_t i = 0; i < storage.size(); ++i) {
                 const auto& candidate = storage[i];
@@ -459,8 +452,8 @@ public:
         });
         if (storage.size() > maximum) storage.resize(maximum);
     }
-    // Independent batch policy for the small-window oracle: no incremental
-    // retention, capacity pruning, graph or state merging.
+    // The small-window oracle evaluates all finished paths as one batch, independently of graph
+    // pruning and state merging.
     void reference(std::vector<FinishedPath> all, Score range, std::array<Score, 2>& mate_scores) {
         for (const auto& c : all) {
             best = std::max(best, c.score);
@@ -541,9 +534,8 @@ public:
     void recordSingleWindowCapacityBlock() noexcept {
         if (diagnostics) ++se_bound_capacity_blocked;
     }
-    // Count increasing chains of right endpoints in reverse topological
-    // order. Ignoring sequence and anchor constraints gives an upper bound.
-    // Stop before the count can grow beyond the result pool or the work limit.
+    // Count increasing chains of right endpoints in reverse topological order. Relax sequence and
+    // anchor constraints for an upper bound. Stop before exceeding the result pool or work limit.
     struct Successors {
         std::uint64_t mask[64];
         std::uint64_t starts = ~std::uint64_t{0}, finishes = ~std::uint64_t{0};
@@ -659,8 +651,8 @@ public:
             for (unsigned mate = 0; mate < 2; ++mate)
                 single_limit[mate] = std::int64_t(engine.read.mates[mate].clipped_length) + margin;
         }
-        // Visiting children before their parent reproduces include-before-exclude
-        // order. The ordinal replaces a stored seed chain for tie breaking.
+        // Visiting children before the parent reproduces STAR's depth-first order. Use this
+        // ordinal to break ties in place of a stored seed chain.
         const auto visit = [&](auto&& self, const PathState& path, SharedSplices::Cursor cursor) -> bool {
             const bool needs_anchor = anchor && !path.counts.anchors;
             const auto& last = seeds[path.last_seed];
@@ -739,8 +731,7 @@ public:
         };
         for (std::uint32_t i = 0; i < seeds.size(); ++i) {
             if constexpr (indexed) if (!((successors->starts >> i) & 1)) continue;
-            // Seeds are in combined read order. From the last mate onward
-            // no root can reach a paired result.
+            // Seeds follow combined read order. A paired path must start before the last mate.
             if (selected_only && seeds[i].mate == seeds.back().mate &&
                 best > single_limit[static_cast<unsigned>(seeds[i].mate)]) break;
             bool skip = false;
@@ -760,8 +751,8 @@ public:
         if constexpr (!merged_read) results.complete();
         return true;
     }
-    // Only filter covered endpoints and same-diagonal joins, both rejected
-    // by STAR's short-read transition. No score bounds or search limits.
+    // Apply STAR's short-read checks for covered endpoints and equal diagonals. Keep every
+    // remaining geometry for exhaustive search.
     void solveMerged(TransitionEngine& engine) {
         const auto n = engine.window.seeds.size();
         if (n > direct_seed_limit && n <= 64) {
@@ -882,8 +873,8 @@ private:
             initial.push_back(initialPath(engine.window, i));
             initial_edges.push_back(graph.seed(initial.back()));
         }
-        // Geometries are inputs, not graph edges. Failed joins allocate no edge
-        // or placeholder. Context-dependent failures are retried for longer tails.
+        // Treat geometries as possible joins. Create an edge after a successful join and retry
+        // context-dependent failures for longer tails.
         for (std::uint32_t i = 0; i < count; ++i) {
             if (sparse_single) {
                 success_begin[i] = success_edges.size();
@@ -920,9 +911,8 @@ private:
                 PathState next;
                 TailDomain domain;
                 if (!engine.join(initial[i], j, relation, next, sparse_single && count > 2 ? &domain : nullptr)) {
-                    // Only splice/deletion selection can change when the open
-                    // tail changes. These requests are not graph edges: an
-                    // actual successful join is required before traversal.
+                    // Tail length can change the splice or deletion decision. Revisit these
+                    // geometries with the actual tail and traverse successful joins.
                     const auto maximum_tail = std::min(initial[i].read_end, initial[i].genome_end) + 1;
                     if (sparse_single && !relation.covered &&
                         (domain.minimum > 1 || domain.maximum < maximum_tail))
@@ -940,8 +930,8 @@ private:
         }
     }
 
-    // At most one pair can join. Visit the pair before either singleton to
-    // preserve the tie order of the full traversal without a label table.
+    // With two seeds, visit the pair before either singleton. This reproduces full traversal tie
+    // order using local state.
     void finishSmallGraph(TransitionEngine& engine) {
         const auto count = engine.window.seeds.size();
         if (sparse_single) {
@@ -1042,7 +1032,7 @@ private:
                  id != absent;
                  id = sparse_single ? states[id].next_end :
                     (++bucket_position < at_end[i].size() ? at_end[i][bucket_position] : absent)) {
-                // record() can reallocate states: never hold a reference across it.
+                // Keep indices across record(), which can reallocate states.
                 const auto node = states[id];
                 const auto& path = node.path;
                 const auto anchor = engine.window.last_anchor;
@@ -1068,7 +1058,7 @@ private:
                     GraphStep step;
                     if (sparse_single) {
                         if (domain->contains(path.last.length)) {
-                            if (!prepared) return; // Same local failure; no edge exists.
+                            if (!prepared) return; // The cached domain shares this local failure.
                             if (path.counts.mismatches + mismatch_delta > engine.read.budget.mismatch_limit) {
                                 ++normal_budget_rejections;
                                 return;
@@ -1223,8 +1213,8 @@ private:
     }
 public:
     void preallocate(const WorkspaceBudget& budget) {
-        // A bounded exact search reports exhaustion. It never drops a label or
-        // allocates a larger buffer halfway through alignment.
+        // Reserve the exact search budget up front. Report exhaustion explicitly to preserve every
+        // required label within the fixed allocation.
         const auto available = !budget.scratch_bytes_max || budget.scratch_bytes_max == UINT64_MAX ?
             std::uint64_t(256) * 1024 * 1024 : budget.scratch_bytes_max;
         const auto bytes = [](std::size_t n) {
@@ -1350,8 +1340,8 @@ bool emitCompletePair(const TransitionEngine& engine, Score positive_sj_bonus, c
     const auto matched = a.length + b.length;
     const auto score = scoreWithSpan(static_cast<Score>(matched), span,
                                      settings.score.scoreGenomicLengthLog2scale);
-    // solveDirect visits the paired result first. Only strictly above both
-    // singleton limits does it avoid updating either running mate score.
+    // solveDirect visits the pair first. Its score must strictly exceed both singleton bounds to
+    // leave both running mate scores intact.
     const auto limit = std::int64_t(std::max(a.length, b.length)) +
         settings.common.outFilterMultimapScoreRange + positive_sj_bonus;
     if (score <= limit) return false;
@@ -1381,10 +1371,9 @@ struct MergedStream {
     Score best = std::numeric_limits<Score>::min();
 };
 
-// Discarding a low-scoring window must never create space for an alignment
-// beyond STAR's per-read stop point. First try the uniform per-window bound,
-// then count possible paths in the live windows. If neither suffices, retry
-// the uniform bound on the unprocessed suffix as candidates are retained.
+// Pruning must preserve STAR's per-read capacity stop. Bound total occupancy by the uniform
+// per-window limit, then by possible paths in live windows. If both bounds reach the cap, retry
+// the uniform bound on the remaining windows as candidates accumulate.
 struct WindowCapacity {
     bool safe = false;
     std::uint64_t remaining = 0;
@@ -1407,8 +1396,8 @@ struct WindowCapacity {
     }
 
     void checkSuffix(std::uint64_t retained, const StitchCommonConfig& config) {
-        // Called after the stop check, so retained < limit. Division avoids
-        // overflow in retained + remaining * width < limit.
+        // The stop check guarantees retained < limit. Divide the available capacity to test
+        // retained + remaining * width < limit safely.
         const auto width = config.alignTranscriptsPerWindowNmax;
         const auto limit = config.alignTranscriptsPerReadNmax;
         if (width && remaining <= (limit - retained - 1) / width) safe = true;
@@ -1428,8 +1417,8 @@ Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceV
     out.markers = windows.markers;
     scratch.mate_scores = {};
     const auto& config = scratch.settings.common;
-    // For unmerged pairs a high enough ordinary score permanently excludes
-    // the chimeric search. Exhaustive comparisons always bypass pruning.
+    // A sufficiently high ordinary score settles the chimera gate for unmerged pairs. Exhaustive
+    // comparisons visit every eligible window.
     const bool conditional = config.chimeric && config.chimeric_min_drop > 0 && read.mates.size() == 2;
     const bool may_prune = !merged && !exhaustive && (!config.chimeric || conditional) && scratch.bound_applicable;
     const auto past_cutoff = [&](std::int64_t score) {
@@ -1496,8 +1485,8 @@ Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceV
                     })) reward = 0;
                 const auto bonus = std::int64_t(reward) *
                     std::int64_t(std::min<std::size_t>(pieces.size(), block_capacity) - 1);
-                // Apart from SJ rewards, score cannot exceed genomic span.
-                // A span of at least 64 costs at least two points at -0.25.
+                // Base points are bounded by genomic span. At scale -0.25 a span of at least 64
+                // costs at least two points. Junction rewards are accounted for separately.
                 if (scratch.settings.score.scoreGenomicLengthLog2scale == -0.25 &&
                     threshold >= bonus + 64) required += 2;
             }
@@ -1627,8 +1616,8 @@ public:
         try {
             auto workspace = std::make_unique<GraphWorkspace>(std::string(reference.semantic_id),
                 std::move(settings), std::string(backendId()), true);
-            // The merged walk needs only the active history and the live
-            // window candidates, never the single-end graph's label pool.
+            // The merged walk keeps its active history and live candidates. The graph solver owns
+            // a separate label pool.
             if constexpr (!merged) workspace->preallocate(budget);
             return std::unique_ptr<StageWorkspace>(std::move(workspace));
         } catch (const WorkspaceCapacity&) {

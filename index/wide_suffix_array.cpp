@@ -36,8 +36,8 @@ std::vector<std::uint64_t> buildSuffixArraySais64(std::span<const std::uint8_t> 
     if (std::find(symbols.begin(), symbols.end(), 0) != symbols.end())
         throw std::invalid_argument("SAIS input contains sentinel");
     std::vector<std::uint64_t> suffixes(symbols.size()+1);
-    // libsais has an implicit end marker. Prepending its empty suffix yields
-    // exactly the existing builder contract without copying a 6+ GB input.
+    // Prepend the empty suffix to match the builder's sentinel convention. libsais accepts the
+    // original input directly, saving a multi-gigabyte copy for human references.
     suffixes[0] = symbols.size();
     if (symbols.empty()) return suffixes;
     const auto threads = suffixConstructionThreads(symbols.size(), runThreadN);

@@ -15,7 +15,7 @@ std::uint64_t hashSegment(const Segment& segment) {
 }
 
 std::uint64_t HistoryPool::append(std::uint64_t parent, const Segment& segment) {
-    // A bounded direct walk never compares histories across paths.
+    // Each path in a bounded direct walk keeps its own history. Append nodes directly.
     if (!intern) {
         nodes.push_back({parent, segment, 0});
         return nodes.size() - 1;
@@ -297,9 +297,8 @@ bool TransitionEngine::join(const PathState& from, std::uint32_t next,
                             const Geometry& relation, PathState& to, TailDomain* domain) {
     if (domain) *domain = {};
     if (from.blocks == block_capacity || relation.covered) return false;
-    // A zero diagonal shift creates no junction. STAR's short-read search
-    // leaves this connection to extension, even for touching seeds.
-    // A cross-mate geometry also has zero gaps, but still needs crossMate().
+    // STAR short-read mode handles equal diagonals on one mate by extension, even for touching
+    // seeds. Zero gaps across mates still require crossMate().
     const auto& seed = window.seeds[next];
     const auto mate = static_cast<unsigned>(seed.mate);
     if (!settings.join_collinear_seeds && from.last.mate == mate && relation.read_gap == relation.genome_gap)
@@ -336,10 +335,9 @@ bool TransitionEngine::join(const PathState& from, std::uint32_t next,
                 SegmentTransition value;
                 if (!sameMate(delta, seed, relation, value.former, value.opens_block, domain)) {
 #ifndef KRINON_RETRY_FAILED_JOINS
-                    // The two seed IDs fix the end coordinates and geometry.
-                    // sameMate sees only that geometry, the keyed open tail,
-                    // and zero local counts. A prefix over budget below is
-                    // different: it cannot disqualify any other prefix.
+                    // Seed IDs fix the endpoints and geometry. Cache sameMate with the keyed open
+                    // tail and zero local counts. A prefix budget failure applies exclusively to
+                    // the current prefix.
                     if (transitions.cache_failures && !domain) {
                         cached.generation = transitions.generation;
                         cached.key = key;
@@ -589,8 +587,8 @@ bool TransitionEngine::sameMate(PathState& path, const WindowSeed& seed, const G
         motif = -2;
     }
     if (path.counts.mismatches + mismatches > read.budget.mismatch_limit ||
-        // No boundary is created by an ungapped merge. The legacy 999 motif
-        // sentinel must not send this case through a splice-motif filter.
+        // An ungapped merge extends the same block. Apply splice-motif filtering to actual
+        // boundaries so the legacy 999 sentinel stays internal.
         !(genome_gap == read_gap || motif < 0 ||
           (motif < 7 && mismatches <= std::uint64_t(options.alignSJstitchMismatchNmax[(motif + 1) / 2]))))
         return false;

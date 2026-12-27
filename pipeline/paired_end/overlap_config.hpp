@@ -6,7 +6,7 @@
 namespace krinon::star2711b {
 
 struct OverlapConfig {
-    std::uint64_t peOverlapNbasesMin = 0; // Zero disables overlap merge/remapping.
+    std::uint64_t peOverlapNbasesMin = 0; // Positive values enable merging.
     double peOverlapMMp = 0.01;
 };
 

@@ -280,8 +280,8 @@ Result<SearchIndexLease> SuffixArrayIndexBackend::build(const SearchIndexRequest
             if (sequence.size()<compactThreshold) {
                 finish(std::move(all));
             } else {
-                // The implicit sentinel is rank zero. SAIS sorts the shifted
-                // alphabet 1..4 before N and padding, so no compaction copy.
+                // The implicit sentinel has rank zero. SAIS sorts codes 1..4 ahead of N and
+                // padding, placing the retained suffixes together at the front.
                 const auto end=std::partition_point(all.begin()+1,all.end(),
                     [&](auto i) { return sequence[i]<=4; });
                 all.resize(end-all.begin());
@@ -480,8 +480,8 @@ Result<SearchIndexLease> SuffixArrayIndexBackend::load(const SearchIndexRequest&
             return indexError(ErrorKind::Index, "truncated prefix index");
     if (!in) return indexError(ErrorKind::Index, "truncated prefix index");
     }
-    // Optional build provenance only; STAR does not rehash index payloads on
-    // load. A missing or stale sidecar never prevents ordinary alignment.
+    // The sidecar records optional build provenance. Alignment relies on the index itself,
+    // independently of sidecar age or presence.
     std::ifstream provenance(request.artifact.string() + ".sha256");
     std::string artifact_digest;
     std::getline(provenance, artifact_digest);
@@ -507,8 +507,8 @@ Status SuffixArrayIndexBackend::save(const ISearchIndex& source,
     if (!index) return indexError(ErrorKind::Config, "cannot save another index backend");
     if (index->prefixIndex().bytes().empty())
         return indexError(ErrorKind::Config, "load the full core index before exporting STAR prefix data");
-    // Export the in-memory layout as v4, including indexes loaded from v2/v3.
-    // A separate temporary file ensures failed writes never replace the source.
+    // Export the in-memory layout as v4, including indexes loaded from v2/v3. Publish the
+    // temporary file after a successful write to preserve the source on failure.
     const auto temporary=std::filesystem::path(target.string()+".writing");
     try {
         writeIndex(temporary,*index);

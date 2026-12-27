@@ -176,7 +176,7 @@ public:
     }
     bool createWindow(std::uint64_t bin, Orientation orientation,
                       std::vector<AlignmentWindow>& windows, std::size_t& used, bool mark) {
-        // The last configured slot is an algorithmic stop, not an emitted window.
+        // Reaching the final configured slot signals the algorithmic stop before emission.
         if (used + 1 >= config.alignWindowsPerReadNmax) return false;
         if (used == windows.size()) {
             windows.emplace_back();
@@ -214,8 +214,8 @@ public:
         window.first_bin = BinId{first};
         window.last_bin_inclusive = BinId{last};
     }
-    // Two unique anchors on different mates cannot replace one another.
-    // If they form one window, its full seed list is known after projection.
+    // Unique anchors on distinct mates survive replacement independently. When both belong to one
+    // window, projection determines its full seed list.
     bool placeUniquePair(const SeedBatch& batch, std::vector<AlignmentWindow>& windows, bool early) {
         const auto& a = batch.seeds[0];
         const auto& b = batch.seeds[1];
@@ -292,7 +292,7 @@ public:
     }
     // These buffers retain capacity across reads; ranges index only this read.
     struct CachedBlock { SeedHitBlock block; Orientation orientation; };
-    // A stopped anchor stream is only a prefix and must not replace distribution.
+    // A stopped anchor stream covers a prefix. Replay the full stream for distribution.
     struct CachedRange { std::size_t first, end; bool complete; };
     std::vector<CachedBlock> cached_blocks;
     std::vector<CachedRange> cached_ranges;
@@ -375,8 +375,8 @@ public:
             interval = {window.first_bin.value << bits,
                         ((window.last_bin_inclusive.value + 1) << bits) - 1, window.orientation};
         }
-        // Distribution never repaints/resizes owner bins. Borrow them only
-        // after anchoring/flanking, for these synchronous uncached visits.
+        // Distribution reads stable owner bins. Borrow them after anchoring and flank extension
+        // for the duration of each synchronous visit.
         SeedBlockSelection selection{{std::span<const std::uint16_t>(scratch.owners[0]),
             std::span<const std::uint16_t>(scratch.owners[1])}, scratch.config.winBinNbits, vacant};
         std::optional<SeedBlockRegions> regions;

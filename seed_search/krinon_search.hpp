@@ -76,7 +76,7 @@ private:
     detail::ByteSeedSuffix textAt(std::uint64_t position) const noexcept {
         return mapText<false>(position);
     }
-    // The suffix array contains only canonical starts, never the gaps.
+    // The suffix array indexes canonical starts in the sequence segments.
     detail::ByteSeedSuffix rankedTextAt(std::uint64_t position) const noexcept {
         return mapText<true>(position);
     }

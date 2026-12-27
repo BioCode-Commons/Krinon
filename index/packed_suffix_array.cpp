@@ -131,8 +131,8 @@ PackedSuffixArray PackedSuffixArray::consume(std::vector<std::uint64_t> values,s
             if (used) writeWord(dest,word);
         }
 #if defined(__linux__)
-        // Only return whole pages wholly inside the consumed part of this
-        // private, trivially destructible vector. Its boundary words stay live.
+        // Release whole pages inside the consumed prefix of this private vector. Keep the boundary
+        // words live.
         const auto page=static_cast<std::uintptr_t>(::sysconf(_SC_PAGESIZE));
         const auto begin=reinterpret_cast<std::uintptr_t>(values.data()+skip+first);
         const auto end=reinterpret_cast<std::uintptr_t>(values.data()+skip+last);

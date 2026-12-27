@@ -9,7 +9,7 @@
 
 namespace krinon::star2711b {
 
-// Compositions freeze dependencies and never resolve backends during mapping.
+// The merged read and both mate offsets share the merged read's coordinate system.
 struct MergedPairMapping {
     SingleMappingRead merged;
     std::array<ReadOffset, 2> mate_starts_in_merged;
@@ -24,8 +24,8 @@ public:
     virtual Result<std::unique_ptr<StageWorkspace>> createWorkspace(
         const OverlapConfig&, const ISingleCandidateMapper&, const CompatibilityLimits&,
         const WorkspaceBudget&) const = 0;
-    // PE owns merge/projection/rescoring. The helper maps only a SingleMappingRead.
-    // Its workspace is separate from main mapping; it cannot invoke a single-end pipeline.
+    // The paired pipeline owns merging, projection and rescoring. Its helper maps a
+    // SingleMappingRead to candidates in a separate workspace.
     virtual Status refinePair(const PairedMappingRead&, const ReferenceView&,
         const OverlapConfig&, const ScoreConfig&, const ISingleCandidateMapper&,
         StageWorkspace&, CandidateSet& inout, OverlapState& out) const = 0;

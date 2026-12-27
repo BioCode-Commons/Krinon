@@ -18,14 +18,14 @@ Score extensionPeak(std::span<const BaseCode> read, std::span<const BaseCode> ge
             score += base == query ? 1 : -1;
             best = std::max(best, score);
         }
-        // Even an all-match remainder cannot improve the aggregate endpoint.
+        // Even a perfect remaining flank would tie or fall below the current peak or cutoff.
         if (std::int64_t(score) + std::int64_t(length - i - 1) <= std::max<std::int64_t>(best, minimum_peak)) break;
     }
     return best;
 }
 
-// A finite-threshold singleton needs only a safe upper bound when it cannot
-// reach the threshold. Otherwise return the exact flank peak as usual.
+// For a singleton with a finite threshold, a safe bound suffices below the threshold. Return the
+// exact flank peak for a potential winner.
 template<int step>
 std::int64_t extensionPeakBelow(std::span<const BaseCode> read, std::span<const BaseCode> genome,
     std::uint64_t read_start, std::uint64_t genome_start, std::uint64_t length,
@@ -46,9 +46,8 @@ std::int64_t extensionPeakBelow(std::span<const BaseCode> read, std::span<const 
     return best;
 }
 
-// An annotated join looks up a donor on the predecessor's diagonal within
-// this mate. Synthetic links can bypass the lookup. Keep their bonus, and
-// also keep it when the seed cannot be placed reliably on this mate.
+// Look up annotated donors on the predecessor's diagonal within this mate. Synthetic links can
+// bypass this lookup. Retain the bonus for them and for uncertain mate placements.
 bool possibleSeedStart(const JunctionFilter& filter, const MappingRead& read,
     const WindowSeed& seed, std::uint64_t begin, std::uint64_t end, bool has_successor) {
     const auto r = seed.read_start.value, g = seed.genome_start.value;
@@ -87,8 +86,8 @@ void PairedPathBounds::build(const TransitionEngine& engine, const std::uint64_t
         point.left = extensionPeak<-1>(engine.sequence, engine.genome, r - 1, g - 1, std::min(r - begin, g), 0);
         point.right = extensionPeak<1>(engine.sequence, engine.genome, re, ge,
             std::min(end - re, engine.genome.size() - ge), 0);
-        // Stopping here can still earn the full right flank. Otherwise
-        // use the best remaining gain, ignoring mismatches and anchors.
+        // Stopping here can earn the full right flank. Bound longer paths by the best remaining
+        // gain under ideal sequence and anchor conditions.
         point.single = point.any = point.right;
         auto bits = successors[i];
         if constexpr (tight) bits &= mate_mask[point.mate];
@@ -116,11 +115,9 @@ void PairedPathBounds::build(const TransitionEngine& engine, const std::uint64_t
     }
 }
 
-// For an alignment starting at i and ending at j, even a perfect interior
-// cannot earn more than end[j]-start[i] base points. Include the best
-// independent extensions on both ends and overestimate every junction.
-// Requiring *both* ends to be reachable distinguishes many repeats that
-// otherwise get credit for opposite ends of two incompatible chains.
+// A perfect interior from i to j earns at most end[j] - start[i] base points. Add the best
+// independent flanks and an optimistic reward for every junction. Requiring both endpoints to be
+// reachable filters repeats whose extreme endpoints belong to incompatible chains.
 std::uint64_t viableSeeds(const GenomeReferenceData& reference, const MappingRead& read,
     const AlignmentWindow& window, Score reward, std::int64_t required, SeedLinks& links) {
     const auto& seeds = window.seeds;
@@ -138,8 +135,8 @@ std::uint64_t viableSeeds(const GenomeReferenceData& reference, const MappingRea
         const auto a = s.read_start.value, b = s.genome_start.value;
         r[i] = a + s.length;
         g[i] = b + s.length;
-        // Stop scanning when the remaining bases cannot meet even the
-        // optimistic end requirement. A partial scan returns an upper bound.
+        // Stop once the remaining bases fall short of the optimistic endpoint requirement. A
+        // partial scan returns an upper bound.
         left[i] = extensionPeakBelow<-1>(bases, genome, a - 1, b - 1, std::min(a, b),
             floor - std::int64_t(length - a)) - std::int64_t(a);
         right[i] = extensionPeakBelow<1>(bases, genome, r[i], g[i],
@@ -215,8 +212,8 @@ static WindowScoreBound scoreBound(const GenomeReferenceData& reference, const M
         begin[mate] = reverse ? read.budget.legacy_Lread - range.end.value : range.begin.value;
         end[mate] = reverse ? read.budget.legacy_Lread - range.begin.value : range.end.value;
     }
-    // A one-mate window can be skipped only when it is below the
-    // global threshold AND cannot improve this mate's best score.
+    // Pruning a single-mate window requires a bound below the global threshold and at most the
+    // current best score for that mate.
     const auto one_mate_limit = [&](unsigned mate) {
         return mate_scores ? std::min(stop_at, std::int64_t((*mate_scores)[mate]) + 1) : stop_at;
     };
@@ -289,10 +286,9 @@ static WindowScoreBound scoreBound(const GenomeReferenceData& reference, const M
             result.maximum = std::max(result.maximum, span[0] + span[1] + joint_bonus);
         if (result.maximum < stop_at) return false;
         if constexpr (check_starts) {
-            // Consult the index only when the bonus alone keeps the window
-            // alive. A possible start ends this scan immediately. Otherwise
-            // continue with the same endpoints and no bonus, without repeating
-            // earlier extensions. Any earlier cutoff was more permissive.
+            // Consult the index when the bonus alone keeps the window in contention. Return
+            // immediately on a possible start. Otherwise reuse the computed endpoints with a zero
+            // bonus. Earlier cutoffs were more permissive.
             if (filter && joint_bonus > 0 && span[0] + span[1] < stop_at &&
                 !possiblePairedStart(*filter, read, window, begin, end)) {
                 bonus = {};
@@ -310,8 +306,8 @@ static WindowScoreBound scoreBound(const GenomeReferenceData& reference, const M
     const bool one_mate = (read.mates.size() == 1 || mate_scores) && window.seeds.size() > 1 &&
         counts[mate] == window.seeds.size() && stop_at != std::numeric_limits<std::int64_t>::max();
     if (one_mate) stop_at = one_mate_limit(mate);
-    // Zero-length extension is always available. If seed endpoints alone make
-    // the bound too high to prune, no reference bases need to be read.
+    // Zero-length extension is always available. If the seed endpoints already reach the cutoff,
+    // retain the window before reading any reference bases.
     if (update()) return result;
     if (one_mate) {
         const auto maximum = std::int64_t(end[mate] - begin[mate]) + bonus[mate];
@@ -326,19 +322,19 @@ static WindowScoreBound scoreBound(const GenomeReferenceData& reference, const M
             const auto before = extensionPeakBelow<-1>(sequence, genome, start - 1, genome_start - 1,
                 std::min(start - begin[mate], genome_start), std::max(left_cutoff, left[mate]) + std::int64_t(start));
             left[mate] = std::max(left[mate], before - std::int64_t(start));
-            // Reaching the cutoff has an exact witness; a conservative helper
-            // result stays below it and cannot displace an exact winner.
+            // A score reaching the cutoff has an exact witness. Conservative estimates stay below
+            // the cutoff, preserving the exact winner.
             if (update()) return result;
         }
-        // Every left flank has been considered. The unvisited right maximum
-        // is bounded by the mate end, not by the initial seed endpoints.
+        // All left flanks have been considered. The mate end bounds the remaining right flanks,
+        // which can extend beyond their seeds.
         const auto upper = left[mate] + std::int64_t(end[mate]) + bonus[mate];
         if (upper < stop_at) {
             result.maximum = result.mates[mate] = upper;
             return result;
         }
-        // The left maximum is exact here. Apply the same cutoff invariant to
-        // the right endpoints; subtraction order avoids a large intermediate.
+        // The left maximum is exact. Apply the same cutoff to the right endpoints and subtract
+        // first to keep the intermediate small.
         const auto right_cutoff = stop_at - bonus[mate] - left[mate];
         for (const auto& seed : window.seeds) {
             if (right[mate] == std::int64_t(end[mate])) break;

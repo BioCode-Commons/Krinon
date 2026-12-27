@@ -4,8 +4,8 @@
 
 namespace krinon::star2711b {
 
-// Auxiliary search structures (for example LCP or Krinon's extended k-mer hash)
-// are separate artifacts. Rebuilding one never changes the core SA format.
+// Auxiliary structures such as LCP tables and Krinon's extended k-mer hash have their own
+// artifacts. The core SA format stays stable across rebuilds.
 struct IndexExtensionIdentity {
     std::string backend_id, format_id;
     std::uint32_t format_version;
@@ -46,8 +46,8 @@ struct SearchIndexBundle {
     IndexExtensionLease findExtension(std::string_view backend_id) const noexcept;
 };
 
-// Publish the bundle only when every extension names this exact core artifact
-// and reference generation. This prevents stale LCP/hash tables after GTF updates.
+// Publish the bundle after verifying that every extension matches the core artifact and reference
+// generation. This keeps LCP and hash tables consistent after annotation updates.
 Result<SearchIndexBundle> bindIndexExtensions(SearchIndexLease core,
     ReferenceLease reference, std::span<const IndexExtensionLease> extensions);
 

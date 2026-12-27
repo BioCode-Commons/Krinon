@@ -7,7 +7,7 @@
 
 namespace krinon::star2711b {
 
-// This namespace is an adapter detail. Core/window/stitch never include its native types.
+// Native types stay inside the index adapter. Other stages use the public search interfaces.
 namespace star_compat {
 using SaRank = U64<struct SaRankTag>;
 struct SaRange { SaRank begin, end; }; // Half-open; convert the legacy inclusive endpoint.

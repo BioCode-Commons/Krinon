@@ -41,12 +41,12 @@ public:
         PreparedSingleRead&&, StageWorkspace&, LegacyRandomState&) const = 0;
 };
 
-// Independent orchestration implementations; neither factory takes the other pipeline.
+// The two factories build independent orchestration paths.
 Result<std::shared_ptr<const ISingleReadPipeline>> composeSinglePipeline(
     ReferenceLease, SingleKernelBundle, const SinglePipelineConfig&);
 
-// Runtime only: default deterministic raw SE FASTQ, without clipping.
-// The table belongs to one pipeline instance and one fixed reference.
+// The runtime enables this table for deterministic raw single-end FASTQ with clipping off. Each
+// table belongs to one pipeline and one reference.
 Result<std::shared_ptr<const ISingleReadPipeline>> composeMemoizedFastqPipeline(
     ReferenceLease, SingleKernelBundle, const SinglePipelineConfig&);
 

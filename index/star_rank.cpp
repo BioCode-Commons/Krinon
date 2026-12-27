@@ -14,9 +14,9 @@ struct CommonInterval {
     bool terminated;
 };
 
-// An exact, bounded cache of already compared intervals, keyed by displacement.
-// Unlike a rolling hash, this cannot treat different strings as equal. Long
-// duplicated chromosome segments would otherwise be reread at every SA rank.
+// Cache intervals already compared byte for byte, keyed by displacement. Exact comparisons
+// establish equality, and the bounded cache saves repeated scans of long duplicated chromosome
+// segments.
 using ComparisonCache = std::unordered_map<std::uint64_t, CommonInterval>;
 
 bool sameStarSuffix(std::span<const std::uint8_t> sequence,
@@ -66,10 +66,9 @@ void normalize(std::span<Position> suffixes,
     if (suffix_length_max == 0) throw std::invalid_argument("empty STAR suffix comparison");
     std::vector<std::uint8_t> equal;
     if (suffixes.size() >= (1ULL << 20)) {
-        // STAR equality ends at padding. Equal terminated suffixes necessarily
-        // have equal distances to padding, hence equal distances modulo 256.
-        // This inexpensive filter avoids rereading full LCPs for billions of
-        // unequal neighbours, while keeping exact comparisons for possible ties.
+        // STAR equality ends at padding. Equal terminated suffixes have equal distances to
+        // padding, hence equal distances modulo 256. Filter by this residue before the full LCP
+        // comparison and check every possible tie exactly.
         std::vector<std::uint8_t> distance(sequence.size());
         std::uint64_t run = 0, longest = 0;
         for (std::size_t i = sequence.size(); i-- > 0;) {

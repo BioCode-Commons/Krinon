@@ -33,8 +33,8 @@ struct StitchCommonConfig {
 struct SingleStitchConfig {
     StitchCommonConfig common;
     std::array<bool, 2> force_end_extension; // [5-prime, 3-prime].
-    // Krinon can also bridge two exact matches on the same diagonal.
-    // The STAR short-read configuration relies on end extension instead.
+    // Krinon can bridge two exact matches on the same diagonal. STAR's short-read configuration
+    // connects them through end extension.
     bool join_collinear_seeds = true;
 };
 struct PairedStitchConfig {

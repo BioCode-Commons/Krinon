@@ -15,8 +15,8 @@ namespace krinon::star2711b::krinon_stitch {
 inline constexpr std::uint64_t absent = std::numeric_limits<std::uint64_t>::max();
 inline constexpr unsigned block_capacity = 20;
 
-// Internal storage can grow for the legacy paired path, or be frozen once
-// when a single-end workspace is created. Exhaustion never truncates search.
+// The paired path can grow storage. The single-end workspace can fix its capacity at creation and
+// then reports exhaustion explicitly.
 struct WorkspaceCapacity {};
 template<class T> class WorkVector : public std::vector<T> {
     using Base = std::vector<T>;
@@ -32,8 +32,8 @@ public:
     void push_back(T&& value) { check(Base::size() + 1); Base::push_back(std::move(value)); }
 };
 
-// Exact classification of the six legacy motifs. Unknown/spacer bases are
-// noncanonical; testing the combined high bits avoids four separate branches.
+// Classify the six STAR motifs. A single high-bit test sends ambiguous bases and spacers to the
+// noncanonical case.
 inline unsigned spliceMotif(BaseCode a, BaseCode b, BaseCode c, BaseCode d) noexcept {
     static constexpr auto table = [] {
         std::array<unsigned char, 256> result{};
@@ -63,8 +63,8 @@ struct SeedLinks {
 std::uint64_t viableSeeds(const GenomeReferenceData&, const MappingRead&,
     const AlignmentWindow&, Score positive_sj_bonus, std::int64_t required, SeedLinks&);
 bool scoreBoundApplicable(const ScoreConfig&);
-// Returning an unbounded result once stop_at is reached avoids unnecessary
-// extension scans when this window cannot be discarded by its score bound.
+// At stop_at the window qualifies for further search. Return an unbounded result to end the
+// extension scan.
 WindowScoreBound windowScoreBound(const GenomeReferenceData&, const MappingRead&,
     const AlignmentWindow&, Score positive_sj_bonus,
     std::int64_t stop_at = std::numeric_limits<std::int64_t>::max(),
@@ -121,7 +121,7 @@ public:
     static std::size_t bytes(std::size_t capacity) { return capacity * (sizeof(Node) + 2 * sizeof(Slot)); }
     std::uint64_t append(std::uint64_t parent, const Segment& segment);
     const Segment& closedBlock(const PathState& child) const { return nodes[child.history].segment; }
-    // Only after reset(false): direct children never share a history node.
+    // After reset(false), each direct child owns a distinct history node.
     void popDirect() { nodes.pop_back(); }
     void unpack(const PathState&, std::array<Segment, block_capacity>&) const;
 private:
@@ -208,8 +208,7 @@ private:
     std::array<Entry, 512> entries{};
 };
 
-// A port is a coordinate identity, never a seed identity. Equal positions
-// within the same bipartite class are the same node, regardless of provenance.
+// Coordinates and bipartite class identify a port. Seeds sharing both use the same node.
 struct SeedPort {
     std::uint64_t key = 0;
     bool isEnd() const noexcept { return key & 1; }
@@ -232,7 +231,7 @@ struct ConnectorEdge {
 };
 struct GraphStep {
     std::uint64_t exon = absent, connector = absent;
-    std::uint32_t target_seed = 0; // edge/path bookkeeping, not node identity
+    std::uint32_t target_seed = 0; // Edge and path bookkeeping kept separate from node identity.
 #ifndef NDEBUG
     std::uint64_t context = 0;
 #endif
@@ -292,8 +291,8 @@ private:
     void append(PathState&, const Segment&);
 };
 
-// Remaining scores for paths that end on the current mate (single) or
-// may also cross the spacer (any). Each excludes the current seed's score.
+// Remaining scores after the current seed. The single bound stays on this mate, while the any
+// bound permits crossing the spacer.
 struct PairedPathBounds {
 #ifdef KRINON_KEEP_LOOSE_PAIRED_BOUNDS
     static constexpr bool tight = false;
@@ -315,9 +314,9 @@ struct PairedPathBounds {
     void build(const TransitionEngine&, const std::uint64_t* successors);
 
     std::int64_t gain(const Point& a, const Point& b) const {
-        // A mate change extends both inner flanks independently. On the
-        // same mate a gap can score at most one point per new aligned base
-        // plus one junction reward, and an insertion consumes no reference.
+        // At a mate change, extend the inner flanks independently. A same-mate gap earns at most
+        // one point per newly aligned base plus one junction reward. Insertions consume read bases
+        // alone.
         if (a.mate != b.mate) return a.right + b.left + b.length;
         const auto dr = b.read_end - a.read_end, dg = b.genome_end - a.genome_end;
 #ifdef KRINON_KEEP_PAIRED_EDGE_BONUS

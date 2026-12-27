@@ -9,7 +9,7 @@ struct Resolved {
     CandidateSet candidates;
     SelectionResult selection;
     FilterDecision decision;
-    // Fixed worker-owned capacities avoid per-hit allocation and unbounded size-class retention.
+    // Fixed worker-owned buffers bound retained memory and provide reusable storage for each hit.
     std::array<AlignmentCandidate, max_candidates> spare;
     Resolved();
     void reset();

@@ -17,8 +17,8 @@ public:
     virtual const SeedDeliveryContract& outputContract() const noexcept = 0;
     virtual Result<std::unique_ptr<StageWorkspace>> createWorkspace(
         const CompatibilityLimits&, const WorkspaceBudget&) const = 0;
-    // Reference and SeedSearchPlan were frozen at bind(); they cannot change per call.
-    // Caller supplies this finder's workspace and a prepared MappingRead.
+    // bind() fixes the reference and SeedSearchPlan for the finder's lifetime. Each call supplies
+    // its matching workspace and a prepared MappingRead.
     virtual Status find(const MappingRead&, StageWorkspace&, SeedBatch& out) const = 0;
     // Only krinon-window-v1 may consume this reduced stream. An ordinary
     // finder still delivers every seed, irrespective of the window bin size.

@@ -21,7 +21,7 @@ struct SeedTraceSummary {
 };
 struct SeedTrace {
     std::vector<SeedTraceRecord> pieces;
-    SeedTraceSummary summary; // Encoded as a versioned BackendTrace, never required by window.
+    SeedTraceSummary summary; // Optional versioned BackendTrace for diagnostics.
 };
 } // namespace star_compat
 

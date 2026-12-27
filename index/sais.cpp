@@ -7,9 +7,8 @@
 namespace krinon::star2711b {
 namespace {
 
-// Induced sorting, including the unique zero sentinel. The reduced LMS string is
-// recursively sorted by the same procedure. This does not rely on Krinon's packed
-// array allocation or its in-place sentinel arithmetic.
+// Induced sorting includes a unique zero sentinel and recursively sorts the reduced LMS string.
+// This implementation owns its storage and sentinel handling.
 template<class Symbol>
 std::vector<std::uint32_t> sais(std::span<const Symbol> symbols, std::int32_t upper) {
     constexpr auto vacant = std::numeric_limits<std::uint32_t>::max();

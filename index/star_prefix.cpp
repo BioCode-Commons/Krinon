@@ -68,9 +68,8 @@ StarPrefixIndex::StarPrefixIndex(std::uint32_t bases, std::uint64_t genome_lengt
         return p<real || (p>=real+20 && p<2*real+20);
     };
     auto range=legacy.begin();
-    // The legacy table is an acceleration hint for construction: every full
-    // ACGT prefix is already a contiguous SA range. Gaps are inspected as in
-    // genomeSAindexChunk, so short prefixes and N flags are not discarded.
+    // Full ACGT prefixes occupy contiguous suffix ranges. The legacy table accelerates
+    // construction. Inspect gaps as in genomeSAindexChunk to preserve short prefixes and N flags.
     for (std::uint64_t rank=0;rank<sa.size();) {
         std::uint64_t code, following;
         unsigned length;
@@ -93,10 +92,9 @@ StarPrefixIndex::StarPrefixIndex(std::uint32_t bases, std::uint64_t genome_lengt
             }
         }
         for (unsigned level=length;level<bases;++level) {
-            // STAR marks the preceding valid prefix when suffixes containing
-            // N follow it. An empty level has no preceding valid entry.
-            // sjdbBuildIndex retains the original genome's N flag even if
-            // a newly inserted junction prefix is now closer to that N run.
+            // STAR marks the preceding valid prefix when suffixes containing N follow it. This
+            // requires a valid entry at the current level. sjdbBuildIndex preserves the original N
+            // flag even if an inserted junction prefix lies closer to that N run.
             if (has_genomic && genomic_next[level]) {
                 const auto i=starts_[level]+genomic_next[level]-1;
                 entries_.set(i,entries_[i]|n_mask_);
@@ -149,14 +147,13 @@ std::vector<PrefixRange> SuffixArrayIndex::prefixRanges() const {
         if (entry&prefix_index_.absentMask()) continue;
         auto first=entry&prefix_index_.rankMask();
         auto last=i+1==end ? suffixes_.size() : prefix_index_[i+1]&prefix_index_.rankMask();
-        // Retained pre-insertion N flags need not mark the immediately
-        // preceding newly inserted SJ prefix. Check the actual range tail
-        // when reconstructing the old diagnostic table; search uses SAi flags.
+        // After junction insertion, N flags still refer to the original prefixes. Inspect the
+        // actual range tail to rebuild the diagnostic table. Search uses the SAi flags directly.
         const auto tail=last>first ? prefixAt(suffixes_,last-1,ref,prefix_bases_) :
             std::pair<std::uint64_t,unsigned>{0,0};
         if ((entry&prefix_index_.nMask()) || tail.second!=prefix_bases_ || tail.first!=i-begin) {
-            // N suffixes sort after the full ACGT prefix; locate its first
-            // excluded rank without scanning a large repeated range.
+            // N suffixes follow the full ACGT prefix. Find the end of the prefix range by rank to
+            // bound the work on long repeats.
             auto lo=first, hi=last;
             while (lo<hi) {
                 const auto mid=lo+(hi-lo)/2;

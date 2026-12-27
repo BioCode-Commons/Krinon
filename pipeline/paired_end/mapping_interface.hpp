@@ -17,7 +17,7 @@ class IPairedCandidateMapper : public IStageKernel {
 public:
     virtual ~IPairedCandidateMapper() = default;
     virtual Result<std::unique_ptr<StageWorkspace>> createWorkspace(const WorkspaceBudget&) const = 0;
-    // This is a joint paired search, not two finalized single-end alignments followed by pairing.
+    // Search both mates jointly and finalize alignments at the pair level.
     virtual Status mapPair(const PairedMappingRead&, StageWorkspace&, CandidateSet& out) const = 0;
 };
 

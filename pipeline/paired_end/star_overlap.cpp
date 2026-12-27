@@ -10,9 +10,8 @@
 namespace krinon::star2711b {
 namespace {
 
-// STAR SequenceFuns.cpp::localSearchNisMM divides by matches. Bound the
-// mismatch count using the longest possible overlap, then verify the exact
-// ratio on survivors. Roundoff near an integral bound must not reject a tie.
+// STAR localSearchNisMM divides by matches. Bound mismatches using the longest possible overlap,
+// rounding conservatively to preserve ties near an integer. Check the exact ratio on survivors.
 std::size_t mismatchLimit(std::size_t length, double ratio) {
     auto limit = static_cast<std::size_t>(length * (ratio / (1.0 + ratio)));
     while (limit + 1 < length && double(limit + 1) / double(length - limit - 1) <= ratio)
@@ -25,11 +24,11 @@ std::size_t overlapStart(std::span<const BaseCode> x, std::span<const BaseCode> 
     std::size_t best = x.size(), best_matches = 0, best_mismatches = 0;
     for (std::size_t start = 0; start < x.size(); ++start) {
         const auto length = std::min(y.size(), x.size() - start);
-        // A shorter overlap can still win by tying the match count with
-        // fewer errors. Only stop at the minimum if no start qualified.
+        // A shorter overlap can tie the best match count with fewer errors. Use the minimum length
+        // until the first qualifying start, then use the best match count.
         if (length < (best_matches ? best_matches : minimum)) break;
-        // Two disjoint, unequal words guarantee at least two errors. A
-        // surviving offset still needs base checks because N never matches N.
+        // Two disjoint unequal words prove at least two errors. Check surviving offsets base by
+        // base because even N against N counts as a mismatch.
         if (limit <= 1 && length >= 8 && std::memcmp(x.data() + start, y.data(), 4) &&
             std::memcmp(x.data() + start + 4, y.data() + 4, 4))
             continue;
@@ -402,8 +401,8 @@ public:
         auto& converted = projection.converted;
         converted.generation = view.generation;
         converted.markers = std::move(candidates.markers);
-        // STAR replaces the candidates even when the new score is lower;
-        // peOv.yes records the score comparison, not whether to restore PE.
+        // STAR always adopts the new candidates. peOv.yes records the score comparison even when
+        // the merged score is lower.
         out.replaced = true;
         out.accepted = converted.best &&
                        old_score <= converted.candidates[converted.best->value].metrics.score;

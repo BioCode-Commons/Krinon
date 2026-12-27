@@ -7,8 +7,8 @@
 
 namespace krinon::star2711b::detail {
 
-// Internal construction helpers. Search/index interfaces and persisted v3
-// packing are independent of this temporary, full-width sorting workspace.
+// Sorting uses a temporary full-width workspace. The search interfaces and on-disk packing use
+// their own layouts.
 int suffixConstructionThreads(std::size_t length, int runThreadN = 0);
 std::vector<std::uint64_t> buildSuffixArraySais64(
     std::span<const std::uint8_t> symbols, int runThreadN = 0);
