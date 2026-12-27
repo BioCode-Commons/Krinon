@@ -32,7 +32,7 @@ public:
     virtual ~IReferenceService() = default;
     // Existing index annotations belong to this immutable base generation.
     virtual Result<ReferenceReady> loadBase(const ReferenceRequest&) = 0;
-    // Build sequence/metadata from FASTA without runtime annotation additions.
+    // Build the base sequence and metadata from FASTA before adding runtime annotations.
     virtual Result<ReferenceReady> buildBase(const ReferenceBuildRequest&) = 0;
     // Publish a new immutable generation; the base remains alive for old index readers.
     virtual Result<ReferenceReady> applyAnnotations(

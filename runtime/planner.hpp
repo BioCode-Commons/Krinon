@@ -1,6 +1,6 @@
 #pragma once
 
-// Reserved framework contract; see README for current implementation status.
+// The CLI assembles each read layout in runSingleSam or runPairedSam.
 
 #include <memory>
 #include "plan.hpp"
@@ -10,8 +10,7 @@ namespace krinon::star2711b {
 class SinglePassPlanner {
 public:
     explicit SinglePassPlanner(std::shared_ptr<const IExecutionAssembler>);
-    // May choose a whole-run legacy path after index-derived options are resolved.
-    // No formal alignment output is opened before this decision.
+    // The legacy planner returns a configuration error at Stage::Plan.
     Result<PlanningDecision> prepare(const RunRequest&, IReferenceService&,
         IIndexBackend&);
 private:

@@ -48,8 +48,8 @@ struct Cluster {
         ambiguous.push_back(std::move(hits));
     }
     Molecule estimate(std::span<const double> factor) const {
-        // Dense iteration state lives only for the current cluster. Keep
-        // the sparse list of ambiguous molecules and skip unobserved rows.
+        // Keep dense iteration state for the current cluster and visit the observed rows through
+        // the sparse list of ambiguous molecules.
         double total=ambiguous.size();
         std::vector<double> fixed(factor.size()),current(factor.size());
         for (auto [tr,count]:unique) {
@@ -179,8 +179,8 @@ void Transcript3p::write(const std::filesystem::path& dir,const SoloOptions& opt
             const auto key=rows[i].molecule;
             shared.clear();
             bool first=true;
-            // Intersect sorted transcript IDs across reads of the same
-            // molecule. Distances outside the fitted curve carry no evidence.
+            // Intersect sorted transcript IDs across reads of each molecule. Distances within the
+            // fitted curve contribute evidence.
             while (i<rows.size() && rows[i].molecule==key) {
                 const auto read=rows[i].read;
                 std::size_t cursor=0,kept=0;

@@ -7,8 +7,8 @@
 namespace krinon::star2711b {
 namespace {
 
-// Reframe complete fragments, without breaking pairs or changing read IDs.
-// The underlying prefetch window is independent of per-worker payload limits.
+// Reframe whole fragments while preserving mate pairs and read IDs. The prefetch window is
+// independent of worker payload limits.
 class LimitedSource final : public IReadSource {
     std::unique_ptr<IReadSource> source_;
     BatchLimits limits_;

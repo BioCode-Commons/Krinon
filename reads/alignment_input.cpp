@@ -99,8 +99,8 @@ BarcodeRead extract(std::string_view tags,const AlignmentInput& opt,const Barcod
     if (auto* names=barcode.string_labels.get()) {
         if (!split || read.sequence.size()-split!=barcode.umi_length)
             throw std::runtime_error("empty String barcode or UMI length differs from --soloUMIlen");
-        // Alignment input is serialized by the scheduler. No shared hash
-        // table or per-read mutex is needed on the counting side.
+        // The scheduler serializes alignment input, giving the counting code exclusive access to
+        // its state.
         auto [it,added]=labels.try_emplace(read.sequence.substr(0,split),labels.size());
         if (added) names->push_back(it->first);
         read.label=it->second;

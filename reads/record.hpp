@@ -13,8 +13,8 @@ inline void convertQuality(std::string& quality,int shift) {
     for (auto& c : quality) c=std::clamp(int(static_cast<unsigned char>(c))+shift,33,126);
 }
 
-// Shared by regular-file framing and streaming FASTA/FASTQ. Inputs above
-// this layer preserve the original header unless the caller asks to trim it.
+// Regular files and streaming FASTA/FASTQ share this framing. Preserve the original header by
+// default and trim on request.
 inline void prepareRecord(ReadBatch& batch,RawFragment& fragment,std::string_view separators,
                           bool capture,bool barcodes,int quality_shift,const BarcodeInput& input) {
     barcodes=barcodes || input.mate || input.smart;

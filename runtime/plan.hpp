@@ -36,7 +36,8 @@ struct LegacyRunPlan {
     std::vector<OptionDecision> option_decisions; // Includes the reason for whole-run fallback.
 };
 using PlanningDecision = std::variant<RunPlan, LegacyRunPlan>;
-// Runtime assembly may inspect full config; algorithm kernels and workspaces may not.
+// Runtime assembly resolves the full configuration into stage-specific inputs for kernels and
+// workspaces.
 class IExecutionAssembler {
 public:
     virtual ~IExecutionAssembler() = default;

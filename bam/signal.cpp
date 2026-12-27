@@ -14,8 +14,8 @@
 namespace krinon::star2711b::bam {
 namespace {
 
-// Retain equal-coverage intervals until the RPM denominator is known. This
-// avoids a second pass over the BAM and never needs a chromosome-sized array.
+// Retain runs of equal coverage until the RPM denominator is known. Memory then scales with the
+// number of intervals and the BAM reader makes a single pass.
 struct Interval { std::uint32_t begin,end; double value; };
 class Track {
     static constexpr auto close=[](std::FILE* f) noexcept { std::fclose(f); };
@@ -38,7 +38,7 @@ class Track {
 public:
     void chromosome(unsigned id) {
         flush();
-        save({id,id,0}); // Zero-length marker, even for a strand with no coverage.
+        save({id,id,0}); // Zero-length marker for every strand, including zero coverage.
     }
     void add(const double* p,unsigned n,std::uint32_t base) {
         for (unsigned i=0;i<n;) {
@@ -208,8 +208,8 @@ void writeSignal(const std::filesystem::path& file,const std::string& prefix,
         if (nh && *nh<0) throw std::runtime_error("negative NH in BAM");
         if (nh==0) continue;
         const double weight=1.0/nh.value_or(1);
-        // STAR counts NH-tagged records before excluding duplicates and
-        // selecting the requested mate. Missing NH contributes raw depth only.
+        // STAR counts NH-tagged records toward the RPM denominator before duplicate and mate
+        // filtering. Raw depth defaults to weight one when the NH tag is absent.
         if (options.rpm && nh) {
             if (*nh==1) ++unique;
             else multiple+=weight;

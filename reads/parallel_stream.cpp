@@ -159,8 +159,8 @@ class Framer {
             pos_=prefix_bytes;
             capacity_=block_bytes;
         } else {
-            // Long records may span many blocks. Grow geometrically and append
-            // the incoming payload without rescanning the lines already seen.
+            // Long records can span many blocks. Grow geometrically and resume scanning at the
+            // first new byte.
             if (capacity_-end_<next.size) {
                 capacity_=std::max(2*keep,keep+next.size);
                 auto large=std::make_shared_for_overwrite<char[]>(capacity_);

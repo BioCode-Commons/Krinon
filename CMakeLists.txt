@@ -3,7 +3,7 @@ project(KrinonRefactored VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-# Match the measured Release build unless the caller selected a configuration.
+# Release is the default for a single-configuration build. An explicit selection takes precedence.
 if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build configuration" FORCE)
     set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS Debug Release RelWithDebInfo MinSizeRel)
@@ -114,8 +114,7 @@ else()
             set(KRINON_RAPIDGZIP_CHECKED_DIR "${KRINON_RAPIDGZIP_INCLUDE_DIR}" CACHE INTERNAL "Last tested rapidgzip headers")
         endif()
         if(EXISTS "${KRINON_RAPIDGZIP_INCLUDE_DIR}/rapidgzip/ParallelGzipReader.hpp")
-            # Check the C++ reader and checksum API, not just the top-level
-            # header. Some releases require additional third-party headers.
+            # Probe the C++ reader and checksum API together. Some releases require extra headers.
             include(CheckCXXSourceCompiles)
             function(krinon_check_rapidgzip)
                 set(CMAKE_CXX_STANDARD 20)

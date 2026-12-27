@@ -22,8 +22,8 @@ void compact(std::vector<Molecule>& observations) {
     observations.resize(n);
 }
 
-// Enumerate only pairs at Hamming distance one. Small groups fit in cache
-// and need no hash table. For large groups there are at most 3L probes per UMI.
+// Enumerate pairs at Hamming distance one. Compare small groups directly in cache. Large groups
+// require at most 3L probes per UMI.
 template<class Visit>
 void neighbors(std::span<const Molecule> a,unsigned length,Visit visit) {
     if (a.size()<=64) {
@@ -173,7 +173,7 @@ Column countMolecules(std::uint64_t cell,std::vector<Molecule>& a,const SoloOpti
         countModes(a,opt,changes,result);
         return result;
     }
-    // MultiGeneUMI_CR requires one-step corrected identities, not just counts.
+    // MultiGeneUMI_CR uses the one-step corrected UMI identities as well as counts.
     std::unordered_map<std::uint32_t,Evidence> raw,corrected;
     std::unordered_map<std::uint64_t,std::uint32_t> support;
     const auto pairKey=[](Molecule m) { return (std::uint64_t(m.gene)<<32)|m.umi; };

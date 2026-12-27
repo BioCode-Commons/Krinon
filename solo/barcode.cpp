@@ -7,7 +7,7 @@
 #include <stdexcept>
 
 namespace krinon::star2711b::solo {
-// Return the unknown base's position, -1 for none, -2 for two or more.
+// Return the unknown base's position, -1 for zero unknown bases, or -2 for two or more.
 int packBarcode(std::string_view bases,std::uint64_t& value) {
     int unknown=-1;
     value=0;

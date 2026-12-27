@@ -21,8 +21,8 @@ struct VariantWork final : StageWorkspace {
 };
 
 bool sameLocation(std::span<const SamRecord> before,std::span<const SamRecord> after) {
-    // CIGARs have already been normalized by the projector. Compare the
-    // aligned blocks in fragment order, ignoring tags, MAPQ and scores.
+    // Compare the projector's normalized alignment blocks in fragment order. The comparison key
+    // consists of the aligned geometry.
     while (true) {
         while (!before.empty() && (before.front().flag&4)) before=before.subspan(1);
         while (!after.empty() && (after.front().flag&4)) after=after.subspan(1);
@@ -103,8 +103,8 @@ FragmentComputer withVariants(const SamAttributes& opt,const ReferenceMetadata& 
         if (retry) work.saved=raw;
         auto result=primary(std::move(raw),*work.original,rng);
         auto* effects=std::get_if<FragmentEffects>(&result);
-        // STAR's merged-to-pair projection transfers alignment blocks but
-        // does not transfer the single-end variant arrays.
+        // STAR projects alignment blocks from a merged read back to the pair. The single-end
+        // variant arrays remain with the merged read.
         if (!effects || effects->deferred || effects->output.disposition.chimeric || effects->output.projected_pair) return result;
         auto records=std::span(effects->output.records);
         unsigned status=0;

@@ -8,9 +8,9 @@
 
 namespace krinon::star2711b {
 
-// GTF models preserve encounter IDs and exon rows; they are not alignment candidates.
+// GTF models retain the original exon rows and IDs assigned in encounter order.
 struct GeneModel {
-    GeneId id; // Zero-based first-encounter ID; +1 only at the legacy GTF-SJ file boundary.
+    GeneId id; // Zero-based encounter ID. The legacy GTF-SJ writer adds one.
     std::string external_id, name, biotype;
 };
 struct ExonModel {
@@ -24,14 +24,14 @@ struct TranscriptModel {
     TranscriptId id;
     std::string external_id;
     Strand strand; // The first encountered transcript strand, as in STAR.
-    std::vector<std::uint64_t> exon_indices; // No implicit union of overlapping exons.
+    std::vector<std::uint64_t> exon_indices; // Overlapping exons keep separate entries.
 };
 struct AnnotationCatalog {
     std::vector<GeneModel> genes;
     std::vector<TranscriptModel> transcripts;
     std::vector<ExonModel> exons;
     std::vector<Diagnostic> diagnostics;
-    bool active; // False when the GTF path is absent or effective overhang is zero.
+    bool active; // Active with a GTF path and positive overhang.
 };
 enum class JunctionOrigin { ExistingIndex, JunctionFile, Gtf };
 struct JunctionProposal {

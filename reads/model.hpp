@@ -26,9 +26,10 @@ struct ReadBudget {
     std::uint64_t mismatch_limit; // min(abs limit, truncated fraction * sum(clipped mate lengths)).
     std::uint64_t legacy_Lread; // SE: L1. PE: L1 + 1 + L2, including one spacer.
     std::uint64_t legacy_original_pair_length;
-    std::uint64_t biological_bases; // Sum of clipped mate lengths, excluding spacer.
+    std::uint64_t biological_bases; // Sum of clipped lengths across mates.
 };
-// Normalized input for shared seed/window/selection/SJ kernels, without output records.
+// Normalized input shared by seed, window, selection and junction kernels. Projection owns the
+// output records.
 struct MappingRead {
     FragmentId fragment;
     std::vector<PreparedMate> mates; // Exactly one or two, supplied by the SE/PE preparer.

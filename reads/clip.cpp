@@ -78,8 +78,8 @@ std::size_t MateClipping::adapter3(std::string_view read) const {
     const double limit=ends[1].adapter_mismatch_fraction;
     unsigned matches=0,errors=0;
     std::size_t clipped=0;
-    // Scan backwards so the earliest position wins an exact tie. N in
-    // a read contributes neither a match nor a mismatch to STAR localSearch.
+    // Scan backwards so the earliest position wins an exact tie. STAR localSearch treats N in the
+    // read as neutral for both counts.
     const auto consider=[&](std::size_t i,unsigned m,unsigned e) {
         if (m && (m>matches || (m==matches && e<=errors)) && double(e)/m<=limit) {
             matches=m;

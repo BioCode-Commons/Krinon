@@ -61,9 +61,8 @@ struct NativeInput {
             return n;
         }
         if (finished) return 0;
-        // ISAL_GZIP consumes the wrapper, validates CRC and length, and
-        // leaves the following member in next_in. Never use 32-bit total_out
-        // as the file position: a single FASTQ member can exceed 4 GiB.
+        // ISAL_GZIP consumes the wrapper, checks CRC and length, and leaves the next member in
+        // next_in. Track file position separately because 32-bit total_out wraps at 4 GiB.
         std::size_t used=0;
         while (used<size) {
             if (!state.avail_in && !std::feof(file.get())) refill();
@@ -78,7 +77,7 @@ struct NativeInput {
             }
             if (state.block_state==ISAL_BLOCK_FINISH) {
                 if (state.avail_in<2) refill();
-                // gzread ignores trailing non-gzip data.
+                // gzread stops at the end of the last valid gzip member.
                 if (!magic()) { finished=true; break; }
                 auto* next=state.next_in;
                 const auto left=state.avail_in;
@@ -152,8 +151,8 @@ struct StreamInput::State {
 
     std::size_t readParallel(char* out,std::size_t size) {
         return parallel->read([this,&out](const auto& chunk,std::size_t offset,std::size_t count) {
-            // A decoder can omit chunks producing no output. Replay through
-            // the native decoder if any encoded range was skipped.
+            // Some chunks produce zero bytes. Replay through the native decoder when the encoded
+            // ranges leave a gap.
             if (!offset) {
                 if (chunk->encodedOffsetInBits!=next_bit)
                     throw std::runtime_error("discontinuous gzip input");
@@ -198,10 +197,10 @@ struct StreamInput::State {
                     delivered+=n;
                     return n;
                 }
-            } catch (...) { /* Replay also handles non-standard decoder exceptions. */ }
+            } catch (...) { /* Replay also handles other exception types. */ }
 
-            // Missing final footer, another member, or decoder failure. Discard
-            // any partial writes from this call and replay only prior deliveries.
+            // A truncated footer, another member or a decoder failure triggers replay. Discard
+            // partial writes from this call and replay prior deliveries.
             parallel.reset();
             while (delivered) {
                 if (stop.stop_requested()) return 0;

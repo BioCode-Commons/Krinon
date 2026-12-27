@@ -12,8 +12,7 @@ void runCellFiltering(const std::filesystem::path& input, const std::string& pre
 
 namespace {
 
-// Gene counts always use exons. Solo can additionally need full gene spans,
-// so loading the latter must not replace the exon index used for counting.
+// Gene counts use the exon index. When Solo also needs full gene spans, keep both indexes alive.
 GeneIndex loadGenes(const std::filesystem::path& annotation, const ReferenceMetadata& metadata,
                     const QuantOptions& config) {
     if (config.solo.features.empty() && !config.gene_counts && !config.transcripts.write()) return {};

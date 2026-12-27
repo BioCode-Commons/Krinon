@@ -11,7 +11,7 @@
 
 namespace krinon::star2711b {
 
-// Junction reduction intentionally uses (global start, gap), not strand or motif, as its key.
+// Group junctions by global start and gap length across all strand and motif calls.
 struct JunctionKey { GenomeOffset start; std::uint32_t gap; };
 struct JunctionObservation {
     JunctionKey key;
@@ -43,8 +43,8 @@ struct JunctionFilterTrace {
     bool support_pass, donor_distance_pass, acceptor_distance_pass, accepted;
 };
 struct FinalJunctions {
-    std::vector<JunctionAggregate> accepted; // Final start/gap order; no absent GTF-only rows.
-    std::vector<JunctionFilterTrace> trace; // Optional diagnostics, never written to SJ.out.tab.
+    std::vector<JunctionAggregate> accepted; // Observed junctions sorted by start and gap.
+    std::vector<JunctionFilterTrace> trace; // Optional diagnostics kept separate from SJ.out.tab.
 };
 Result<FragmentJunctions> collectJunctions(const MappingRead&, const CandidateSet&,
     const SelectionResult&, const FilterDecision&, const SjOutputConfig&);
@@ -53,7 +53,7 @@ public:
     JunctionAccumulator(std::uint32_t worker, const SjOutputConfig&);
     ~JunctionAccumulator();
     Status add(const FragmentJunctions&); // Called exactly once per committed fragment.
-    Result<WorkerJunctions> finish(); // Consumes the accumulator; no subsequent add.
+    Result<WorkerJunctions> finish(); // Finalization consumes the accumulator.
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

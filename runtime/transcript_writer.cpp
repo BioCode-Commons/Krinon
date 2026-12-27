@@ -171,8 +171,8 @@ void TranscriptWriter::append(std::string& out,std::span<const SamRecord> record
         }
     }
     const auto nh=projected.size()/mates;
-    // STAR consumes a draw on every genomically mapped fragment, even
-    // when it has no transcript match. Use a private engine per worker.
+    // STAR consumes one draw per genomically mapped fragment, including those with zero transcript
+    // matches. Each worker has its own engine.
     const auto primary=std::size_t(std::uniform_real_distribution<double>{}(rng_[worker])*nh);
     for (std::size_t i=0;i<projected.size();++i) {
         auto& r=projected[i];

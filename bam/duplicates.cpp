@@ -100,9 +100,8 @@ struct Winner {
     }
 };
 
-// Keep record boundaries intact while growing a group. A large chromosome
-// can be one group if a missing mate extends its right boundary to UINT32_MAX.
-// Never transiently allocate a second contiguous copy of that group.
+// Grow the group in whole-record chunks. An orphan can move its right boundary to UINT32_MAX and
+// extend the group across the chromosome. Chunked storage keeps one copy even during growth.
 class GroupBytes {
     static constexpr unsigned bits=23;
     static constexpr std::size_t capacity=1u<<bits;
@@ -131,8 +130,8 @@ public:
     }
 };
 
-// Run disjoint parts with the caller handling part zero. Propagate worker
-// errors before emitting the group. The serial path creates no threads.
+// The caller handles part zero and runs the serial case directly. Workers own disjoint parts.
+// Propagate their errors before emitting the group.
 template<class Task>
 void parallelParts(unsigned count,Task task) {
     std::vector<std::future<void>> tasks;
@@ -142,9 +141,8 @@ void parallelParts(unsigned count,Task task) {
     for (auto& worker:tasks) worker.get();
 }
 
-// Process one connected block of overlapping mate spans. Offsets, unlike
-// pointers into raw, remain valid while the block grows. Group unique pairs and
-// patch their duplicate flag in the original byte stream.
+// Process one connected block of overlapping mate spans. Offsets into raw stay valid as the block
+// grows. Group unique pairs and patch their duplicate flags in the original byte stream.
 class Group {
     const DuplicateOptions& options_;
     GroupBytes raw_;
@@ -227,8 +225,8 @@ class Group {
         winners.unmark(raw_);
     }
 
-    // Compare a short, order-preserving prefix inline. The suffix comparison
-    // remains exact for long names. Skip only a verified common prefix.
+    // Compare an order-preserving name prefix inline. Resume the exact comparison after the
+    // verified common prefix.
     struct Ordered {
         std::array<unsigned char,16> key{};
         std::size_t offset;
@@ -282,10 +280,9 @@ class Group {
     }
 
     void collapseParallel(unsigned parts) {
-        // STAR pairs consecutive entries in the *global* name order even
-        // when a record has no mate. Partition only after pairing. Equal
-        // signatures have identical first unclipped starts, so one worker
-        // owns all competing pairs and each byte is changed by at most one.
+        // STAR pairs consecutive entries in global name order, including orphan records. Partition
+        // after pairing. Equal signatures share the same first unclipped start, so one worker owns
+        // all competing pairs and each byte has a single writer.
         orderByName(parts);
         const auto pairs=mates_.size()/2;
         using Buckets=std::vector<std::vector<std::size_t>>;
@@ -318,8 +315,7 @@ public:
         const auto parts=std::min<std::size_t>(workers_,mates_.size()/8192);
         if (parts<2) collapseSerial();
         else {
-            // Large groups sort, then compress. Use the same thread budget
-            // in both phases instead of permanently reserving idle encoders.
+            // Large groups reuse the full thread budget for sorting and then for compression.
             writer.waitForCompression();
             collapseParallel(parts);
         }

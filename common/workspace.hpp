@@ -19,8 +19,8 @@ struct WorkspaceBudget {
 };
 class StageWorkspace {
 public:
-    // Execution calls require the workspace created by the same bound kernel
-    // and configuration. identity() is metadata, not a per-read runtime check.
+    // Each workspace belongs to the kernel and configuration that created it. The caller maintains
+    // this pairing across reads. identity() exposes the binding for diagnostics.
     virtual ~StageWorkspace() = default;
     virtual const WorkspaceIdentity& identity() const noexcept = 0;
     virtual void reset() noexcept = 0;
@@ -29,7 +29,7 @@ class IStageKernel {
 public:
     virtual ~IStageKernel() = default;
     virtual std::string_view backendId() const noexcept = 0;
-    // No generic factory taking ResolvedRunConfig: each stage declares its actual inputs.
+    // Each stage declares its own factory inputs.
 };
 
 } // namespace krinon::star2711b

@@ -40,12 +40,12 @@ public:
     virtual Status prepareParallel(std::uint64_t, std::uint32_t,
                                    std::uint64_t = UINT64_MAX) { return std::monostate{}; }
     virtual bool concurrentReads() const noexcept { return false; }
-    // Null batch means clean EOF; an unmatched mate EOF is a Failure.
+    // A null batch signals clean EOF. Uneven mate counts produce a Failure.
     virtual Result<std::optional<ReadBatch>> next(std::uint64_t target_bytes) = 0;
     virtual void cancel() noexcept = 0;
 };
-// Backends own only byte transport and FASTQ framing. A different IO strategy
-// can be installed without changing the read preparation or mapper.
+// Backends own byte transport and FASTQ framing. Read preparation and mapping share the same
+// interface across I/O strategies.
 std::unique_ptr<IReadSource> limitBatches(std::unique_ptr<IReadSource>,BatchLimits);
 class IReadSourceBackend {
 public:
@@ -73,7 +73,7 @@ struct RawReadPair {
 };
 struct SingleReadBatch { BatchId id; std::vector<RawSingleRead> reads; };
 struct PairedReadBatch { BatchId id; std::vector<RawReadPair> pairs; };
-Result<SingleReadBatch> takeSingleBatch(ReadBatch&&); // Reject a PE envelope before preparation.
-Result<PairedReadBatch> takePairedBatch(ReadBatch&&); // Reject incomplete or SE envelopes.
+Result<SingleReadBatch> takeSingleBatch(ReadBatch&&); // Require a single-end envelope.
+Result<PairedReadBatch> takePairedBatch(ReadBatch&&); // Require a complete pair.
 
 } // namespace krinon::star2711b

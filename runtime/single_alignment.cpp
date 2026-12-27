@@ -20,8 +20,8 @@ FragmentComputer singleComputer(std::shared_ptr<const ISingleReadPipeline> pipel
     return
         [pipeline = std::move(pipeline), preparation](RawFragment&& raw, StageWorkspace& workspace,
                                                       LegacyRandomState& rng) -> Result<FragmentEffects> {
-            // The local FASTQ source was opened with Layout::SE: it constructs
-            // exactly mate 0 with quality after validating each external record.
+            // Single-end adapters supply mate 0 with quality values, including synthetic FASTA
+            // quality.
             auto& mate = *raw.mates[0];
             auto read = prepareSingleFastq(std::move(mate.header), std::move(mate.sequence),
                                            std::move(*mate.quality), raw.id.ordinal, preparation);

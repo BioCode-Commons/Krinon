@@ -42,8 +42,8 @@ struct Inflater {
     ~Inflater() { inflateEnd(&stream); }
 };
 
-// Each work item contains whole BGZF blocks. Inflate validates each CRC and
-// uncompressed size. An empty EOF block yields no data.
+// Each work item contains whole BGZF blocks. Inflation validates the CRC and size. The EOF block
+// contributes zero bytes.
 std::string expand(std::string source) {
     Inflater decoder;
     auto& z=decoder.stream;

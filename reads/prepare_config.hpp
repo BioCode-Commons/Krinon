@@ -8,8 +8,7 @@
 
 namespace krinon::star2711b {
 
-// Config field names intentionally retain STAR parameter spelling.
-// Objects contain resolved values, not an alternative set of hard-coded defaults.
+// Field names follow STAR parameter spelling and hold values resolved by the caller.
 struct ClipEndConfig {
     std::uint64_t fixed_bases;
     std::string adapter;

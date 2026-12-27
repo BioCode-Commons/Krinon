@@ -26,8 +26,8 @@ struct CompletedBatch {
     CompletedBatch(ReadBatch& input, unsigned worker);
 };
 
-// Worker-owned reduction state for concurrent file output. Preserve SJ
-// observation order at finalization without serializing the mapping/I/O loop.
+// Each worker accumulates results while mapping and writing concurrently. Finalization restores
+// junction observation order.
 struct WorkerAlignmentReduction {
     struct JunctionBatch {
         BatchId id;
@@ -47,9 +47,8 @@ using WorkspaceFactory = std::function<Result<std::unique_ptr<StageWorkspace>>()
 using FragmentComputer = std::function<Result<FragmentEffects>(
     RawFragment&&, StageWorkspace&, LegacyRandomState&)>;
 
-// Workers submit completed batches immediately. Non-concurrent sinks use a
-// writer mutex, without waiting for any input batch number. SJ observations
-// are reduced only after workers join; they do not gate output or input.
+// Submit batches as soon as they finish. A writer mutex protects serial sinks. Reduce junction
+// observations after the workers join so mapping and output can proceed independently.
 Result<ParallelAlignReport> runParallelAlignment(
     IReadSource&, IOutputSink&, std::span<const std::byte> sam_header,
     const SjOutputConfig&, const ReferenceMetadata&, std::uint32_t threads,

@@ -16,7 +16,7 @@ inline constexpr std::uint64_t read_too_short = 999910;
 
 struct StageMarkers {
     std::uint64_t legacy_map_marker; // Retain STAR marker codes and their precedence.
-    bool normal_early_stop; // Algorithmic termination is not a process failure.
+    bool normal_early_stop; // Normal algorithmic termination for this fragment.
     std::vector<Diagnostic> diagnostics; // Includes legacy warning-and-truncation events.
 };
 

@@ -17,7 +17,7 @@ struct Chromosome {
     GenomeOffset start;
     std::uint64_t length;
 };
-// These offsets describe a stable logical coordinate system, not physical storage.
+// Stable logical coordinates shared across storage layouts.
 struct ReferenceMetadata {
     std::vector<Chromosome> chromosomes; // Preserve the compatibility reference order.
     GenomeOffset real_genome_end; // Logical end including compatibility padding.
@@ -34,7 +34,7 @@ struct SjdbEntry {
 };
 struct JunctionDatabaseView {
     std::span<const SjdbEntry> entries; // Semantic IDs, independent of physical index order.
-    std::uint64_t overhang; // Defines the compatibility search domain, not its storage layout.
+    std::uint64_t overhang; // Identifies the compatibility search domain across layouts.
 };
 class ISequenceLease {
 public:

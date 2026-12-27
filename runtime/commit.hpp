@@ -1,6 +1,6 @@
 #pragma once
 
-// Reserved framework contract; see README for current implementation status.
+// Legacy per-fragment commit interface. The alignment scheduler submits completed batches.
 
 #include <cstdint>
 #include <memory>
@@ -21,7 +21,7 @@ public:
     WorkerStatistics statistics() const;
 private:
     struct Impl;
-    std::unique_ptr<Impl> impl_; // SJ, statistics, and commit progress only; no mapping algorithms.
+    std::unique_ptr<Impl> impl_; // Tracks junctions, statistics and commit progress.
     friend Status commitFragment(FragmentEffects&&, WorkerCommitState&, OutputBatch&);
 };
 // Move-only submission is enforced by worker state; repeated fragment commits are rejected.

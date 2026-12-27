@@ -11,7 +11,7 @@ struct ReadFilterConfig;
 class ISingleReadPreparer {
 public:
     virtual ~ISingleReadPreparer() = default;
-    // Batch preparation preserves chunk-level clipping without a paired-mode branch.
+    // Batch preparation applies clipping to a whole chunk for each read layout.
     virtual Result<std::vector<PreparedSingleRead>> prepareSingleBatch(
         SingleReadBatch&&, const SinglePrepareConfig&, const ReadFilterConfig&,
         const CompatibilityLimits&) = 0;

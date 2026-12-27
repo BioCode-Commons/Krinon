@@ -36,8 +36,8 @@ struct OutputBatch {
     unsigned worker=0;
     std::uint32_t file_group=0;
 };
-// Called only when the final coordinate-ordered BAM records are emitted.
-// The callback may append binary auxiliary fields, but never owns the buffer.
+// Invoked during final coordinate-ordered BAM output. The callback borrows the buffer and may
+// append binary auxiliary fields.
 using SortedTags=std::function<void(std::uint64_t,std::string&)>;
 class IOutputSink {
 public:

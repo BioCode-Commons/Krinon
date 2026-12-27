@@ -6,6 +6,6 @@
 namespace krinon::star2711b {
 
 Result<std::vector<std::byte>> encodeSjTable(const FinalJunctions&,
-    const ReferenceMetadata&); // Exactly nine columns, no header, LF line endings.
+    const ReferenceMetadata&); // Nine tab-separated columns per row, starting at line one.
 
 } // namespace krinon::star2711b

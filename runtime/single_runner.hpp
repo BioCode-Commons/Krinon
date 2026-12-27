@@ -1,6 +1,6 @@
 #pragma once
 
-// Reserved framework contract; see README for current implementation status.
+// Legacy runner interface. run() returns a configuration error. The CLI uses runSingleSam.
 
 #include <memory>
 #include "single_plan.hpp"
@@ -17,7 +17,6 @@ public:
     void cancel() noexcept;
 private:
     struct Impl;
-    // Owns SE pipeline workspaces, per-worker RNG, commit state, and scheduler state.
     std::shared_ptr<Impl> impl_;
 };
 

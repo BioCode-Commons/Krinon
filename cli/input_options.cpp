@@ -38,8 +38,8 @@ void InputOptions::parse(std::string_view flag,int argc,char** argv,int& i) {
 
 void InputOptions::prepare(std::vector<std::string>& files,SamAttributes& attrs,bool two_pass) {
     if (!shell.empty() && !reads.command.empty()) {
-        // Keep every argument and input path separate, including whitespace
-        // and shell metacharacters. Never interpolate paths into a script.
+        // Pass each path as a literal argument so the shell preserves spaces and treats
+        // metacharacters as data.
         reads.command.insert(reads.command.begin(),{shell,"-c","exec \"$@\"","readFilesCommand"});
     }
     if (!manifest.empty()) {

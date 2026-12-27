@@ -52,8 +52,8 @@ std::shared_ptr<const ReadClipping> ClipOptions::build(unsigned mates) const {
             const auto fixed=number(Fixed,std::uint64_t{});
             const auto after=number(After,std::uint64_t{});
             const auto fraction=number(Mismatch,0.1);
-            // ClipMate disables an end without fixed clipping or an adapter.
-            // The "after" count alone does not activate that end.
+            // Fixed clipping, an adapter or CellRanger4 processing of the 3' end activates
+            // clipping. Apply the "after" count to active ends.
             if (!fixed && adapter.empty() && !(cr4_ && end==1)) continue;
             if (!config) config=std::make_shared<ReadClipping>();
             auto& m=config->mates[mate];

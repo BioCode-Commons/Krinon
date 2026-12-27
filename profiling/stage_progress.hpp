@@ -8,8 +8,8 @@
 
 namespace krinon::star2711b {
 
-// Cumulative, per-read stage timing. The current trace tools are single-threaded;
-// a future multi-worker runner should give each worker a recorder and merge rows.
+// Each recorder accumulates per-read stage times. Concurrent callers need a separate recorder for
+// each worker.
 enum class TimedStage : std::uint8_t { Seed = 0, Cluster = 1, Stitch = 2 };
 constexpr std::uint8_t timedStageBit(TimedStage stage) {
     return static_cast<std::uint8_t>(1U << static_cast<unsigned>(stage));
@@ -17,7 +17,7 @@ constexpr std::uint8_t timedStageBit(TimedStage stage) {
 
 class StageProgress {
 public:
-    // Zero disables timing; nonzero intervals below 10,000 are rounded up.
+    // Positive intervals below 10,000 round up to 10,000. Zero selects ordinary execution.
     StageProgress(std::filesystem::path path, std::uint64_t every_reads,
                   std::uint8_t available_stages);
     ~StageProgress();

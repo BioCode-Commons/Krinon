@@ -11,7 +11,7 @@ namespace krinon::star2711b::chimeric {
 
 struct Segment {
     const AlignmentCandidate* source;
-    std::uint64_t begin,end; // Half-open, in input order, without mate spacer.
+    std::uint64_t begin,end; // Half-open offsets along the concatenated mates in input order.
     unsigned strand;
 };
 

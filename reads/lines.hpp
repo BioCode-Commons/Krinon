@@ -18,8 +18,8 @@
 
 namespace krinon::star2711b {
 
-// One process per input, with a literal filename argument and no shell.
-// Ordinary gzip streams are read by zlib without launching a child.
+// Pass filenames as literal arguments to external commands, one process per input. The native gzip
+// path uses zlib in process.
 class Lines {
     using Path=std::filesystem::path;
     using Command=std::vector<std::string>;

@@ -39,8 +39,8 @@ inline std::size_t partitionIndex(std::uint64_t cell) {
 }
 constexpr auto requires_exact=std::uint64_t{1}<<63;
 
-// Use anonymous files only after a partition fills. The common case keeps
-// one compact record for each molecule, without FASTQ or alignment strings.
+// Keep one compact record per molecule in memory. Open an anonymous spill file when its partition
+// fills.
 template<class T>
 class Partition {
     static_assert(std::is_trivially_copyable_v<T>);

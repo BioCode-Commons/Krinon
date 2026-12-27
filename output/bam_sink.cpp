@@ -64,8 +64,8 @@ public:
 private:
     std::string prefix() const { return files_.outFileNamePrefix.value_or(files_.sam.string()+"."); }
     void writeUnsorted(std::string_view bytes) {
-        // All CPU work, including compression and checksums, stays on the
-        // producer. Serialize only complete compressed batches, never reads.
+        // Producers compress and checksum their own batches in parallel. Serialize writes at
+        // complete compressed batch boundaries.
         BgzfEncoder encoder(options_.compression);
         std::string compressed;
         encoder.compress(bytes, compressed);

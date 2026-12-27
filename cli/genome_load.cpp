@@ -61,8 +61,8 @@ void manageGenomeCache(const std::filesystem::path& directory, bool preload, boo
             // WILLNEED alone is advisory and typically covers only the first
             // few MiB. Read every page, with bounded temporary storage.
             ::posix_fadvise(file.fd,0,0,POSIX_FADV_SEQUENTIAL);
-            // Give each worker consecutive whole blocks. pread does not
-            // advance a shared offset. Temporary storage is bounded per worker.
+            // Each worker reads consecutive blocks with pread at explicit offsets and reuses
+            // bounded private storage.
             constexpr off_t chunk=4u<<20;
             const auto blocks=(info.st_size-1)/chunk+1;
             const unsigned parts=std::min<off_t>(std::clamp(threads,1u,32u),(blocks+15)/16);

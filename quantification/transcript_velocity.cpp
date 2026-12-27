@@ -49,9 +49,8 @@ void TranscriptIndex::velocity(std::span<const SamRecord> records,unsigned stran
         const auto first=exons_.begin()+tr.first, end=first+tr.count;
         bool exonic=false,intronic=false,span=false,valid=true;
         for (const auto& block : blocks) {
-            // With a protruding mate an interior block can cross the
-            // transcript limit even if the outer two endpoints fit.
-            // Treat it as spanning instead of indexing beyond the exons.
+            // A protruding mate can put an interior block past the transcript limit even when both
+            // endpoints fit. Classify it as spanning before looking up the exon.
             if (block.first<tr.start || block.first>=tr.end) {
                 span=true;
                 valid=!spliced;

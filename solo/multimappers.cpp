@@ -11,8 +11,8 @@ namespace {
 using Id=std::uint32_t;
 using Counts=std::vector<double>;
 
-// Store intersections contiguously so every EM iteration visits the same
-// short lists without hashing gene IDs or allocating per-molecule vectors.
+// Store intersections contiguously so each EM iteration reuses short lists of gene IDs and their
+// storage.
 struct Evidence {
     std::vector<Id> genes;
     std::vector<std::size_t> ends;

@@ -23,8 +23,7 @@ constexpr unsigned read_concurrency = 4;
 constexpr unsigned max_workers = 256;
 constexpr std::uint64_t lines_per_record = 4;
 
-// Estimate only the target batch size. Variable-length records are framed by
-// line counts, so the byte estimate never determines record boundaries.
+// Use the byte estimate to size the batch. Count lines to frame variable-length records.
 std::uint64_t recordsPerBatch(std::uint64_t target_bytes, unsigned files) {
     constexpr std::uint64_t estimated_record_bytes = 384;
     return std::clamp<std::uint64_t>(target_bytes / (files * estimated_record_bytes), 1, 4096);
@@ -36,8 +35,7 @@ Failure inputFailure(std::string message) {
 
 struct BlockData {
     std::vector<char> bytes;
-    // Offsets immediately after newlines; EOF supplies the last line ending
-    // when a nonempty final line has no trailing newline.
+    // Offsets follow each newline. EOF also terminates a final partial line.
     std::vector<std::uint32_t> ends;
 };
 
@@ -210,8 +208,8 @@ public:
     }
     bool concurrentReads() const noexcept override { return true; }
 
-    // Reserve batches in input order while allowing copies to finish out of
-    // order. When a ticket is not ready, contribute I/O or await a new prefix.
+    // Reserve batches in input order and let copies finish independently. While a ticket is
+    // pending, help with I/O or wait for the next complete prefix.
     Result<std::optional<ReadBatch>> next(std::uint64_t) override {
         Lease lease(*this);
         try {
@@ -253,8 +251,8 @@ public:
                     continue;
                 }
                 if (readNextBlock(group)) continue;
-                // Fail resource exhaustion instead of waiting forever on a
-                // batch whose lines cannot fit in the bounded input window.
+                // Report resource exhaustion when a batch exceeds the bounded input window.
+                // Waiting for more bytes would stall all workers.
                 if (readers_.load() == 0 && !copiesInFlight()) {
                     for (unsigned mate = 0; mate < mates_; ++mate) {
                         auto& file = *group.files[mate];

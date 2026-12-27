@@ -6,8 +6,8 @@
 
 namespace krinon::star2711b {
 
-// The stream owns the file when writing to disk and borrows only the
-// stream buffer when writing to stdout. Never seek or close a pipeline.
+// The stream owns disk files. For stdout it borrows the stream buffer and writes sequentially. The
+// caller manages the pipe lifetime.
 class AlignmentTarget final : public std::ostream {
     std::ofstream file_;
 public:

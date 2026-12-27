@@ -48,7 +48,7 @@ private:
     std::string semantic_id_;
     std::shared_ptr<const std::vector<BaseCode>> star_genome_;
     void identify();
-    // Loader already owns one guarded forward+SJ buffer; do not copy it.
+    // Transfer ownership of the loader's guarded forward and junction buffer.
     GenomeReferenceData(std::shared_ptr<const GenomeStorage>,
         std::vector<SjdbEntry>, std::uint64_t sjdb_overhang,
         std::shared_ptr<const std::vector<BaseCode>> genome, std::string semantic_id);

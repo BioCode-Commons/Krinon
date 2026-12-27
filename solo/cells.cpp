@@ -113,8 +113,8 @@ void emptyDrops(std::span<const Column> columns,std::size_t features,const CellF
         }
         tests.push_back({order[i],log_fac[c.total]-sum_fac+sum_log});
     }
-    // One trajectory serves every candidate at the same depth. Compare
-    // on the fly instead of storing simulations x maximum depth doubles.
+    // Share one trajectory among candidates of equal depth. Compare as it grows to keep memory
+    // independent of the product of simulation count and maximum depth.
     std::discrete_distribution<unsigned> draw(positive.begin(),positive.end());
     std::vector<unsigned> counts(positive.size()),touched;
     for (std::uint64_t sim=1;sim<=cfg.simulations;++sim) {

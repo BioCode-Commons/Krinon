@@ -135,10 +135,9 @@ void OriginalCoordinates::project(const CandidateSet& source, const SelectionRes
         }
         ++translated;
         if (diploid_) {
-            // STAR 2.7.11b collapses placements sharing the unclipped
-            // first position even when mate two has different placements.
-            // Keep the later copy on a tie. Only compare the selected hits,
-            // never the much larger set of intermediate window candidates.
+            // STAR 2.7.11b groups selected hits by unclipped first position, even across distinct
+            // mate-two placements. Keep the later copy on a tie. Restrict comparisons to the
+            // selected set to bound the work.
             const auto offset=[](const AlignmentBlock& b){return b.genome_start.value-b.read_start.value;};
             auto same=std::find_if(selected.ordered.begin(),selected.ordered.end(),[&](auto other){
                 const auto& a=list[other.candidate.value];
@@ -167,8 +166,8 @@ void OriginalCoordinates::project(const CandidateSet& source, const SelectionRes
             selected.best=out.best=hit.candidate;
         }
     }
-    // The conversion pass in STAR marks the first surviving alignment
-    // without clearing primary flags copied from the haplotype alignments.
+    // STAR marks the first survivor as primary and retains the primary flags inherited from
+    // haplotype alignments.
     if (config.outSAMprimaryFlag=="AllBestScore") {
         for (auto& hit:selected.ordered)
             hit.primary=list[hit.candidate.value].metrics.score==selected.best_score;

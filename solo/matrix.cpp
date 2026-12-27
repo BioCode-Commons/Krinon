@@ -144,7 +144,7 @@ std::ofstream reportFeature(const Path& dir,std::string_view name,const SoloOpti
     out << "Number of Reads," << run.reads
         << "\nReads With Valid Barcodes," << 1.0-double(invalid)/run.reads
         << "\nSequencing Saturation," << 1.0-double(stats[Umis])/stats[Unique];
-    // String cell labels do not have a nucleotide quality histogram.
+    // Nucleotide quality histograms apply to sequence barcodes.
     if (opt.string_labels) out << "\nQ30 Bases in CB+UMI,-nan";
     else if (!opt.smart)
         out << "\nQ30 Bases in CB+UMI," << double(q.barcode_q30)/

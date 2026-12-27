@@ -15,14 +15,13 @@ double elapsed(Clock::time_point start) {
     return std::chrono::duration<double>(Clock::now() - start).count();
 }
 
-// Workers update these counters on every read. Do not let adjacent workers
-// invalidate each other's cache line merely because profiling is enabled.
+// Align each worker's timing counters to a cache line so per-read updates stay local.
 struct alignas(64) WorkerTiming {
     SingleSamReport values;
 };
 
-// Each worker keeps reusable buffers across batches. Preserve the early-stop
-// markers even if a read never reaches window building or stitching.
+// Reuse each worker's buffers across batches. Preserve early-stop markers even when processing
+// ends before window building or stitching.
 struct ProfileWorker {
     const SingleStageProfile& stages;
     SingleSamReport& timing;
@@ -72,7 +71,7 @@ struct ProfileWorker {
     void process(RawFragment& raw, IOutputSink& sink, OutputBatch& output,
                  std::vector<FragmentJunctions>& junctions, std::vector<StatsDelta>& statistics) {
         const auto& config = stages.pipeline;
-        // Bound SE FASTQ source constructs mate 0 and its quality.
+        // The single-end input adapter supplies mate 0 and its quality.
         auto& mate = *raw.mates[0];
         const auto preparing = Clock::now();
         auto read = prepareSingleFastq(std::move(mate.header), std::move(mate.sequence),
@@ -110,8 +109,8 @@ std::vector<WorkerAlignmentReduction> SingleStageProfile::run(IReadSource& sourc
     checked(source.prepareParallel(target_batch_bytes, threads));
     const bool concurrent_input = source.concurrentReads();
     std::vector<WorkerAlignmentReduction> reductions(threads);
-    // Each worker owns its workspaces, RNG and reductions. Completed
-    // batches submit immediately; only non-concurrent sinks need a lock.
+    // Each worker owns its workspaces, RNG and reductions. Submit batches as they finish and lock
+    // serial sinks during submission.
     std::vector<WorkerTiming> timings(threads);
     std::mutex input_mutex, output_mutex, failure_mutex;
     std::atomic<bool> stopped{false};

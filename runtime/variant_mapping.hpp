@@ -5,8 +5,8 @@
 
 namespace krinon::star2711b {
 
-// Remapping can use a different pipeline (ordinary paired alignment,
-// without the optional overlap pass). Its scratch space is created lazily.
+// A separate remapping pipeline can run ordinary paired alignment. Allocate its scratch space on
+// first use.
 FragmentComputer withVariants(const SamAttributes&,const ReferenceMetadata&,WorkspaceFactory&,
                               FragmentComputer,WorkspaceFactory remap_factory={},FragmentComputer remap={});
 

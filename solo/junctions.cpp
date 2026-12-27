@@ -126,8 +126,8 @@ void JunctionCounter::count(std::size_t partition,const Barcodes& barcodes,const
             molecules.push_back({id,std::uint32_t(hit.umi),1});
         } while (i<hits.size() && (hits[i].cell&cell_mask)==cell);
         if (!molecules.empty()) columns.push_back(countMolecules(cell,molecules,opt));
-        // Without a whitelist every barcode observed before SJ filtering
-        // has a column, even when none of its junctions were retained.
+        // With unrestricted barcodes, each barcode observed before SJ filtering keeps its column
+        // even if all its junctions are filtered out.
         else if (!barcodes.known()) columns.push_back({cell});
     }
 }

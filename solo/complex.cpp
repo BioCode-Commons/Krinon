@@ -94,8 +94,8 @@ std::optional<std::size_t> ComplexBarcodes::adapterStart(std::string_view read) 
     return start;
 }
 
-// Resolve a unique nearest neighbor. Enumerating errors on a failed
-// query avoids storing an expanded whitelist for every possible edit.
+// Look for a unique nearest neighbor. Enumerate edits on demand after an exact lookup fails so the
+// whitelist stores just the original sequences.
 Match ComplexBarcodes::Part::lookup(std::string_view bases,BarcodeMatch mode) const {
     if (bases.size()>=index.size() || index[bases.size()].empty()) return {.status=NoCb};
     const auto& ids=index[bases.size()];

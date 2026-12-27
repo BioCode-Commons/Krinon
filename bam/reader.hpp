@@ -12,7 +12,7 @@ namespace krinon::star2711b::bam {
 
 struct Reference { std::string name; std::uint32_t length; };
 
-// Non-owning view of a complete length-prefixed record in BAM byte order.
+// Borrowed view of one length-prefixed BAM record in file byte order.
 class Record {
 public:
     explicit Record(std::string_view);

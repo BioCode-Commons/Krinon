@@ -7,8 +7,8 @@ namespace krinon::star2711b {
 std::vector<BaseCode> makeSyntheticJunctionSequence(
     std::span<const SjdbEntry> junctions, std::span<const BaseCode> forward,
     std::uint64_t overhang, std::span<const Chromosome> chromosomes) {
-    // Keep a fixed stride even at chromosome ends. A seed can never
-    // cross padding into the next chromosome or a different junction.
+    // Keep a fixed stride at chromosome ends. Padding separates seeds from adjacent chromosomes
+    // and junctions.
     const auto stride=2*overhang+1;
     std::vector<BaseCode> synthetic(junctions.size()*stride,BaseCode::GenomePadding);
     std::size_t c=0;

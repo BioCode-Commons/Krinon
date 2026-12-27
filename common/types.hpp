@@ -9,7 +9,7 @@
 
 namespace krinon::star2711b {
 
-// Distinct tags prevent accidental interchange of coordinates and identities.
+// Distinct types keep coordinate systems and identities separate.
 template<class Tag> struct U64 { std::uint64_t value; };
 using GenomeOffset = U64<struct GenomeOffsetTag>;
 using ReadOffset = U64<struct ReadOffsetTag>;
@@ -25,7 +25,7 @@ using ReferenceGeneration = U64<struct ReferenceGenerationTag>;
 using IndexGeneration = U64<struct IndexGenerationTag>;
 using OccurrenceSetId = U64<struct OccurrenceSetIdTag>;
 using OccurrenceSourceId = U64<struct OccurrenceSourceIdTag>;
-using Score = std::int32_t; // STAR intScore; do not widen floating-point expressions.
+using Score = std::int32_t; // Match STAR intScore and preserve expression precision.
 
 struct FragmentId {
     std::uint32_t file_group;

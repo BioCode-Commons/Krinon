@@ -17,11 +17,11 @@ struct SamConfig {
     bool unmapped_within, unmapped_fastx;
     std::vector<std::string> read_group_lines;
     std::vector<std::string> read_group_by_file;
-    std::string header_hd, header_pg; // User-specified HD/PG lines, not the generated STAR PG line.
+    std::string header_hd, header_pg; // HD/PG lines supplied by the user.
     std::string command_line_full, command_line_user; // Generated @PG CL and @CO respectively.
     std::string header_extra; // Exact resolved extra header bytes; empty for ordinary Fastx input.
     std::vector<std::string> extra_reference_lines; // Exact extraReferences.txt @SQ lines, in file order.
-    std::vector<std::string> header_comments; // User comment-file lines; excludes generated @CO.
+    std::vector<std::string> header_comments; // Lines from the user's comment file.
     std::uint64_t limitOutSAMoneReadBytes;
 };
 struct PairedSamConfig {

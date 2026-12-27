@@ -5,8 +5,8 @@
 
 namespace krinon::star2711b {
 
-// Krinon shares immutable packed indexes via the system's file page cache.
-// No global names, lock files or writable shared mappings are required.
+// The system page cache shares immutable packed indexes across processes through read-only file
+// mappings.
 enum class GenomeLoad { NoSharedMemory, LoadAndKeep, LoadAndRemove, LoadAndExit, Remove };
 GenomeLoad parseGenomeLoad(std::string_view mode);
 void manageGenomeCache(const std::filesystem::path& directory, bool preload, bool native,

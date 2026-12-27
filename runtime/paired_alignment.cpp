@@ -73,7 +73,7 @@ Result<PairedSamReport> runPairedSam(const PairedSamOptions& request_options) {
         if (options.junctions.two_pass) return runTwoPass(options, runPairedSam);
         options.align.startJunctionFilter();
         const bool insert = options.junctions.insert();
-        // A persistent search extension cannot be reused after a rank change.
+        // Rank changes require fresh search tables or a switch to STAR search.
 #ifdef KRINON_KEEP_STAR_INSERT_SEARCH
         if (insert) options.mapping_backends.seed = "star";
 #endif

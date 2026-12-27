@@ -10,8 +10,8 @@ namespace krinon::star2711b::solo {
 
 using ReadFlags=std::array<std::uint16_t,featureNames.size()>;
 
-// Per-fragment evidence survives delayed barcode correction. Only the
-// requested gene features get counters, including reads without a gene.
+// Keep per-fragment evidence through delayed barcode correction. Count each requested gene
+// feature, including reads assigned to zero genes.
 class CellStats {
 public:
     explicit CellStats(const SoloOptions& options) : opt_(options) {}

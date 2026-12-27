@@ -11,9 +11,9 @@ public:
         const AnnotationConfig&) override;
 };
 
-// Reserved STAR compatibility contract; no implementation is installed.
 namespace star_compat {
-// Reserved adapter declaration. The product path uses reference/synthetic_junction.hpp.
+// Reserved compatibility declaration. Reference construction uses
+// reference/synthetic_junction.hpp.
 Result<std::vector<BaseCode>> makeSyntheticSequence(
     const PreparedJunctionDatabase&, const ReferenceView&);
 } // namespace star_compat

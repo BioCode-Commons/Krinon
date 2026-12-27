@@ -55,8 +55,8 @@ RecordLocation location(const char* row, std::uint32_t offset=0) {
 std::size_t sizeOf(const char* bam) { return std::size_t(word(bam))+4; }
 auto key(const RecordLocation& r) { return std::tie(r.coordinate,r.ordinal,r.suborder); }
 
-// Store the read ordinal and record index only in scratch. The BAM core
-// already carries the coordinate, so there is no second coordinate array.
+// Each scratch record adds the read ordinal and record index to the BAM payload. Its core already
+// holds the coordinate.
 struct Summary {
     std::uint64_t bytes{}, count{};
     RecordLocation lo{}, hi{};
@@ -113,9 +113,8 @@ public:
     }
 };
 
-// Reads without coordinates have a known final order. The scatter step
-// preserves that order within each input batch. Keep a small index of those
-// byte ranges, so no worker needs to sort or rewrite the entire unmapped bin.
+// The final order of unplaced reads is known. Scatter preserves it within each input batch. Index
+// the resulting byte ranges so the writer can concatenate them in order.
 class UnplacedRuns {
     struct Run {
         std::uint64_t offset, bytes, first, last;
@@ -141,8 +140,7 @@ public:
             max_bytes=std::max(max_bytes,runs_[i].bytes);
             if (i && runs_[i].first<=runs_[i-1].last) return;
         }
-        // Small memory budgets and callers without contiguous batches can
-        // still use the general recursive sorter.
+        // The general recursive sorter handles small memory budgets and fragmented batches.
         if (max_bytes>budget) return;
         source_=tail.file;
         tail.count=0;

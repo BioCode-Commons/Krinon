@@ -121,9 +121,8 @@ inline AlignmentIO openAlignmentIO(const auto& options, Layout layout, InputGrou
     return {std::move(source), std::move(sink)};
 }
 
-// Move the last pipeline owners into the scheduler. It releases them before
-// sorted BAM output starts using its memory budget. WASP may need a distinct
-// pipeline without chimeric detection or overlap refinement.
+// Transfer the last pipeline owners to the scheduler for release before sorted BAM output claims
+// its memory budget. WASP may use a separate pipeline with ordinary mapping settings.
 template <class Pipeline>
 ParallelAlignReport runWorkers(AlignmentIO& io, std::span<const std::byte> header, const auto& options,
                                FastqPreparation preparation, const ReferenceMetadata& search,
