@@ -1,9 +1,6 @@
 #!/usr/bin/env python3
-"""Compare the new seed -> window -> stitch chain with saved STAR runtime rows.
-
-The STAR rows are produced by build_star_stitch_oracle.py, from this project's
-STAR source copy. This script keeps all replay code in validation, not modules.
-"""
+"""Compare seed, window and stitching results with STAR rows produced by
+build_star_stitch_oracle.py. This validation script replays the saved rows."""
 
 import argparse
 import itertools

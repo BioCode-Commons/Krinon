@@ -1,9 +1,6 @@
 #!/usr/bin/env python3
-"""Run the module/IO/thread matrix against STAR and an unchanged product binary.
-
-On the migrated product, mmap and buffered exercise compatibility aliases for
-the same pread backend. Comparisons ignore cross-read output order.
-"""
+"""Run the backend, I/O and thread matrix with STAR and one fixed Krinon binary. The mmap and
+buffered aliases select pread. Compare output by read group."""
 
 import argparse
 import hashlib

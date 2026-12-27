@@ -145,7 +145,7 @@ void cases(const Path& dir) {
     std::filesystem::resize_file(a,0);
     std::ofstream(b)<<"@x/2\nG\n+\nJ\n";
     reject(paired_cat);
-    // A missing mate must be reported even if its peer exceeds the prefetch window.
+    // Report a truncated mate stream even when the longer input exceeds the prefetch window.
     std::filesystem::resize_file(b,(128u<<20)+1);
     paired_cat.readMapNumber=1;
     reject(paired_cat);

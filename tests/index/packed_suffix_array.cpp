@@ -54,15 +54,14 @@ int main() {
                 throw std::runtime_error("wide SA was stored as 64-bit entries");
             auto writable=PackedSuffixArray::zeroed(values.size(),width);
             for (std::size_t i=values.size();i-->0;) writable.set(i,values[i]);
-            // Overwriting must clear old bits without modifying adjacent ranks.
+            // Overwriting replaces every bit of the target rank and preserves adjacent ranks.
             for (std::size_t i=0;i<values.size();i+=2) writable.set(i,0);
             for (std::size_t i=0;i<values.size();++i)
                 if (writable[i]!=(i%2 ? values[i] : 0))
                     throw std::runtime_error("random packed writes corrupted neighboring ranks");
             const auto encoded = packed.packedBytes();
             auto owner=std::make_shared<std::vector<std::uint8_t>>(encoded.begin(),encoded.end());
-            // Mapped extension tables use the next metadata header as their
-            // readable guard; those bytes need not be zero.
+            // The next metadata header supplies readable guard bytes with arbitrary contents.
             owner->resize(owner->size()+7,0xa5);
             auto view=PackedSuffixArray::fromView(width,values.size(),*owner,owner);
             if (width==33) for (std::size_t first=0; first<values.size(); ++first) {

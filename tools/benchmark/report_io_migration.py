@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render the recorded IO migration measurements without extrapolation."""
+"""Report the measured I/O migration results for the recorded configurations."""
 import argparse
 import json
 from pathlib import Path

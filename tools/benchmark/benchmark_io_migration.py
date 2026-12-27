@@ -1,11 +1,8 @@
 #!/usr/bin/env python3
-"""Sequential SE/PE IO migration benchmark, exact output checks, owned-file cleanup.
-
-1/32 threads on the existing first 10M pairs; only 32 threads on all human reads.
-Every cell runs once. Full SAM multiset comparison uses compressed external sort,
-never a Python list of records. Restarting reuses completed cells with identical
-binaries. All timestamps, validation and cleanup are persisted in state.json.
-"""
+"""Benchmark single-end and paired-end I/O once per configuration. Use 1 and 32 threads for the
+first 10M pairs and 32 threads for the full dataset. Compare SAM multisets with a compressed
+external sort. Restarting reuses completed runs with identical binaries. Record times,
+validation results and cleanup in state.json."""
 import argparse
 import fcntl
 import hashlib

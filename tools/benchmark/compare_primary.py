@@ -58,7 +58,7 @@ def compare(reference, alternative, example_limit=10, *, unordered=False, input_
         if not unordered:
             yield from zip_longest(groups(reference), groups(alternative), fillvalue=(None, []))
             return
-        # Missing/extra names must not shift all later groups out of alignment.
+        # Resynchronize by name after a group appears in just one input.
         left, right = iter(groups(reference)), iter(groups(alternative))
         a, b = next(left, None), next(right, None)
         while a is not None or b is not None:

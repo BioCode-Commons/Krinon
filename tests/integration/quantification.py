@@ -1,4 +1,4 @@
-"""GeneCounts and barcode counting share alignments, never molecule identities."""
+"""GeneCounts counts reads. Barcode counting groups the same alignments by molecule."""
 from pathlib import Path
 import gzip
 import random
@@ -28,9 +28,9 @@ with tempfile.TemporaryDirectory() as tmp:
         (root / name).write_text("".join(
             f"@r{i}\n{s}\n+\n{'I'*len(s)}\n" for i, s in enumerate(reads)))
 
-    # The sole exact match to TCAG comes *after* a one-base error.
-    # The intronic hit contributes only to GeneFull. N and homopolymer
-    # UMIs are excluded but their cDNA reads still contribute to GeneCounts.
+    # The exact TCAG match follows a one-base error. The intronic hit contributes to GeneFull
+    # alone. Reads with N or homopolymer UMIs contribute to GeneCounts even when molecule counting
+    # filters their UMIs.
     cb = ["ACGTAGTC", "ACGTAGTC", "ACGTAGTA", "ACGTTGCA", "TCATTGCA",
           "TCAGATCG", "ACGTAAAA", "ACGTNCGA", "ACGTACTG"]
     write("barcode.fq", cb)
@@ -143,9 +143,8 @@ with tempfile.TemporaryDirectory() as tmp:
     data = (root / "Solo.out/Velocyto/raw/unspliced.mtx").read_text().splitlines()[2:]
     assert data == ["1 3 1", "1 1 1"], data
     run(*args, "--soloUMIdedup", "Exact")
-    # SmartSeq has no sequence barcode. Repeated reads in one file
-    # collapse by extended endpoints, and the same reads in a second
-    # file must remain a separate column.
+    # SmartSeq uses the input file as the cell identity. Reads with identical extended endpoints
+    # collapse within a file and occupy separate columns across files.
     (root / "manifest").write_text("reads.fq\t-\tfirst\nreads.fq\t-\tsecond\n")
     smart = ["--readFilesManifest", "manifest", "--soloType", "SmartSeq",
              "--outSAMtype", "None", "--soloCellFilter", "None", "--runThreadN", 2]
@@ -196,8 +195,8 @@ with tempfile.TemporaryDirectory() as tmp:
     summary = (root / "Solo.out/Gene/Summary.csv").read_text().splitlines()
     assert "Q30 Bases in CB+UMI,0" in summary and "Q30 Bases in RNA read,0" in summary
 
-    # A barcode in the same FASTQ is read in original coordinates even for
-    # a clipped read. The clipped region must be excluded from RNA Q30.
+    # Read the inline barcode in original coordinates. Compute RNA Q30 over the retained bases
+    # after clipping.
     embedded = ["--readFilesIn", "combined.fq", *args[3:], "--soloBarcodeMate", 1]
     combined = root / "combined.fq"
     combined.write_text("".join(
@@ -231,8 +230,8 @@ with tempfile.TemporaryDirectory() as tmp:
     write("barcode.fq", cb[:-1])
     run(*args, ok=False)
 
-    # Offline filtering uses the same set of columns, including the last
-    # nonzero column. A missing barcode or truncated matrix must be rejected.
+    # Offline filtering must cover the same columns through the final occupied column. Test error
+    # handling for an incomplete barcode list and a truncated matrix.
     run("--runMode", "soloCellFiltering", "Solo.out/Gene/raw/", "offline/",
         "--soloCellFilter", "TopCells", 0)
     for name in ("features.tsv", "barcodes.tsv", "matrix.mtx"):
@@ -269,8 +268,8 @@ with tempfile.TemporaryDirectory() as tmp:
     gtf = (root / "genes.gtf").read_text()
     other = gtf.replace('\t+\t', '\t-\t').replace('"g"', '"g2"').replace('"t"', '"u"')
     (root / "both.gtf").write_text(gtf+other)
-    # With two overlapping genes and no unique evidence, each of the
-    # two distinct UMIs contributes 0.5 to each gene, even with NoDedup.
+    # Both UMIs have equally ambiguous support for two genes. Each UMI contributes 0.5 to each
+    # gene, even with NoDedup.
     write("multi.fq", [genome[1300:1400]] * 3)
     write("mcb.fq", ["ACGTAGTC", "ACGTAGTC", "ACGTGCTA"])
     methods = ["Uniform", "Rescue", "PropUnique", "EM"]

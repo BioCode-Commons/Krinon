@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""Explain changed SAM fragments using explicit score/coverage witnesses.
-
-This is a classifier of observable selection changes, not a replacement for the
-STAR transfer and exhaustive-search oracles. Unexplained changes fail the gate.
-"""
+"""Classify observable changes in SAM selection using score and coverage evidence. The STAR
+oracles check transitions and exhaustive search separately. Each change requires an
+explanation to pass validation."""
 import argparse
 from collections import Counter
 import json
@@ -23,8 +21,8 @@ def candidates(rows):
         group = groups.setdefault(identity, {'hi': identity, 'score': int(tags['AS']), 'blocks': [], 'records': []})
         if group['score'] != int(tags['AS']):
             raise ValueError('inconsistent paired AS values')
-        # Exclude only fields changed by selection. All other fields, including
-        # nM, mate coordinates, flags, sequence and quality, remain in identity.
+        # Selection can change specific output fields. Keep nM, mate coordinates, flags, sequence,
+        # quality and all other stable fields in the identity.
         group['records'].append((str(flag & ~0x100), *row[2:4], *row[5:11],
             *sorted(tag for tag in row[11:] if tag.partition(':')[0] not in ('NH', 'HI'))))
         q, g = 0, int(row[3])

@@ -1,4 +1,4 @@
-"""Exercise BAM framing, spliced coverage and duplicate marking without external tools."""
+"""Exercise BAM framing, spliced coverage and duplicate marking using local fixtures."""
 import gzip
 from pathlib import Path
 from struct import pack, unpack_from
@@ -74,8 +74,8 @@ with tempfile.TemporaryDirectory() as tmp:
     run("--outWigType", "bedGraph", src="bad.bam", ok=False)
     run("--outWigType", "bedGraph", src="missing.bam", ok=False)
 
-    # A group spanning multiple pages, with long names, ties, multi-mappers,
-    # and missing mates that shift pairing across the sort partitions.
+    # Span multiple pages with long names, ties and multimappers. Orphan records shift pairing
+    # across sort partitions.
     from random import Random
     ids = list(range(42001))
     Random(501).shuffle(ids)

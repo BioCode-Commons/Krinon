@@ -39,7 +39,7 @@ with tempfile.TemporaryDirectory(prefix="krinon-star-cli-") as temp:
         mate.write_text("@mapped\n" + seq + "\n+\n" + "I" * 100 +
                         "\n@unmapped\n" + "N" * 100 + "\n+\n" + "I" * 100 + "\n")
     index = root / "GenomeDir"
-    # runMode need not be the first option; omitted genomeDir uses STAR's default.
+    # Place runMode after another option and exercise STAR's default genome directory.
     run("--genomeFastaFiles", fasta, "--runMode", "genomeGenerate",
         "--genomeSAindexNbases", 3, "--genomeChrBinNbits", 8, "--runThreadN", 2,
         "--sjdbGTFtagExonParentGeneType", "gene_type", "gene_biotype",
@@ -49,8 +49,8 @@ with tempfile.TemporaryDirectory(prefix="krinon-star-cli-") as temp:
                         "--genomeFastaFiles", str(fasta), "--genomeSAindexNbases", "3",
                         "--genomeChrBinNbits", "8", "--runThreadN", "2"],
                        cwd=root, check=True, capture_output=True, timeout=60)
-    # Recover original orientations and pair by flag even when the input
-    # is ordered mate 2, mate 1. Re-align the output BAM without samtools.
+    # Restore the original orientations and pair by flag with mate 2 first. Feed the generated BAM
+    # directly into the aligner for a second pass.
     sam_input = root / "query.sam"
     one = f"q\t77\t*\t0\t0\t*\t*\t0\t0\t{genome[100:200]}\t{'H'*100}\tXI:i:1\tRG:Z:keep\n"
     two = f"q\t157\t*\t0\t0\t*\t*\t0\t0\t{genome[250:350]}\t{'I'*100}\tXI:i:2\tRG:Z:keep\n"
@@ -122,9 +122,8 @@ with tempfile.TemporaryDirectory(prefix="krinon-star-cli-") as temp:
                 assert records(Path(prefix + "Aligned.out.sam")) == records(actual)
                 assert statistics(Path(prefix + "Log.final.out")) == statistics(out / "Log.final.out")
                 assert Path(prefix + "SJ.out.tab").read_bytes() == (out / "SJ.out.tab").read_bytes()
-    # A shorter mate contained in the longer one exercises the projection
-    # back to PE on both strands. One mismatching base over 100 matching
-    # bases passes the default ratio, while 1 over 99 does not.
+    # A contained mate tests overlap projection on both strands. One mismatch per 100 matches meets
+    # the default ratio. One per 99 exceeds it.
     pairs = []
     for n in (100, 101):
         a = genome[500:650]
@@ -134,7 +133,7 @@ with tempfile.TemporaryDirectory(prefix="krinon-star-cli-") as temp:
                 replacement = "N" if error == "N" else ("G" if b[30] != "G" else "T")
                 b = b[:30] + replacement + b[31:]
             pairs.extend([(a, revcomp(b)), (revcomp(b), a)])
-    pairs.append((genome[100:200], revcomp(genome[250:350])))  # no overlap
+    pairs.append((genome[100:200], revcomp(genome[250:350])))  # Disjoint mates.
     for i, mate in enumerate(mates):
         mate.write_text("".join(f"@r{j}\n{pair[i]}\n+\n{'I' * len(pair[i])}\n"
                                  for j, pair in enumerate(pairs)))
@@ -173,8 +172,6 @@ with tempfile.TemporaryDirectory(prefix="krinon-star-cli-") as temp:
         lanes[lane].write_text(
             f"@mapped/{lane+1} {lane+1}:Y:0:ABC\n{seq}\n+\n{'I'*100}\n"
             f"@unmapped/{lane+1} extra\n{'N'*100}\n+\n{'I'*100}\n")
-    # Recover original orientations and pair by flag even when the input
-    # is ordered mate 2, mate 1. Re-align the output BAM without samtools.
     sam_input = root / "query.sam"
     one = f"q\t77\t*\t0\t0\t*\t*\t0\t0\t{genome[100:200]}\t{'H'*100}\tXI:i:1\tRG:Z:keep\n"
     two = f"q\t157\t*\t0\t0\t*\t*\t0\t0\t{genome[250:350]}\t{'I'*100}\tXI:i:2\tRG:Z:keep\n"
@@ -268,8 +265,6 @@ with tempfile.TemporaryDirectory(prefix="krinon-star-cli-") as temp:
                 seq=genome[offset:offset+100]
                 if mate_number: seq=revcomp(seq)
                 out.write(f"@r{i}/{mate_number+1}\n{seq}\n+\n{'I'*100}\n")
-    # Recover original orientations and pair by flag even when the input
-    # is ordered mate 2, mate 1. Re-align the output BAM without samtools.
     sam_input = root / "query.sam"
     one = f"q\t77\t*\t0\t0\t*\t*\t0\t0\t{genome[100:200]}\t{'H'*100}\tXI:i:1\tRG:Z:keep\n"
     two = f"q\t157\t*\t0\t0\t*\t*\t0\t0\t{genome[250:350]}\t{'I'*100}\tXI:i:2\tRG:Z:keep\n"

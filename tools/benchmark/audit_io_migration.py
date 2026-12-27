@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Audit completed measurements against the agreed IO migration acceptance gates."""
+"""Audit completed I/O measurements against the benchmark's acceptance criteria."""
 import argparse
 import hashlib
 import json

@@ -178,8 +178,8 @@ int main(int argc, char** argv) {
         std::cout << "SAi entries: " << StarPrefixIndex::entryCount(native_bases)
                   << ", all presence flags and present ranks/N flags identical\n";
 
-        // Exact equality at every rank already proves membership/permutation
-        // equality to STAR. No random-access seen[] pass or sampled ranks.
+        // Exact equality to STAR at every rank proves membership and order in a single sequential
+        // pass.
         const auto ranges = index->prefixRanges();
         std::uint64_t previous_end = 0, previous_code = 0;
         bool have_previous = false;

@@ -1,5 +1,5 @@
-// Compile the implementation in this test TU to observe only internal solve(),
-// excluding the explicitly out-of-scope CandidateSet/SAM output allocation.
+// Compile the implementation into the test translation unit to measure allocations inside solve().
+// Candidate and SAM output allocation belongs to the caller.
 #include "../../stitching/krinon_stitch.cpp"
 #include "../../reads/fastq_prepare.hpp"
 #include <new>
@@ -93,7 +93,7 @@ void checkSharedSplices(const TransitionEngine& engine) {
     // The first closed block ends exactly at, then one base beyond, acceptor 180.
     check({{150,180,-2}, {180,210,1}, {270,315,0}}, false, 0);
     check({{150,181,-1}, {186,210,1}, {270,315,0}}, true, 1);
-    // Either splice chain may end first. Touching mates do not overlap.
+    // Either splice chain may end first. Touching mates have zero overlap.
     check({{105,120,1}, {180,230,0}}, true, 1);
     check({{105,120,1}, {180,210,0}, {270,300,1}, {360,380,0}}, true, 2);
     check({{310,330,1}, {390,410,0}}, true, 0);
@@ -109,8 +109,8 @@ void checkDenseBounds(const GenomeReferenceData& reference, Settings settings) {
     auto read = preparePairedFastq("@dense/1", std::string(150, 'A'), std::string(150, 'I'),
         "@dense/2", std::string(109, 'T'), std::string(109, 'I'), 0).mapping.view();
     AlignmentWindow w{};
-    // The anchor cannot extend to its left at genome coordinate zero.
-    // All subsequent roots could, but none follows it or is a legal start.
+    // Genome coordinate zero bounds the anchor's left extension. Later roots have room to extend,
+    // but the anchor is the sole legal start and ends the path.
     w.seeds.assign(8, WindowSeed{{140}, {300}, 10, 1, false, MateId::First, {}});
     w.seeds.front().genome_start.value = 0;
     w.seeds.front().anchor = true;
@@ -260,7 +260,7 @@ int main() {
             }
         }
 #endif
-        // Exhaustion must report a failure rather than silently grow/truncate.
+        // A fixed-capacity search reports exhaustion explicitly.
         WorkVector<unsigned> tiny; tiny.freeze(1); tiny.push_back(1);
         bool failed = false;
         try { tiny.push_back(2); } catch (const WorkspaceCapacity&) { failed = true; }
@@ -268,7 +268,7 @@ int main() {
         failed = false;
         try { scratch.preallocate({1, 0}); } catch (const WorkspaceCapacity&) { failed = true; }
         if (!failed) throw std::runtime_error("insufficient workspace budget accepted");
-        // Oversize input reaches the production Capacity catch, with no partial output.
+        // Oversize input triggers the production Capacity handler and leaves the output empty.
         const auto api = std::get<std::shared_ptr<const ISingleStitcher>>(makeKrinonSingleStitcher(reference));
         SingleStitchConfig config{c, {false, false}};
         config.common.alignTranscriptsPerReadNmax = 10000;

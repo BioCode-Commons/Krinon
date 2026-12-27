@@ -50,8 +50,8 @@ template<class Worker> void parallel(unsigned threads, Worker work) {
     for (const auto& error : errors) if (error) std::rethrow_exception(error);
 }
 
-// Stage both files and immutable reference links together. A concurrent
-// publisher cannot replace the target or expose just one finished file.
+// Stage both files and the immutable reference links together. Publish the directory atomically so
+// concurrent publishers see one complete result.
 struct Publication {
     fs::path staging;
     explicit Publication(const fs::path& output) {
@@ -211,8 +211,8 @@ struct Plan {
             bound = n;
         }
         if (!slots) { bound = lanes::limit; return; }
-        // Two passes avoid a per-bucket offset array and make the output
-        // independent of the number and scheduling of workers.
+        // Two passes determine bucket offsets directly and keep the output independent of worker
+        // count and scheduling.
         for (Size b = 0; b < blocks; ++b) {
             auto position = offsets[b];
             for (Size j = 0; j < rowsPerBlock; ++j) {
@@ -263,8 +263,8 @@ void writeRows(const File& out, const Plan& plan, Size rows, Size extra, unsigne
     });
 }
 
-// The old directory, unselected rows, LCP bytes and tree are copied exactly.
-// Output is streamed with pwrite, never mapped alongside the source.
+// Copy the original directory, remaining rows, LCP bytes and tree exactly. Map the source and
+// stream output through pwrite.
 void writeLayer(const fs::path& dir, const SuffixArrayIndex& core, const GenomeReferenceData& ref,
                 const KrinonSearchExtension& src, unsigned threads) {
     const auto input = src.alignedFile();

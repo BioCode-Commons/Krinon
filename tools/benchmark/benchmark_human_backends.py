@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
-"""Measure STAR, the unchanged product, and selected Krinon modules sequentially.
-
-Supply the first ten million mate records as uncompressed FASTQs. Timed runs
-finish before differential comparisons begin. Keep other benchmark jobs idle.
-The default Krinon stitch selection requires an implemented, approved DP backend.
-"""
+"""Measure STAR, Krinon and selected backends sequentially on the first ten million read pairs
+in plain FASTQ files. Run one benchmark at a time. Compare outputs after all timed runs. The
+Krinon stitcher is the default for this benchmark."""
 
 import argparse
 from collections import defaultdict

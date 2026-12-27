@@ -97,8 +97,8 @@ with tempfile.TemporaryDirectory() as tmp:
     run(*args, "--twopass1readsN", 3, ok=False)
     run(*args, "--twopassMode", "Basic", "--twopass1readsN", 0, ok=False)
     run(*args, "--sjdbFileChrStartEnd", "missing.tab", ok=False)
-    # A one-base intron is valid in SJ.out.tab. Bases outside either
-    # chromosome end must be padding, not part of another chromosome.
+    # SJ.out.tab accepts a one-base intron. Use padding beyond both chromosome ends to keep
+    # adjacent chromosomes separate.
     (root / "edge.tab").write_text(
         "chr1\t1\t1\t0\nchr1\t21\t201\t1\nchr1\t11000\t11970\t2\nchr1\t12000\t12000\t0\n")
     edge = ["--sjdbFileChrStartEnd", "edge.tab", "--sjdbOverhang", 99]
@@ -159,7 +159,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert (root/(prefix+"SJ.out.tab")).read_text().split()[:7]==["chr1","2001","6000","1","1","1","6"]
         assert "p\t6\t5\t1" in (root/(prefix+"ReadsPerGene.out.tab")).read_text()
         assert rows==align(prefix+"two.","--genomeDir",name,*report,"--twopassMode","Basic")
-    # Both the inserted sequence and the missing original bases cross one alignment block.
+    # The inserted sequence and the corresponding deletion each cross one alignment block.
     seqs=[g[50:101]+"CG"+g[101:148],g[450:501]+g[503:552]]
     (root/"changes.fq").write_text("".join(f"@r{i}\n{s}\n+\n{'I'*100}\n" for i,s in enumerate(seqs)))
     mapped=align("indel.","--genomeDir","hap","--readFilesIn","changes.fq","--genomeTransformOutput","SAM")

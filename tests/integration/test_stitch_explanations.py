@@ -31,8 +31,8 @@ class Explanations(unittest.TestCase):
         result = module.explain(change, score_range=1)
         self.assertEqual(result['reason'], 'higher_score_subset_raises_score_threshold')
         self.assertEqual(result['witnesses'][-1]['new_minimum_score'], 2)
-        # A larger actual range keeps the removed candidate eligible: do not
-        # excuse its loss merely because the best score increased.
+        # The wider score range keeps this candidate eligible even after the best score rises. Its
+        # removal must count as a loss.
         self.assertTrue(module.explain(change, score_range=2)['reason'].startswith('unexplained'))
 
     def test_lower_score_subset_addition_is_not_excused(self):

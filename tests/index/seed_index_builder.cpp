@@ -22,7 +22,7 @@ template<class T> T checked(Result<T> result) {
     return std::get<T>(std::move(result));
 }
 
-// Exercise the production row encoder without materializing all 4^14 rows.
+// Exercise the production encoder with a small subset of the 4^14 rows.
 void rows() {
     constexpr unsigned n = 4096, stride = 32;
     std::vector<std::uint32_t> positions(n);

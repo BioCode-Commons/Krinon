@@ -153,9 +153,8 @@ int main(int argc, char** argv) {
                         crossing_junction = true;
                 }
             } while (!page.end);
-            // STAR counts every matching SA suffix in multiplicity, but its
-            // junction projection discards synthetic hits that do not cross
-            // the donor/acceptor boundary.
+            // Multiplicity counts all matching SA suffixes. A projected junction hit must span the
+            // donor/acceptor boundary.
             if (count > piece.multiplicity)
                 throw std::runtime_error("seed cursor invented occurrences");
             std::uint64_t visited = 0;
@@ -184,8 +183,8 @@ int main(int argc, char** argv) {
                 }));
             if (calls!=unsigned(count!=0)) throw std::runtime_error("batch early stop lost hits");
         }
-        // The light anchor pass must match full projection, including donor/
-        // acceptor order and stopping between the two sides of a junction.
+        // Compare the light anchor pass with full projection, including donor and acceptor order
+        // and an early stop between them.
         for (const auto& seed : batch.seeds) {
             std::vector<std::pair<std::uint64_t, unsigned>> full, anchors;
             checked(batch.occurrences->visit(seed.occurrences, [&](const SeedHitView& hit) {
@@ -232,15 +231,15 @@ int main(int argc, char** argv) {
                     throw std::runtime_error("anchor early stop changed");
             }
         }
-        // Normal mapping reclaims exclusive storage without creating a lease
-        // control block. Retaining/cursor paths below must still be immutable.
+        // Normal mapping reclaims exclusive storage directly. Retained sources and cursors stay
+        // immutable across reuse.
         const auto* exclusive = batch.occurrences.get();
         for (unsigned iteration = 0; iteration < 3; ++iteration) {
             checked(finder->find(read, *workspace, batch));
             if (batch.occurrences.get() != exclusive)
                 throw std::runtime_error("exclusive seed source was not reused");
         }
-        // A retained source or cursor must not be recycled by the next find().
+        // The next find() must preserve retained sources and cursors.
         auto retained = batch;
         const auto retained_id = retained.occurrences->identity().source;
         auto cursor = checked(retained.occurrences->open(retained.seeds.front().occurrences));
@@ -268,17 +267,15 @@ int main(int argc, char** argv) {
             if (!std::all_of(stable.begin(), stable.end(), [](bool value) { return value; }))
                 throw std::runtime_error("concurrent lease promotion changed source identity");
         }
-        // Recycled storage must not revive an old weak lease (or mutate an
-        // observer which locks it concurrently). Releasing the last published
-        // owner ends that control block, even while its storage is cached.
+        // Storage can remain cached after its last owner releases it. The original weak lease must
+        // stay expired across reuse, including concurrent lock attempts.
         std::weak_ptr<const ISeedOccurrenceSource> old_weak = batch.occurrences;
         batch.occurrences.reset();
         if (!old_weak.expired()) throw std::runtime_error("unpublished source kept a weak lease alive");
         checked(finder->find(read, *workspace, batch));
         if (!old_weak.expired()) throw std::runtime_error("source reuse revived a weak lease");
-        // Occurrence ownership must survive workspace destruction. Concurrent
-        // workers must never generate aliasing source handles, even across ID
-        // allocation blocks and repeated searches for the same fragment.
+        // Published occurrences outlive the workspace. Source handles must remain distinct across
+        // workers, ID blocks and repeated searches for the same fragment.
         workspace.reset();
         checked(batch.occurrences->visit(batch.seeds.front().occurrences,
             [](const SeedHitView&) { return true; }));

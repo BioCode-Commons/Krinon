@@ -75,8 +75,8 @@ int main(int argc, char** argv) {
         write(dir/"empty.fq", "");
         check(memoryMappedFastqBackend(), dir);
         check(bufferedFastqBackend(), dir);
-        // Cross several mmap release boundaries. Keep an earlier batch alive
-        // while reading later data to verify that returned strings own bytes.
+        // Cross multiple input blocks. Keep an earlier batch alive to verify that returned strings
+        // own their bytes after the source buffers are reused.
         const std::string sequence(151, 'A'), quality(151, 'I');
         {
             std::ofstream output(dir/"large.fq", std::ios::binary);

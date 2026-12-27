@@ -4,8 +4,8 @@
 #include "../../stitching/krinon_state.hpp"
 #include <stdexcept>
 
-// Independent STAR transcript representation and transfer kernel. In particular
-// this does not use the graph's local transition cache or boundary bookkeeping.
+// This independent STAR transcript and transfer model computes each transition from the transcript
+// itself. It provides a reference for graph caching and boundary bookkeeping.
 inline void verifyTransitions(const krinon::star2711b::GenomeReferenceData& reference,
     const krinon::star2711b::MappingRead& read, const krinon::star2711b::AlignmentWindow& window,
     const krinon::star2711b::krinon_stitch::Settings& settings) {
@@ -78,9 +78,9 @@ inline void verifyTransitions(const krinon::star2711b::GenomeReferenceData& refe
                 reinterpret_cast<const char*>(engine.sequence.data()), genome, &expected, read.budget.mismatch_limit);
             if (settings.join_collinear_seeds && !relation.covered && from.blocks < block_capacity &&
                 from.last.mate == static_cast<unsigned>(seed.mate) && relation.read_gap == relation.genome_gap) {
-                // Explicitly approved difference: STAR short-read's 999 motif
-                // rejects ungapped stitching. Verify the new non-splice case
-                // independently by scoring just the uncovered bases and gap.
+                // The STAR short-read kernel rejects its 999 motif sentinel for equal gaps. Check
+                // Krinon's collinear transition independently by scoring the uncovered bases and
+                // gap.
                 if (score > -1000000) throw std::runtime_error("legacy ungapped rejection changed");
                 score = static_cast<int>(relation.length);
                 expected.nMatch += relation.length;
@@ -152,8 +152,8 @@ inline void verifyTransitions(const krinon::star2711b::GenomeReferenceData& refe
     }
 }
 
-// Probe every shorter/longer tail in the claimed normal interval, including
-// failures. The interval is never trusted merely because its endpoints pass.
+// Probe every shorter and longer tail in the proposed interval, including failures. Interior
+// behavior matters even when both endpoints pass.
 inline void verifyTailDomains(const krinon::star2711b::GenomeReferenceData& reference,
     const krinon::star2711b::MappingRead& read, const krinon::star2711b::AlignmentWindow& window,
     const krinon::star2711b::krinon_stitch::Settings& settings) {

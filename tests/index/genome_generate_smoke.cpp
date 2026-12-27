@@ -160,7 +160,7 @@ int main() {
                 if (table->sample(i,j)!=expected->sample(i,j))
                     throw std::runtime_error("runtime search sample differs");
         }
-        // The sidecar is optional build provenance, never a load-time check.
+        // The sidecar records optional build provenance. Loading relies on the index itself.
         {
             std::ofstream bad_checksum(request.artifact.string()+".sha256");
             bad_checksum << std::string(64,'0') << '\n';
@@ -176,12 +176,11 @@ int main() {
             good_checksum << index->identity().artifact_sha256 << '\n';
         }
         const auto splice_position = 2 * reference->storage().forward.size() + 40;
-        // SA entries are ordered by suffix content, not by their numeric position.
+        // SA ranks follow lexicographic suffix order independently of the numeric positions.
         if (!index || std::ranges::find(index->suffixArray(), splice_position) ==
             index->suffixArray().end())
             throw std::runtime_error("splice sequence missing from SAIS index");
-        // A second algorithm must produce the same STAR-normalized index and remain
-        // loadable through the default backend without knowing that algorithm.
+        // Both builders must produce the same STAR-normalized index for the default loader.
         auto alternate_request = request;
         alternate_request.artifact = directory / "index.naive-test.sa";
         SuffixArrayIndexBackend alternate(std::make_shared<NaiveSuffixArrayBuilder>());
@@ -196,8 +195,7 @@ int main() {
                            left.end == right.end;
                 }))
             throw std::runtime_error("suffix array builder substitution changed the index");
-        // A v2 artifact made from the same ranks must still load through the v3
-        // backend. This keeps existing user indexes usable after the upgrade.
+        // The current loader accepts a v2 artifact built from the same ranks.
         auto legacy_request = request;
         legacy_request.artifact = directory / "index.legacy-v2.sa";
         legacy_request.options.schema_id = "krinon-sa-v2";

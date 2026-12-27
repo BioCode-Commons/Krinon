@@ -172,9 +172,9 @@ static int verify(unsigned mate_count) {
                 }
             }
         }
-        // STAR replacement ordering: move left/right/in place, and insert
-        // after existing equal starts. The longer seed must actually overlap
-        // under STAR's endpoint test (containing an old seed is not sufficient).
+        // STAR replacement can move a seed in either direction or keep it in place. Insert after
+        // equal starts. The longer seed must meet STAR's endpoint overlap test even when it
+        // contains the old seed.
         seeds.markers = {};
         WindowConfig config{50, 9, 0, 2, 9, 4, 4, 100, 100, 0, 0};
         auto workspace = checked(builder->createWorkspace(config, reference->view(), {}, {}));

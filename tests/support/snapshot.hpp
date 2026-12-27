@@ -1,6 +1,6 @@
 #pragma once
 
-// Reserved framework contract; see README for current implementation status.
+// Diagnostic snapshots for comparing mapping stages and replaying fragment inputs.
 
 #include <cstdint>
 #include <optional>
@@ -18,9 +18,9 @@
 
 namespace krinon::star2711b {
 
-// Compute and trace advance only the supplied private RNG and workspace.
-// Trace captures extra values but must produce identical effects and RNG state.
-// Neither path commits files, SJ counts, statistics, or quality histograms.
+// Compute and trace mutate the supplied private RNG and workspace. Both return the same effects
+// and final RNG state. Trace also captures intermediate values. The caller commits files,
+// junctions, statistics and quality histograms.
 struct StageDifference {
     FragmentId fragment;
     Stage stage;
@@ -45,16 +45,16 @@ struct ReplayIdentity {
     RandomSnapshot random_before;
 };
 struct SeedHitSetSnapshot {
-    OccurrenceHandle handle; // Rebound to a new source ID when restored; not a comparison key.
+    OccurrenceHandle handle; // Restore with a fresh source ID. Compare logical values.
     std::vector<SeedHit> hits;
-    bool complete; // False for diagnostic truncation; never sufficient for an equivalence pass.
+    bool complete; // Equivalence requires a complete snapshot.
 };
 struct SeedBatchSnapshot {
     ReferenceGeneration generation;
     SeedDeliveryContract delivery;
     std::vector<SplitSegment> splits;
     std::vector<Seed> seeds;
-    std::vector<SeedHitSetSnapshot> occurrences; // Values only; no cursor, vtable, or index pointer.
+    std::vector<SeedHitSetSnapshot> occurrences; // Store the occurrence values by copy.
     std::optional<BackendTrace> native_trace;
     StageMarkers markers;
 };

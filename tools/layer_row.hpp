@@ -17,7 +17,7 @@ void encode(std::uint8_t* row, unsigned n, Tail tail) {
     for (unsigned i = 0; i < n; ++i) {
         const auto* p = tail(i);
         if (!terminal && (p[0] | p[1] | p[2] | p[3]) >= 4) {
-            // Convert the preceding complete keys without rereading the SA.
+            // Convert the preceding complete keys from the cached values.
             for (unsigned j = 0; j < i; ++j) {
                 const auto k = keys[j];
                 keys[j] = triple(k >> 6, (k >> 4) & 3, (k >> 2) & 3);

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare paired stitching traces, excluding time and STAR uninitialized bytes."""
+"""Compare the deterministic alignment fields of paired stitching traces."""
 
 import argparse
 import itertools
@@ -20,8 +20,8 @@ def normalized(row: str) -> str:
     if fields[0] == "STITCH_OUT":
         fields[-1] = "<elapsed-ns>"
     if fields[0] == "STITCH_JUNCTION" and fields[5] == "-3":
-        # STAR leaves shiftSJ uninitialized for a mate gap; those bytes are
-        # never a splice-junction output field and vary between processes.
+        # STAR sets shiftSJ for splice junctions. At a mate gap the bytes contain process-specific
+        # data, so compare them for splice events alone.
         fields[-2:] = ["<mate-gap>", "<mate-gap>"]
     return "\t".join(fields)
 

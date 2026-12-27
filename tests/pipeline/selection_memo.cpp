@@ -49,8 +49,8 @@ public:
         ++calls;
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
         if (read.view().budget.legacy_Lread == 150) {
-            // Selection skips candidate 0. The cache must preserve the
-            // non-contiguous original ordering, orientation and primary.
+            // The selected subset starts after candidate 0. Preserve the original sparse IDs,
+            // order, orientations and primary flag through a cache round trip.
             out.best = CandidateId{1};
             out.windows.push_back({WindowId{0}, {CandidateId{0}, CandidateId{2}, CandidateId{1}}});
             for (unsigned i = 0; i < 3; ++i) {

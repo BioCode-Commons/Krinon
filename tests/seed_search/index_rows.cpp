@@ -28,7 +28,7 @@ void checkRows() {
         row[2 * i] = Byte(key);
         row[2 * i + 1] = Byte(key >> 8);
     };
-    // Unused entries contain zero. They must not affect either bound.
+    // Check both bounds using zero-filled padding after the valid entries.
     put(0, 0xffff);
     for (unsigned n = 2; n <= lanes::capacity; ++n) {
         put(n - 1, 0xffff);
@@ -44,8 +44,8 @@ void checkRows() {
         check(completions.end == 65536 && completions.first == 65536 - (1u << (16 - 2 * n)),
               "upper completion boundary");
     }
-    // Compare the bracket with unsampled sorted keys. Include ties, missing
-    // keys, a query smaller than all samples and the last unsampled suffix.
+    // Compare each bracket with the full sorted keys. Include ties, queries between keys, a query
+    // below all samples and the final unsampled suffix.
     for (unsigned n = lanes::capacity + 1; n <= lanes::limit; ++n) {
         std::vector<unsigned> keys(n);
         for (unsigned i = 0; i < n; ++i) keys[i] = 257 * (i / 5 + 1);

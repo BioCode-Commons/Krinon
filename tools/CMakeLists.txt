@@ -21,7 +21,7 @@ target_link_libraries(se-sam-trace PRIVATE krinon_se)
 add_executable(krinon-build-search-extension tools/build_search_extension.cpp)
 target_link_libraries(krinon-build-search-extension PRIVATE krinon_sa_index)
 
-# Offline benchmark validation; not linked into the aligner or stage modules.
+# Standalone validation executable for offline benchmarks.
 add_executable(compare-sam-fragments tools/benchmark/compare_sam_fragments.cpp)
 target_link_libraries(compare-sam-fragments PRIVATE krinon_contracts)
 

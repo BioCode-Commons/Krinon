@@ -1,9 +1,6 @@
 #!/usr/bin/env python3
-"""Build a seed-tracing STAR in a separate source copy.
-
-This script never edits the baseline STAR tree. The copied object files allow a
-single instrumented translation unit to be rebuilt before the normal link.
-"""
+"""Build a seed-tracing STAR in a separate source copy. Reuse the copied object files and
+rebuild the instrumented translation unit before linking. The baseline tree stays intact."""
 
 import argparse
 from pathlib import Path

@@ -140,8 +140,8 @@ IndexExtensionLease checkStorage(KrinonExtensionBackend& backend,
     if (bytes != read(request.artifact))
         throw std::runtime_error("saving onto a mapped artifact changed extension bytes");
 
-    // Cut metadata, each packed payload and the LCP tail. None may produce a
-    // view whose accessor can reach beyond the mapped file.
+    // Truncate metadata, each packed payload and the LCP tail in turn. The loader must detect
+    // truncation before exposing an out-of-range accessor.
     std::vector<std::size_t> cuts{0, 7, 19};
     std::istringstream metadata(bytes, std::ios::binary);
     metadata.seekg(20);
@@ -272,8 +272,8 @@ void checkUniqueEnds(const std::filesystem::path& directory) {
     const auto clean = random(151), left = random(151), right = random(151), border = random(255);
     const auto long_read = random(510);
     const auto fasta = directory / "ends.fa";
-    // With L=151 the shortest queried piece has 40 bases. Repeat just
-    // that end without introducing another full-length occurrence.
+    // At L=151 the shortest piece spans 40 bases. Duplicate that end while preserving a unique
+    // full-length occurrence.
     {
         std::ofstream f(fasta);
         f << ">unique\n" << clean << "\n>left\n" << left << "\n>right\n" << right
@@ -459,8 +459,8 @@ void checkUniqueEnds(const std::filesystem::path& directory) {
     };
     const auto reversed = reverseComplement(clean);
 
-    // Compare the direct two-anchor projection to independent STAR visits.
-    // With 8 bases/bin the default distance includes 72 but excludes 80.
+    // Compare direct two-anchor projection with independent STAR visits. At eight bases per bin,
+    // 72 is within the default distance and 80 exceeds it.
     const WindowConfig standard{50, 3, 5, reference->starGenome().size() / 8 + 1,
                                 9, 4, 2, 10, 100, 0, 0};
     auto checkAnchors = [&](WindowConfig config) {
@@ -566,7 +566,7 @@ void checkUniqueEnds(const std::filesystem::path& directory) {
             throw std::runtime_error("first mate reused across incompatible start spacing");
     }
 
-    // Force a failure in R2 after a reusable R1. No partial state may survive.
+    // Fail R2 after a reusable R1. The next search must start with clean state.
     auto limited = search.config();
     auto first_only = preparePairedFastq("@capacity/1", clean, std::string(clean.size(), 'I'),
         "@capacity/2", std::string(151, 'N'), std::string(151, 'I'), 0);
@@ -872,7 +872,7 @@ int main(int argc, char** argv) {
         std::uint64_t tested = 0, skipped = 0;
         const auto test = [&](const MappingRead& read, const std::string& query) {
             auto status = baseline.search(read, a);
-            // Degenerate zero-length MMP is rejected by the old backend.
+            // Check the legacy searcher's handling of a zero-length maximal mappable prefix.
             if (std::holds_alternative<Failure>(status)) { ++skipped; return; }
             checked(alternative.search(read, b));
             if (snapshot(a, true) != snapshot(b, true) || !test::sameSeeds(a, b, *index, *reference))
@@ -886,9 +886,8 @@ int main(int argc, char** argv) {
             }
             ++tested;
         };
-        // Probe canonical suffixes ending at N/padding in all four physical
-        // segments, including reverse SJ text. Appending bases forces the
-        // comparison to reach the separator instead of ending with the query.
+        // Test canonical suffixes ending at N or padding in all four physical segments, including
+        // reverse SJ text. Extend the query past the separator to force a boundary comparison.
         for (const auto physical : native_index->suffixArray()) {
             const auto suffix = suffixText(*reference, physical);
             std::string query;
@@ -970,10 +969,9 @@ int main(int argc, char** argv) {
             if (snapshot(reuse_a, true) != snapshot(reuse_b, true) || !test::sameSeeds(reuse_a, reuse_b, *index, *reference))
                 throw std::runtime_error("query/prefix reuse changed seed order, counters or intervals");
         }
-        // Exercise coverage reused at later starts and in reverse coordinates.
-        // Default uncapped searches include mates, N and SJ boundaries. Capped
-        // searches use canonical single reads: the pre-existing reverse cap
-        // scheduling can cross a split and does not agree with STAR there.
+        // Exercise reuse at later starts and in reverse coordinates. Uncapped searches cover
+        // mates, N and SJ boundaries. Capped comparisons use canonical single reads because
+        // reverse cap scheduling can cross a split and diverge from STAR.
         for (const auto starts : {1u, 7u, 50u}) {
             for (const auto cap : {0u, 17u, 37u}) {
                 auto covered_config = config;

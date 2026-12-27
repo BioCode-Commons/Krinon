@@ -1,4 +1,4 @@
-"""Exercise BAM output without requiring samtools or a Python BAM module."""
+"""Verify BAM output with the local record decoder."""
 from collections import Counter
 import gzip
 from pathlib import Path

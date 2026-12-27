@@ -27,11 +27,8 @@ def gnu_sort():
 
 @contextmanager
 def sorted_sam_records(path):
-    """Yield a byte-record iterator; preserve all fields and duplicate multiplicity.
-
-    Temporary runs are compressed on the SAM filesystem, never loaded as a
-    Python list. The caller must exit the context even on an early mismatch.
-    """
+    """Yield complete records with their original multiplicities. Stream compressed temporary
+    runs on the SAM filesystem. Exit the context even after an early mismatch."""
     path=Path(path).resolve(strict=True)
     executable=gnu_sort();zstd=shutil.which('zstd')
     if not zstd:raise RuntimeError('Exact unordered SAM comparison requires zstd')

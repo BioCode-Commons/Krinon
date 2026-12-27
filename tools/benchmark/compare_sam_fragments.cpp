@@ -146,9 +146,9 @@ int verifyFastq(const char* path, const char* accession, const char* expected_co
     return 0;
 }
 namespace {
-// Exact ordinal indexing avoids sorting hundreds of GB of SAM. The index stores
-// offsets, never hashes or truncated records; every differing group is compared
-// byte-for-byte after the same permitted tag-order normalization.
+// Store byte offsets by fragment ordinal so each group can be compared in memory while the SAM
+// files stay on disk. Compare complete records, preserving duplicates and normalizing record and
+// tag order.
 class MappedSam {
 public:
     explicit MappedSam(const char* path) {

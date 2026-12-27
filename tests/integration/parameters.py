@@ -32,8 +32,8 @@ with tempfile.TemporaryDirectory() as tmp:
     files=[root/"GenomeDir"/f for f in ("reference.bin","index.sa")]
     before=[p.read_bytes() for p in files]
     run("--genomeLoad","LoadAndExit")
-    # A sparse test index exercises the last short block and parallel reads
-    # without changing the tiny reference used by the alignment assertions.
+    # A sparse index exercises parallel reads and the final short block while preserving the tiny
+    # alignment fixture.
     large = root/"preload"
     large.mkdir()
     for name,size in (("reference.bin", 65*1024*1024+17), ("index.sa", 4097)):
@@ -91,13 +91,14 @@ with tempfile.TemporaryDirectory() as tmp:
     assert (root / "GTFliftOver_1.gtf").read_text() == "".join(expected)
     assert (root / "GTFliftOver_1.gtf.unlifted").read_text() == rows[2]
 
-    # A missing value must leave the next flag untouched, even across option groups.
+    # An option expecting a value must preserve the next flag for its own parser, even across
+    # option groups.
     for flag in ("--quantMode", "--twopassMode", "--outFileNamePrefix", "--readMatesLengthsIn"):
         failed = subprocess.run([exe, flag, "--outStd", "Log"], cwd=root, capture_output=True)
         assert failed.returncode == 2
         assert failed.stderr == f"alignReads: missing value for {flag}\n".encode(), failed.stderr
 
-    # Flush long attributes without changing whitespace at the end of column 5.
+    # Flush long attributes while preserving trailing whitespace in column 5.
     tail = "\t.\t+\t.\t" + "a" * 4096 + "\n"
     (root / "in.gtf").write_text(("\told  src exon 10 29" + tail) * 160)
     run("--runMode", "liftOver", "--sjdbGTFfile", "in.gtf", "--genomeChainFiles", "test.chain")

@@ -255,8 +255,8 @@ int main() {
         text.replace(700, 300, std::string(300, 'A'));
         text.replace(1020, 2, "GT"); text.replace(1098, 2, "AG");
         text.replace(1120, 2, "CT"); text.replace(1198, 2, "AC");
-        // A short tail cannot reach the GT/AG split eight bases to its left;
-        // the same seed pair becomes stitchable after a preceding exon merge.
+        // The GT/AG split lies eight bases beyond the short tail's reach. Merging a preceding exon
+        // makes the same seed pair stitchable.
         text.replace(1610, 40, std::string(40, 'A'));
         text.replace(1620, 4, "AGGT");
         text.replace(1690, 30, std::string(30, 'A'));
@@ -817,9 +817,8 @@ int main() {
                 ++cases;
             };
             check({dead, strong, empty, weak, dead, last}, options, scores, {2,2,1,0});
-            // Three single-seed windows occupy at most three slots before
-            // the last window. A limit of 6 leaves exactly three slots:
-            // equality must still prevent pruning and stop at that window.
+            // Three singleton windows occupy at most three slots before the last window. With a
+            // limit of six, equality must preserve the capacity stop at that window.
             check({strong, weak, weak, last}, options, scores, {2,3,2,0});
             auto exact = options;
             exact.alignTranscriptsPerReadNmax = 6;
@@ -895,9 +894,8 @@ int main() {
             compareSelection(input.mapping.view(), oracle, actual, 0);
             ++cases;
         }
-        // Repeated short prefixes far beyond the true splice cannot
-        // precede its acceptor. Keep the two matching pieces, even when
-        // the annotation bonus is necessary to reach the exact cutoff.
+        // Repeated short prefixes beyond the true splice lie past its acceptor. Keep both matching
+        // pieces even when reaching the cutoff requires the annotation bonus.
         for (const unsigned count : {8u, 23u, 50u, 64u}) {
             using namespace krinon_stitch;
             const auto sequence = text.substr(100, 20) + text.substr(180, 80);
@@ -1157,8 +1155,8 @@ int main() {
             for (const unsigned variant : {0u, 1u, 2u})
             for (const bool reverse : {false, true})
             for (const unsigned copies : {1u, 2u}) {
-                // A shift at both endpoints preserves intron length but
-                // cannot refer to the same splice node.
+                // Shifting both endpoints preserves intron length and creates a distinct splice
+                // node.
                 const auto shift = unsigned(variant == 1);
                 auto first = sequence.substr(100, 20) + sequence.substr(180, 30);
                 auto second = reverseComplement(sequence.substr(105 + shift, 15) +
@@ -1270,9 +1268,8 @@ int main() {
                 throw std::runtime_error("paired score pruning lost the per-mate update");
             ++cases;
         }
-        // Only the selection-only contract can ignore an improvement to
-        // the other mate's score. Verify that capacity stops, diagnostics
-        // and random choices are identical to unpruned enumeration.
+        // The final-selection contract allows pruning a path that improves the other mate's score.
+        // Check capacity stops, diagnostics and RNG choices against exhaustive enumeration.
         {
             auto dead = strong;
             dead.alive = false;
@@ -1370,8 +1367,8 @@ int main() {
 #ifndef KRINON_RETRY_FAILED_JOINS
             if (transitions.hits != 1) throw std::runtime_error("short-tail failure was recomputed");
 #endif
-            // Rejecting a prefix on its own budget must not cache a failed
-            // join. The same pair succeeds immediately for a fresh prefix.
+            // A mismatch budget failure belongs to one prefix. The same seed pair succeeds
+            // immediately on a fresh prefix.
             auto exhausted = initialPath(window,0);
             exhausted.counts.mismatches = input.mapping.view().budget.mismatch_limit + 1;
             if (engine.join(exhausted, 1, geometry(window.seeds[0],window.seeds[1]), merged))
@@ -1388,8 +1385,8 @@ int main() {
             checked(exhaustiveReference(input.mapping.view(), windows, view, *reference, settings, oracle));
             if (snapshot(graph) != snapshot(oracle)) throw std::runtime_error("revived edge changed the exact result");
 
-            // With the STAR short-read rule the first two seeds may each
-            // extend independently but cannot create a longer tail by joining.
+            // STAR short-read scoring extends the first two seeds independently and keeps their
+            // tails separate.
             settings.join_collinear_seeds = false;
             if (engine.join(initialPath(window,0), 1, geometry(window.seeds[0],window.seeds[1]), merged))
                 throw std::runtime_error("STAR mode directly connected collinear seeds");

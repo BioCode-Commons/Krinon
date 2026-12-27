@@ -7,8 +7,8 @@ import re
 import subprocess
 import sys
 
-# Only runtime assembles the entire application. Algorithm modules consume
-# narrow value/interface headers, never runtime or another layout's pipeline.
+# Runtime assembles the application. Algorithm modules communicate through value types and stage
+# interfaces specific to their read layout.
 DEPENDENCIES = {
     "common": set(),
     "reference": {"common"},

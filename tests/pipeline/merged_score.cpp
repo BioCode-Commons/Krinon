@@ -46,8 +46,8 @@ std::string reverseComplement(std::string bases) {
 
 constexpr ScoreConfig score{-2, -5, -3, -4, -7, -3, -6, -2, 0, 5, -0.5};
 
-// Independent per-mate walk over the final projection, including both
-// observations at every shared position. Ignore the mapper's synthetic scores.
+// Score both mates independently using the final projection. Count both observations at shared
+// positions and derive every score from the aligned bases.
 void verify(const AlignmentCandidate& c, const MappingRead& pair,
             std::span<const BaseCode> genome, Score boundary_score) {
     const auto& bases = pair.encoded[c.original_read_orientation == Orientation::Forward ? 0 : 2];
@@ -110,7 +110,7 @@ int main() {
             const auto start = reverse ? length - offset - shared : offset;
             Mapper mapper;
             mapper.source.windows.push_back({WindowId{0}, {}});
-            mapper.add({}); // No covered bases.
+            mapper.add({}); // Zero covered bases.
             AlignmentCandidate full{};
             full.orientation = full.original_read_orientation = strand;
             full.metrics.matches = full.metrics.score = length;
