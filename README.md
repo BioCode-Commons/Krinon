@@ -2,9 +2,9 @@
 
 Krinon aligns single-end and paired-end RNA reads against a genome. It builds its own suffix array index, accepts STAR-style options and writes SAM, BAM, splice junctions and optional expression counts.
 
-- [架构与算法指南](../docs/ARCHITECTURE.zh-CN.md) follows a fragment from the command line to output and identifies where to change each algorithm.
-- [文件索引](FILES.zh-CN.md) and the [English file guide](FILES.md) describe individual files by directory.
-- [重构与验证报告](../docs/VALIDATION.zh-CN.md) covers the recent before-and-after tests, timing samples and remaining design constraints.
+- The [architecture and algorithm guide (Chinese)](../docs/ARCHITECTURE.zh-CN.md) follows a fragment from the command line to output and identifies where to change each algorithm.
+- The [Chinese](FILES.zh-CN.md) and [English](FILES.md) file guides describe individual files by directory.
+- The [refactoring and validation report (Chinese)](../docs/VALIDATION.zh-CN.md) covers the recent before-and-after tests, timing samples and remaining design constraints.
 
 ## Build and test
 
@@ -17,7 +17,7 @@ ctest --test-dir build --parallel 4 --output-on-failure
 build/krinon-refactored --help
 ```
 
-To check index creation and output without downloading a genome, use the bundled tiny reference and one deliberately unmappable read. The last command should print `no-map` with flag 4.
+Use the bundled reference and test read to check index creation and SAM output. The last command prints the test read's name and SAM flag 4.
 
 ```bash
 demo=$(mktemp -d)
@@ -34,7 +34,7 @@ A base index uses the built-in STAR-compatible mapping stages. Adding `krinon-se
 
 ## Historical full-dataset comparison with STAR
 
-Each program aligned 535,736,296 human single-end reads with 32 mapping threads and wrote complete SAM output including unmapped reads. Each row reports one run on the same machine. Elapsed time includes loading the existing index, alignment, writing the output and finalization. The timings exclude index construction and result comparison.
+Each program aligned 535,736,296 human single-end reads with 32 mapping threads and wrote complete SAM output including records with flag `0x4` set. Each row reports one run on the same machine. Timing started with loading the existing index and ended when the program finished writing and finalizing its output. Index construction preceded the timed run, and result comparison followed it.
 
 | Program | Total time | Speedup over STAR | Peak memory |
 | --- | ---: | ---: | ---: |
@@ -45,7 +45,7 @@ Peak memory is the maximum resident set size of the alignment process. The Relea
 
 ### Correctness report
 
-The full comparison grouped SAM records by read name, retaining secondary alignments and their order within each group. It ignored headers and the order in which different reads were written. The two Krinon builds (`master` at `2b01033` and `all-optimizations` at `bfee8a8`) agreed on every read. Both gave the following results against STAR 2.7.11b.
+The full comparison grouped SAM body records by read name and compared each group in its original order, including secondary alignments. The two Krinon builds (`master` at `2b01033` and `all-optimizations` at `bfee8a8`) agreed on every read. Both gave the following results against STAR 2.7.11b.
 
 | Result per read | Reads |
 | --- | ---: |
@@ -54,13 +54,13 @@ The full comparison grouped SAM records by read name, retaining secondary alignm
 | Same alignments, different primary among tied best hits | 41,381 |
 | Krinon primary scored one point higher | 14 |
 | Krinon found a new alignment tied for the best score | 1 |
-| Only Krinon mapped the read | 1 |
-| Both reported an unmapped read with different `AS` score tags | 5 |
+| Krinon mapped one additional read | 1 |
+| Both set flag `0x4` and reported different `AS` scores | 5 |
 | **Total** | **535,736,296** |
 
-The two programs reported the same set of alignment paths for **535,736,280 reads**. A path is defined by chromosome, start, strand and CIGAR. Krinon lost no mapped reads, reported no lower primary scores and returned no strict subsets of STAR's paths. A different primary can affect counts based on primary alignments alone.
+The two programs reported the same set of alignment paths for **535,736,280 reads**. A path is defined by chromosome, start, strand and CIGAR. Krinon mapped every read that STAR mapped, with an equal or higher primary score. For each read where the path sets differed, Krinon reported at least one additional path. A different primary can affect counts based on primary alignments alone.
 
-The default build (`8c9aad5`) in the performance table matched the audited Krinon output on **1,000,000 reads**, including all 132,192 reads with any SAM difference from STAR. The full rerun also matched the earlier Krinon record count (580,274,373), non-timing statistics and splice junction table. The per-read check of the default build covered the sample only.
+The per-read check of the default build (`8c9aad5`) covered a sample of **1,000,000 reads**, including all 132,192 reads with a SAM difference from STAR. Every sampled read matched the audited Krinon output. The full rerun also matched the earlier Krinon record count (580,274,373), alignment statistics and splice junction table.
 
 ### Benchmark setup
 
@@ -70,12 +70,12 @@ The default build (`8c9aad5`) in the performance table matched the audited Krino
 | Memory | 188.3 GiB |
 | Storage | Micron MTFDKCC3T2TGQ 3.2 TB NVMe SSD |
 | OS and build | Ubuntu 26.04 LTS x86-64, GCC 15.2.0, CMake 4.2.3 |
-| Dataset | SRR21781765, complete uncompressed R1 FASTQ (179.3 GB) |
+| Dataset | SRR21781765, complete plain-text R1 FASTQ (179.3 GB) |
 | Reference | GRCh38 primary assembly, GENCODE v50 primary assembly annotation, `sjdbOverhang=150` |
 
 ### Build commands
 
-Run the blocks in order from the root of the `master` checkout in one Bash session. Start with an empty build directory. Set `RNA_ROOT` to the directory containing `data`, `reference` and the unpacked STAR 2.7.11b distribution. The STAR binary below is the Linux x86-64 release used for the baseline.
+Run the blocks in order from the root of the `master` checkout in one Bash session. Start with a fresh build directory. Set `RNA_ROOT` to the directory containing `data`, `reference` and the extracted STAR 2.7.11b distribution. The STAR binary below is the Linux x86-64 release used for the baseline.
 
 ```bash
 set -e
@@ -93,7 +93,7 @@ STAR="$BUILD/STAR"
 install -m 755 "$RNA_ROOT/STAR-2.7.11b/bin/Linux_x86_64/STAR" "$STAR"
 ```
 
-Skip this block if both indexes and `$KI/krinon-search.ext` already exist. Use fresh index directories for a new reference. The search extension activates all three Krinon mapping stages for single-end and paired-end input.
+If both indexes and `$KI/krinon-search.ext` already exist, continue with the benchmark command. Use fresh index directories for a new reference. The search extension activates all three Krinon mapping stages for single-end and paired-end input.
 
 ```bash
 genome=(--runMode genomeGenerate --runThreadN 32
@@ -137,7 +137,7 @@ env -i PATH=/usr/bin:/bin LC_ALL=C TZ=UTC \
   --twopassMode None --peOverlapNbasesMin 0 >"$OUT/star.stdout" 2>"$OUT/star.stderr"
 ```
 
-To list differences for review without sorting both SAM files, run the indexed comparator. It ignores record and tag order, preserves duplicates and compares all field values. The detailed categories above require inspecting the differing reads.
+The indexed comparator groups records by read name and compares every field, accounting for variations in record order and tag order while preserving duplicate counts. Inspect the differing reads to assign the detailed categories above.
 
 ```bash
 "$BUILD/compare-sam-fragments" --indexed \
