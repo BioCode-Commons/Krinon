@@ -1,3 +1,4 @@
+#include "../../annotation/junction_database.hpp"
 #include "../../runtime/reference_service.hpp"
 #include "../../reference/genome.hpp"
 #include "../../index/suffix_array_index.hpp"
@@ -45,6 +46,32 @@ template<class T> T checked(Result<T> result) {
     return std::get<T>(std::move(result));
 }
 
+void checkJunctionStrands(const ReferenceView& reference, const AnnotationConfig& config) {
+    const auto plus = Strand::Plus, minus = Strand::Minus, unknown = Strand::Unknown;
+    auto check = [&](std::uint64_t begin, Strand first, Strand second, Strand expected,
+                     std::size_t winner, std::uint8_t first_priority = 20) {
+        const GenomeRange intron{GenomeOffset{begin}, GenomeOffset{begin+8}};
+        const JunctionProposal proposals[]{
+            {ChromosomeId{0}, intron, first, JunctionOrigin::Gtf, first_priority, 0, {}},
+            {ChromosomeId{0}, intron, second, JunctionOrigin::Gtf, 20, 1, {}}};
+        const auto db = checked(GenomeJunctionPreparer{}.prepare(proposals, reference, config));
+        if (db.entries.size() != 1 || db.entries.front().strand != expected ||
+            db.winning_proposal_indices != std::vector<std::uint64_t>{winner})
+            throw std::runtime_error("incorrect SJDB strand or winner at " + std::to_string(begin));
+    };
+    check(460, plus, minus, minus, 1); // CT-AC
+    check(460, minus, plus, minus, 0);
+    check(468, minus, plus, plus, 1); // GT-AG
+    check(468, plus, minus, plus, 0);
+    check(460, plus, minus, plus, 0, 30);
+    check(468, minus, plus, minus, 0, 30);
+    check(460, unknown, plus, plus, 1);
+    check(460, plus, plus, plus, 0); // no strand conflict
+    check(460, unknown, unknown, minus, 0);
+    check(476, plus, minus, unknown, 0); // noncanonical, retain the plus record
+    check(476, minus, plus, unknown, 1);
+}
+
 int main() {
     const auto directory = std::filesystem::temp_directory_path() /
         ("krinon-genome-smoke-" + std::to_string(
@@ -64,7 +91,9 @@ int main() {
         {
             std::ofstream out(fasta);
             out << ">chr1\n";
-            for (int i = 0; i < 500; ++i) out << "ACGT"[i%4];
+            for (int i = 0; i < 460; ++i) out << "ACGT"[i%4];
+            out << "CTAAAAAC" "GTAAAAAG";
+            for (int i = 476; i < 500; ++i) out << "ACGT"[i%4];
             out << '\n';
         }
         {
@@ -85,6 +114,7 @@ int main() {
         config.sjdbGTFtagExonParentGene = "gene_id";
         config.sjdbOverhang = 16;
         config.limitSjdbInsertNsj = 100;
+        checkJunctionStrands(base.lease->view(), config);
         auto annotated = checked(references.applyAnnotations(base.lease,
             ReferenceAnnotationRequest{config, directory}));
         {

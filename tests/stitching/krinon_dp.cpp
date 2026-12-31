@@ -270,6 +270,7 @@ int main() {
         text.replace(2100, 20, std::string(20, 'A'));
         text.replace(2140, 20, std::string(20, 'C'));
         text.replace(2400, 42, std::string(20, 'A') + "GG" + std::string(20, 'C'));
+        text.replace(2500, 22, std::string(20, 'A') + "CT");
         auto bases = std::make_shared<std::vector<BaseCode>>(4096, BaseCode::GenomePadding);
         for (unsigned i = 0; i < text.size(); ++i) (*bases)[i] = static_cast<BaseCode>(std::string_view("ACGT").find(text[i]));
         auto storage = std::make_shared<GenomeStorage>();
@@ -721,6 +722,111 @@ int main() {
                     throw std::runtime_error("covered single-end tie differs from STAR\n" +
                         snapshot(star) + "\n" + snapshot(actual) + "\n" + snapshot(oracle));
                 ++cases;
+            }
+        }
+        // [0,last] scores 19 before [0] scores 20. A later copy of the
+        // gapped alignment covers and removes [0] only within the score range.
+        // The middle seeds cannot finish alone because the last anchor is required.
+        for (const Score range : {0, 1}) {
+            SingleStitchConfig config{common, {}, false};
+            config.common.outFilterMultimapScoreRange = range;
+            auto sw = checked(star_single->createWorkspace(config, scores, view, limits, {}));
+            auto kw = checked(krinon_single->createWorkspace(config, scores, view, limits, {}));
+            auto raw = prepareSingleFastq("@covered-lower", std::string(20, 'A') + std::string(5, 'C'),
+                                          std::string(25, 'I'), 0).mapping.view();
+            raw.budget.mismatch_limit = 0;
+            const auto read = SingleMappingRead::fromPrepared(std::move(raw));
+            // Without a middle seed the earlier gapped path cannot remove [0].
+            // All left seeds share an endpoint, giving at most 127 chains.
+            for (const auto copies : {0u, 1u, 4u, 62u}) {
+                auto window = make_window(0, {seed(0, 2400, 20)});
+                auto middle = seed(10, 2410, 10);
+                middle.anchor = false;
+                window.seeds.resize(copies + 1, middle);
+                window.last_anchor = window.seeds.size();
+                window.seeds.push_back(seed(20, 2422, 5));
+                const WindowBatch batch{view.generation, {window}, {}};
+                CandidateSet star, actual;
+                checked(star_single->stitchSingle(read, batch, view, config, scores, *sw, star));
+                checked(krinon_single->stitchSingle(read, batch, view, config, scores, *kw, actual));
+                const auto expected = range && copies ? 19 : 20;
+                if (!star.best || star.candidates[star.best->value].metrics.score != expected ||
+                    (range && (star.candidates.size() != (copies ? 1u : 2u) || snapshot(actual) != snapshot(star))))
+                    throw std::runtime_error("lower-scoring covering path differs from STAR\n" +
+                        snapshot(star) + "\n" + snapshot(actual));
+                compareSelection(read.view(), star, actual, range);
+                ++cases;
+
+                // With a separate 21-point hit, the removed 20-point hit would
+                // be selected but its 19-point replacement falls outside the range.
+                if (range != 1 || copies != 1) continue;
+                const auto primary = make_window(1, {seed(0, 2500, 21)});
+                WindowBatch pair{view.generation, {window, primary}, {}};
+                for (const bool primary_first : {false, true}) {
+                    if (primary_first) std::swap(pair.windows[0], pair.windows[1]);
+                    checked(star_single->stitchSingle(read, pair, view, config, scores, *sw, star));
+                    checked(krinon_single->stitchSingle(read, pair, view, config, scores, *kw, actual));
+                    if (!star.best || star.candidates.size() != 2 ||
+                        star.candidates[star.best->value].metrics.score != 21 ||
+                        star.candidates[primary_first ? 1 : 0].metrics.score != 19)
+                        throw std::runtime_error("expected only the 21-point hit within selection range");
+                    compareSelection(read.view(), star, actual, range);
+                    ++cases;
+                }
+            }
+        }
+        // Mate one adds 15 points to the 20 vs 19 conflict above. Only
+        // the clipped path's original seed and the final seed are anchors.
+        // Later copies can complete the gapped pair but cannot restore the clip.
+        for (const bool selected : {false, true}) {
+            PairedStitchConfig config{common, {}, 300, 0, false, false, selected};
+            auto sw = checked(star_pair->createWorkspace(config, scores, view, limits, {}));
+            auto kw = checked(krinon_pair->createWorkspace(config, scores, view, limits, {}));
+            auto raw = preparePairedFastq("@covered-pair/1", std::string(15, 'T'), std::string(15, 'I'),
+                "@covered-pair/2", std::string(5, 'G') + std::string(20, 'T'), std::string(25, 'I'), 0).mapping.view();
+            raw.budget.mismatch_limit = 0;
+            const auto read = PairedMappingRead::fromPrepared(std::move(raw));
+            for (const auto copies : {0u, 1u, 7u}) {
+                auto window = make_window(0, {seed(0, 2220, 15), seed(16, 2400, 20, 1)});
+                window.seeds.front().anchor = false;
+                // Seven increasing ends would exceed 128 chains if same-mate
+                // collinear joins were counted in the replay bound.
+                for (unsigned i = 0; i < copies; ++i) {
+                    auto middle = seed(26, 2410, 4 + i, 1);
+                    middle.anchor = false;
+                    window.seeds.push_back(middle);
+                }
+                window.last_anchor = window.seeds.size();
+                window.seeds.push_back(seed(36, 2422, 5, 1));
+                const auto check = [&](const WindowBatch& batch, Score expected, bool singles = false) {
+                    CandidateSet star, actual;
+                    checked(star_pair->stitchPair(read, batch, view, config, scores, *sw, star));
+                    checked(krinon_pair->stitchPair(read, batch, view, config, scores, *kw, actual));
+                    if (!star.best || star.candidates[star.best->value].metrics.score != expected ||
+                        (singles && (star.candidates.size() != 3 || star.candidates[1].single_mate != MateId::Second ||
+                                     star.candidates[2].single_mate != MateId::First)) ||
+                        (!selected && snapshot(actual) != snapshot(star)))
+                        throw std::runtime_error("paired lower-scoring cover differs from STAR\n" +
+                            snapshot(star) + "\n" + snapshot(actual));
+                    compareSelection(read.view(), star, actual, config.common.outFilterMultimapScoreRange);
+                    ++cases;
+                };
+                check({view.generation, {window}, {}}, copies ? 34 : 35);
+                if (copies == 0) continue;
+
+                // A 36-point primary makes the removed 35-point pair the
+                // only potential secondary. The replacement scores 34.
+                const auto primary = make_window(1, {seed(0, 2220, 15), seed(16, 2500, 21, 1)});
+                check({view.generation, {window, primary}, {}}, 36);
+                check({view.generation, {primary, window}, {}}, 36);
+                if (copies != 1) continue;
+
+                // Neither new locus can pair. Both single-mate scores must
+                // remain eligible against their own thresholds during replay.
+                window.seeds.insert(window.seeds.begin() + 1, seed(0, 2050, 15));
+                window.seeds.insert(window.seeds.begin() + 3, seed(16, 2000, 20, 1));
+                window.last_anchor = window.seeds.size() - 1;
+                check({view.generation, {window}, {}}, 34, true);
             }
         }
         auto single_read = prepareSingleFastq("@windows", text.substr(100, 60), std::string(60, 'I'), 0);

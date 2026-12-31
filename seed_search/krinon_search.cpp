@@ -887,15 +887,13 @@ Status KrinonSeedSearch::searchKernel(const MappingRead& read, SuffixSeedSearchR
                             preparePrefixes(initial_match[source], size, stride, out.prefixes[source]);
                             prefixes_ready[source] = true;
                         }
-                        // A completed tail is the opposite query's prefix.
-                        // A reflected interval has the same coordinates, but the
-                        // opposite suffix order can change window truncation.
-                        // Only delivered multi-hits need another lookup.
+                        // A reflected prefix preserves coordinates but can change
+                        // window truncation. Restore the original suffix order for
+                        // every delivered multi-hit, even before junction insertion.
                         const auto& prefix = out.prefixes[source][start];
                         const auto offset = direction ? first : first + initial;
                         const auto count = prefix.end - prefix.begin;
-                        const bool ordered = config_.ordered_multihits && count > 1 &&
-                            count <= config_.seedMultimapNmax;
+                        const bool ordered = count > 1 && count <= config_.seedMultimapNmax;
                         const auto match = ordered ?
                             longest(sequence.subspan(origin + initial, size - initial)) :
                             Match{prefix.length, {prefix.begin, prefix.end}};

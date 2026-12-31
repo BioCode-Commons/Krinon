@@ -365,6 +365,14 @@ public:
     }
     void reset(const TransitionEngine& engine, bool direct = false) {
         direct_order = direct;
+        const auto n = engine.window.seeds.size();
+        coverage_order = CoverageOrder::Ignore;
+        if (!engine.settings.join_collinear_seeds && !engine.settings.common.chimeric &&
+            engine.settings.common.outFilterMultimapScoreRange > 0 && n <= 64) {
+            if (engine.read.mates.size() == 1) coverage_order = CoverageOrder::Check;
+            // With two seeds there is at most one complete pair.
+            else if (n >= 3) coverage_order = CoverageOrder::CheckPaired;
+        }
         if (ranking) ranking->reset();
         maximum = engine.settings.common.alignTranscriptsPerWindowNmax;
         ordered_ties = engine.read.mates.size() == 1 ? single_ordered_ties : !engine.settings.join_collinear_seeds;
@@ -380,19 +388,38 @@ public:
         };
         std::erase_if(storage, [&](const auto& old) { return !eligible(old); });
         if (!eligible(candidate)) return;
+        const auto checking = [&] {
+            return coverage_order == CoverageOrder::Check ||
+                (coverage_order == CoverageOrder::CheckPaired && candidate.mate == -1);
+        };
+        bool dominated = false;
         for (const auto& old : storage) {
             // Different mate classes have different eligibility thresholds.
             // A paired dominator can leave the final score range while its
             // single-mate subset remains eligible. Defer that comparison.
             if (old.mate != candidate.mate) continue;
             const auto shared = overlap(candidate, old);
+            // STAR can remove a higher-scoring subset when a later, lower-scoring
+            // path covers it. Graph arrival order need not match the seed order.
+            if (checking() && candidate.mapped != old.mapped) {
+                const bool smaller = candidate.mapped < old.mapped;
+                const auto& subset = smaller ? candidate : old;
+                const auto& superset = smaller ? old : candidate;
+                if (shared == subset.mapped && subset.score > superset.score && before(subset, superset))
+                    coverage_order = CoverageOrder::Replay;
+            }
             if (candidate.mapped != shared) continue;
             // STAR keeps an equally scoring subset visited after its superset.
             // Graph arrival order can differ, so compare the original seed chains.
             if (old.score > candidate.score ||
                 (old.score == candidate.score && ((!ordered_ties && old.mapped > candidate.mapped) ||
-                 !before(old, candidate)))) return;
+                 !before(old, candidate)))) {
+                // Even a discarded path may have removed an earlier subset.
+                if (!checking()) return;
+                dominated = true;
+            }
         }
+        if (dominated) return;
         std::erase_if(storage, [&](const auto& old) {
             if (old.mate != candidate.mate || old.score > candidate.score ||
                 overlap(candidate, old) != old.mapped) return false;
@@ -402,14 +429,15 @@ public:
         });
         storage.push_back(std::move(candidate));
     }
-    // Merged pairs are split and rescored. STAR checks eligibility against the head at arrival.
-    // Earlier entries keep their eligibility as the best score rises.
-    void retainMerged(FinishedPath&& candidate, const StitchCommonConfig& config, Score& mate_best) {
-        mate_best = std::max(mate_best, candidate.score);
+    // STAR tests the head at arrival. A single-mate path can also qualify
+    // against its own mate's running best. A complete pair has no such fallback.
+    void retainInOrder(FinishedPath&& candidate, const StitchCommonConfig& config, Score* mate_best) {
+        if (mate_best) *mate_best = std::max(*mate_best, candidate.score);
         if (ranking) return ranking->retain(std::move(candidate), storage, maximum);
         const Score head = storage.empty() ? 0 : storage.front().score;
+        const Score threshold = mate_best ? std::min(head, *mate_best) : head;
         if (!config.chimeric && std::int64_t(candidate.score) + config.outFilterMultimapScoreRange <
-            std::min(head, mate_best)) return;
+            threshold) return;
         for (auto it = storage.begin(); it != storage.end();) {
             const auto shared = overlap(candidate, *it);
             if (shared == candidate.mapped && candidate.score < it->score) return;
@@ -478,6 +506,7 @@ public:
     const FinishedPath& operator[](std::size_t position) const {
         return storage[ranking ? ranking->slot(position) : position];
     }
+    bool needsReplay() const { return coverage_order == CoverageOrder::Replay; }
     Score bestScore() const { return best; }
     std::size_t capacity() const { return storage.capacity(); }
     std::size_t size() const { return ranking ? ranking->size() : storage.size(); }
@@ -486,6 +515,8 @@ private:
     Score best = 0;
     bool ordered_ties = false;
     bool direct_order = false;
+    enum class CoverageOrder { Ignore, Check, CheckPaired, Replay };
+    CoverageOrder coverage_order = CoverageOrder::Ignore;
     WorkVector<FinishedPath> storage;
     std::optional<ChimericOrder> ranking;
     void* order_context = nullptr;
@@ -542,10 +573,13 @@ public:
         bool filtered(const SeedLinks& links, std::size_t n, std::size_t limit) {
             starts = links.starts;
             finishes = links.finishes;
+            std::copy_n(links.next, n, mask);
+            return fits(n, limit);
+        }
+        bool fits(std::size_t n, std::size_t limit) const {
             unsigned paths[64], total = 0;
             for (auto i = n; i-- > 0;) {
                 unsigned count = 1;
-                mask[i] = links.next[i];
                 for (auto bits = mask[i]; bits; bits &= bits - 1)
                     count += paths[std::countr_zero(bits)];
                 total += count;
@@ -626,21 +660,21 @@ public:
 #endif
     }
 
-    template<bool indexed, bool bounded = false, bool shared = false, bool merged_read = false>
+    template<bool indexed, bool bounded = false, bool shared = false, bool in_order = false>
     bool solveDirect(TransitionEngine& engine, const Successors* successors,
                      const PairedPathBounds* bounds = nullptr, std::optional<Score> selected_best = {}) {
         histories.reset(false);
         extensions.reset();
-        transitions.reset(bounded || merged_read);
+        transitions.reset(bounded || in_order);
         results.reset(engine, true);
         const auto& seeds = engine.window.seeds;
         auto anchor = engine.window.last_anchor;
-        if constexpr (merged_read) if (anchor && *anchor >= seeds.size()) anchor.reset();
+        if constexpr (in_order) if (anchor && *anchor >= seeds.size()) anchor.reset();
         FinishedPath finished;
         SharedSplices splices;
         std::uint64_t order = 0;
         unsigned attempts = 0;
-        const bool selected_only = !merged_read && selected_best.has_value();
+        const bool selected_only = !in_order && selected_best.has_value();
         auto best = selected_best.value_or(std::numeric_limits<Score>::min());
         std::int64_t single_limit[2]{};
         if (selected_only) {
@@ -671,10 +705,10 @@ public:
                     if ((!reuse_history || !selected_only) && ++attempts > paired_join_limit) return false;
                 PathState joined;
                 TailDomain domain;
-                if (!engine.join(path, j, relation, joined, bounded || merged_read ? nullptr : &domain)) return true;
+                if (!engine.join(path, j, relation, joined, bounded || in_order ? nullptr : &domain)) return true;
                 auto next = cursor;
                 bool compatible = true;
-                if constexpr (merged_read)
+                if constexpr (in_order)
                     compatible = std::int64_t(joined.score) - path.score > -1000000; // STAR dScore cutoff
                 if constexpr (shared) {
                     if (joined.blocks != path.blocks)
@@ -686,7 +720,7 @@ public:
                 // A successful join appends exactly one history node iff
                 // it opens a block. Finished candidates own their segments.
                 // Keep at most block_capacity - 1 nodes on the active path.
-                if (joined.blocks != path.blocks && (merged_read || (bounded && reuse_history) || sparse_single))
+                if (joined.blocks != path.blocks && (in_order || (bounded && reuse_history) || sparse_single))
                     histories.popDirect();
                 return complete;
             };
@@ -716,8 +750,11 @@ public:
             if constexpr (bounded)
                 if (bounds && bounds->discard<true>(path, path.last_seed, best, mate_scores, selected_only)) return true;
             if (finish(path, engine, finished, shared ? cursor.second : 0)) {
-                if constexpr (merged_read) {
-                    results.retainMerged(std::move(finished), settings.common, mate_scores[0]);
+                if constexpr (in_order) {
+                    auto* mate_best = &mate_scores[0];
+                    if (!sparse_single && !settings.common.chimeric)
+                        mate_best = finished.mate == -1 ? nullptr : &mate_scores[finished.mate];
+                    results.retainInOrder(std::move(finished), settings.common, mate_best);
                     return true;
                 }
                 finished.witness = order++;
@@ -748,12 +785,12 @@ public:
             if (!skip && !visit(visit, initialPath(engine.window, i), {})) return false;
             if (anchor == i) break;
         }
-        if constexpr (!merged_read) results.complete();
+        if constexpr (!in_order) results.complete();
         return true;
     }
     // Apply STAR's short-read checks for covered endpoints and equal diagonals. Keep every
     // remaining geometry for exhaustive search.
-    void solveMerged(TransitionEngine& engine) {
+    void solveInOrder(TransitionEngine& engine) {
         const auto n = engine.window.seeds.size();
         if (n > direct_seed_limit && n <= 64) {
             Successors successors;
@@ -772,6 +809,32 @@ public:
             settings.common.outFilterMultimapScoreRange >= 0;
     }
     void solve(TransitionEngine& engine, const SeedLinks* links = nullptr, std::optional<Score> selected_best = {}) {
+        const auto saved = mate_scores;
+        solveRanked(engine, links, selected_best);
+        if (!results.needsReplay()) return;
+
+        // Replay uses every seed, so count unfiltered chains even if the first
+        // pass used score bounds. The smallest workspace fits all 31 paths of
+        // five seeds. Larger windows must also fit the temporary insertion slot.
+        if (engine.window.seeds.size() > direct_seed_limit) {
+            Successors successors;
+            if (!sparse_single) {
+                // Paired storage grows on demand. Count all cross-mate edges,
+                // including overlaps, and exclude collinear joins within mates.
+                successors.buildPaired(engine.window, false);
+                if (!successors.fits(engine.window.seeds.size(), direct_path_limit)) return;
+                mate_scores = saved;
+                solveDirect<true, false, false, true>(engine, &successors);
+                return;
+            }
+            const auto limit = results.capacity() > settings.common.alignTranscriptsPerWindowNmax
+                ? direct_path_limit : std::min<std::size_t>(direct_path_limit, results.capacity());
+            if (!successors.build(engine.window, limit)) return;
+        }
+        mate_scores = saved;
+        solveInOrder(engine);
+    }
+    void solveRanked(TransitionEngine& engine, const SeedLinks* links, std::optional<Score> selected_best) {
         // Small seed sets can be enumerated directly. On overflow restart from
         // the same mate scores, build successful joins, then propagate distinct
         // path states in seed order. Both paths apply the same retention rules.
@@ -855,6 +918,15 @@ private:
             if (bound_applicable && settings.common.outFilterMultimapScoreRange >= 0 && engine.window.seeds.size() >= 8) {
                 estimates.build(engine, successors.mask);
                 bounds = &estimates;
+                // A pair at the selection cutoff can be removed by a later
+                // cover one score range below it. Relax only the incoming
+                // bound for replayable windows. Local best scores still apply.
+                const auto range = settings.common.outFilterMultimapScoreRange;
+                const auto& seeds = engine.window.seeds;
+                if (selected_best && *selected_best > range && range > 0 &&
+                    !settings.join_collinear_seeds && !settings.common.chimeric &&
+                    seeds.front().mate != seeds.back().mate && successors.fits(seeds.size(), direct_path_limit))
+                    *selected_best -= range;
             }
 #endif
             if (shareSplices(engine.window)
@@ -1577,7 +1649,7 @@ Status run(const MappingRead& read, const WindowBatch& windows, const ReferenceV
             // The complete mates supplied the only eligible result.
 #endif
         } else {
-            if (merged || config.chimeric) scratch.solveMerged(engine);
+            if (merged || config.chimeric) scratch.solveInOrder(engine);
             else if (exhaustive) scratch.solveExhaustive(engine);
 #ifndef KRINON_KEEP_UNSELECTED_PATHS
             else if (selected_only && prune_windows) scratch.solve(engine, links, static_cast<Score>(best));

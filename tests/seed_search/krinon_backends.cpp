@@ -731,9 +731,10 @@ void checkLcpLimit(const std::filesystem::path& directory) {
     SuffixSeedSearchResult actual, expected;
     checked(reuse.search(input.mapping.view(), actual));
     checked(reuse_baseline.search(input.mapping.view(), expected));
-    if (snapshot(actual, true) != snapshot(expected, true) ||
-        !test::sameSeeds(actual, expected, *index, *reference))
-        throw std::runtime_error("repeat prefix cutoff changed retained seeds");
+    // All retained seeds here are multi-hits. Compare direction and SA ranks
+    // directly because sorting projected coordinates hides reflected intervals.
+    if (snapshot(actual) != snapshot(expected))
+        throw std::runtime_error("repeat prefix cutoff changed retained seeds or hit order");
     std::size_t rejected = 0;
     for (const auto& table : actual.prefixes) {
         for (const auto& prefix : table) {
@@ -745,6 +746,14 @@ void checkLcpLimit(const std::filesystem::path& directory) {
         }
     }
     if (rejected == 0) throw std::runtime_error("repeat prefix cutoff was not exercised");
+
+    // A stride of 9 leaves a 31-base tail at start 4, exactly 10,000 hits.
+    auto pair = preparePairedFastq("@repeat/1", std::string(67, 'A'), std::string(67, 'I'),
+        "@repeat/2", std::string(67, 'T'), std::string(67, 'I'), 0);
+    checked(reuse.search(pair.mapping.view(), actual));
+    checked(reuse_baseline.search(pair.mapping.view(), expected));
+    if (snapshot(actual) != snapshot(expected))
+        throw std::runtime_error("paired prefix reuse changed STAR hit order at the cutoff");
 }
 
 }

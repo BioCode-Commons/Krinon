@@ -38,6 +38,27 @@ bool preferred(const PreparedProposal& candidate, const PreparedProposal& curren
     return candidate.source < current.source;
 }
 
+Strand motifStrand(Motif motif) {
+    return static_cast<int>(motif) % 2 ? Strand::Plus : Strand::Minus;
+}
+
+// Once canonical coordinates are restored, opposite strands can share a locus.
+void mergeSecondPass(PreparedProposal& current, const PreparedProposal& candidate) {
+    if (candidate.priority != current.priority) {
+        if (candidate.priority > current.priority) current = candidate;
+        return;
+    }
+    if (candidate.strand == Strand::Unknown) return;
+    if (current.strand == Strand::Unknown) {
+        current = candidate;
+    } else if (current.motif == Motif::Noncanonical && candidate.motif == Motif::Noncanonical) {
+        current.strand = Strand::Unknown;
+    } else if (current.motif == Motif::Noncanonical ||
+               (candidate.motif != Motif::Noncanonical && current.strand != motifStrand(current.motif))) {
+        current = candidate;
+    }
+}
+
 } // namespace
 
 Result<PreparedJunctionDatabase> GenomeJunctionPreparer::prepare(
@@ -104,7 +125,7 @@ Result<PreparedJunctionDatabase> GenomeJunctionPreparer::prepare(
         if (!final.empty() &&
             final.back().second_pass.begin.value == item.second_pass.begin.value &&
             final.back().second_pass.end.value == item.second_pass.end.value) {
-            if (preferred(item, final.back())) final.back() = item;
+            mergeSecondPass(final.back(), item);
         } else final.push_back(item);
     }
     for (const auto& item : final) {
@@ -114,7 +135,7 @@ Result<PreparedJunctionDatabase> GenomeJunctionPreparer::prepare(
         const auto left_bases=std::min<std::uint64_t>(config.sjdbOverhang,donor-chr.start.value);
         Strand strand = item.strand;
         if (strand == Strand::Unknown && item.motif != Motif::Noncanonical)
-            strand = static_cast<int>(item.motif) % 2 ? Strand::Plus : Strand::Minus;
+            strand = motifStrand(item.motif);
         const auto id = result.entries.size();
         result.entries.push_back(SjdbEntry{JunctionId{id}, item.second_pass,
             item.reported, strand, item.motif, item.left, item.right,
